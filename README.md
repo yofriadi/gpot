@@ -10,31 +10,31 @@ links traced to them. Runs entirely on Cloudflare free tier: Workers, D1, KV.
 - **API**: Hono on the same Cloudflare Worker (`/api/*`), mounted in `src/index.ts`
 - **DB**: Cloudflare D1 via Drizzle ORM (`src/db/schema.ts`, `migrations/`)
 - **Sessions**: KV (`SESSIONS` binding), 30-day non-rolling sessions
-- **UI**: shadcn/ui-style components on Radix primitives + Tailwind CSS v4
-  (slate theme, `src/app/components/ui/`)
+- **UI**: shadcn/ui components on React Aria Components + Tailwind CSS v4
+  (neutral theme, `src/app/components/ui/`)
 
 ## Setup
 
 ```bash
-npm install
+pnpm install
 
 # Create the D1 database and KV namespace (once), then paste the ids into wrangler.toml
 npx wrangler d1 create gpot
 npx wrangler kv namespace create SESSIONS
 
-npm run db:generate          # generate SQL migrations from the Drizzle schema
-npm run db:migrate           # apply to local D1
-npm run seed                 # create the admin account (prompts for email/name)
+pnpm run db:generate          # generate SQL migrations from the Drizzle schema
+pnpm run db:migrate           # apply to local D1
+pnpm run seed                 # create the admin account (prompts for email/name)
 ```
 
 ## Development
 
 ```bash
-npm run dev        # vite dev — full app + API on one port, local D1/KV bindings
-npm run typecheck
-npm run lint
-npm test           # integration tests against a real workerd runtime
-npm run format
+pnpm run dev        # vite dev — full app + API on one port, local D1/KV bindings
+pnpm run typecheck
+pnpm run lint
+pnpm test           # integration tests against a real workerd runtime
+pnpm run format
 ```
 
 The Vite dev server runs the Worker (with local D1/KV) and the Start SSR app
@@ -48,18 +48,18 @@ npx wrangler d1 create gpot          # paste database_id into wrangler.toml
 npx wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
 
 # 2. Schema + admin:
-npm run db:migrate:remote
-npm run seed:remote
+pnpm run db:migrate:remote
+pnpm run seed:remote
 
 # 3. Origin pinning (optional but recommended):
 npx wrangler secret put APP_ORIGIN   # e.g. https://photos.example.com
 
 # 4. Custom domain: uncomment the top-level `routes` block in wrangler.toml
 #    with your hostname (zone must be on Cloudflare DNS), then:
-npm run deploy
+pnpm run deploy
 
 # Tests (vitest + workers pool: real workerd runtime, local D1/KV):
-npm test
+pnpm test
 ```
 
 ## Layout

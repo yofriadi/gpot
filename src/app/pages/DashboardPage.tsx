@@ -3,7 +3,7 @@ import type { Me, MySource } from "../api";
 import { api, ApiError } from "../api";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Field, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -67,21 +67,21 @@ export function DashboardPage({ me, onLogout }: Props) {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-muted/40">
+      <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
-          <h1 className="text-lg font-semibold text-slate-900">Your photos</h1>
+          <h1 className="text-lg font-semibold text-foreground">Your photos</h1>
           <div className="flex items-center gap-3">
-            <span className="text-sm text-slate-500">{me.name}</span>
+            <span className="text-sm text-muted-foreground">{me.name}</span>
             <SignOutButton onDone={onLogout} />
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-3xl space-y-8 px-4 py-8">
-        <section className="rounded-xl border border-slate-200 bg-white p-5">
-          <h2 className="text-base font-semibold text-slate-900">Back up a folder</h2>
-          <p className="mt-1 text-sm text-slate-500">
+        <section className="rounded-xl border border-border bg-card p-5">
+          <h2 className="text-base font-semibold text-foreground">Back up a folder</h2>
+          <p className="mt-1 text-sm text-muted-foreground">
             Share a Google Drive folder link and we will upload its photos and videos to our Google
             Photos storage — it does not use your own Google storage quota. Once the backup is done,
             the Google Photos links appear below.
@@ -122,18 +122,18 @@ export function DashboardPage({ me, onLogout }: Props) {
               />
             </Field>
             <FieldError id="dashboard-submit-error">{submitError}</FieldError>
-            <Button type="submit" disabled={submitting}>
+            <Button type="submit" isDisabled={submitting}>
               {submitting ? "Sharing…" : "Share folder for backup"}
             </Button>
           </form>
         </section>
 
         <section>
-          <h2 className="mb-3 text-base font-semibold text-slate-900">Your shared folders</h2>
+          <h2 className="mb-3 text-base font-semibold text-foreground">Your shared folders</h2>
           <FieldError className="mb-3">{error}</FieldError>
-          {sources === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+          {sources === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
           {sources !== null && sources.length === 0 && (
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted-foreground">
               You have not shared any folders yet. Paste a Google Drive folder link above to start a
               backup.
             </p>
@@ -141,22 +141,27 @@ export function DashboardPage({ me, onLogout }: Props) {
           {sources !== null && sources.length > 0 && (
             <ul className="space-y-3">
               {sources.map((src) => (
-                <li key={src.id} className="rounded-xl border border-slate-200 bg-white p-4">
+                <li key={src.id} className="rounded-xl border border-border bg-card p-4">
                   <div className="flex items-center justify-between gap-3">
-                    <p className="text-base font-medium text-slate-900">{src.title}</p>
+                    <p className="text-base font-medium text-foreground">{src.title}</p>
                     <Badge>{STATUS_LABELS[src.status]}</Badge>
                   </div>
-                  <p className="mt-1 break-all text-xs text-slate-400">{src.url}</p>
-                  {src.note && <p className="mt-1 text-sm text-slate-500">{src.note}</p>}
+                  <p className="mt-1 break-all text-xs text-muted-foreground/70">{src.url}</p>
+                  {src.note && <p className="mt-1 text-sm text-muted-foreground">{src.note}</p>}
                   {src.shareLinks.length > 0 && (
-                    <ul className="mt-2 space-y-1 border-t border-slate-100 pt-2">
+                    <ul className="mt-2 space-y-1 border-t border-border/60 pt-2">
                       {src.shareLinks.map((link) => (
                         <li key={link.id}>
-                          <Button asChild variant="outline">
-                            <a href={link.url} target="_blank" rel="noopener noreferrer">
-                              Open in Google Photos
-                            </a>
-                          </Button>
+                          {/* Link-button (D3): a real anchor carrying the button's
+                              variant classes — middle-click/open-in-new-tab stay native. */}
+                          <a
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={buttonVariants({ variant: "outline" })}
+                          >
+                            Open in Google Photos
+                          </a>
                         </li>
                       ))}
                     </ul>

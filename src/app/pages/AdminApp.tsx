@@ -2,14 +2,9 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import type { AuditEntry, LinkRow, Me, SourceStatus, UserRow } from "../api";
 import { api, ApiError } from "../api";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogClose,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, NativeSelect } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -37,12 +32,12 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
   const [tab, setTab] = useState<Tab>("links");
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
+    <div className="min-h-screen bg-muted/40">
+      <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
-          <h1 className="text-lg font-semibold text-slate-900">Photo Backup Portal — Admin</h1>
+          <h1 className="text-lg font-semibold text-foreground">Photo Backup Portal — Admin</h1>
           <div className="flex items-center gap-3">
-            <span className="text-sm text-slate-500">{me.name}</span>
+            <span className="text-sm text-muted-foreground">{me.name}</span>
             <SignOutButton onDone={onLogout} />
           </div>
         </div>
@@ -51,11 +46,11 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
             <Button
               key={t}
               variant="ghost"
-              onClick={() => setTab(t)}
+              onPress={() => setTab(t)}
               className={`h-auto rounded-t-lg rounded-b-none px-4 py-2 capitalize ${
                 tab === t
-                  ? "border-b-2 border-slate-900 text-slate-900"
-                  : "text-slate-500 hover:text-slate-700"
+                  ? "border-b-2 border-foreground text-foreground"
+                  : "text-muted-foreground hover:text-foreground/80"
               }`}
             >
               {t === "audit" ? "Audit log" : t}
@@ -95,15 +90,15 @@ function UsersTab() {
   return (
     <section className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-slate-900">Customers</h2>
-        <Button onClick={() => setCreating(true)}>Add customer</Button>
+        <h2 className="text-base font-semibold text-foreground">Customers</h2>
+        <Button onPress={() => setCreating(true)}>Add customer</Button>
       </div>
       <FieldError>{error}</FieldError>
-      {users === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {users === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {users !== null && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Email</th>
                 <th className="px-4 py-3">Name</th>
@@ -113,12 +108,12 @@ function UsersTab() {
             </thead>
             <tbody>
               {users.map((u) => (
-                <tr key={u.id} className="border-b border-slate-100 last:border-0">
-                  <td className="px-4 py-3 text-slate-900">{u.email}</td>
-                  <td className="px-4 py-3 text-slate-700">{u.name}</td>
-                  <td className="px-4 py-3 text-slate-500">{u.createdAt}</td>
+                <tr key={u.id} className="border-b border-border/60 last:border-0">
+                  <td className="px-4 py-3 text-foreground">{u.email}</td>
+                  <td className="px-4 py-3 text-foreground/80">{u.name}</td>
+                  <td className="px-4 py-3 text-muted-foreground">{u.createdAt}</td>
                   <td className="px-4 py-3 text-right">
-                    <Button variant="outline" onClick={() => setEditing(u)}>
+                    <Button variant="outline" onPress={() => setEditing(u)}>
                       Edit name
                     </Button>
                   </td>
@@ -126,7 +121,7 @@ function UsersTab() {
               ))}
               {users.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                  <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
                     No customers yet.
                   </td>
                 </tr>
@@ -180,47 +175,52 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 
   return (
     <Dialog
-      open
+      isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      aria-describedby={error ? "create-user-error" : undefined}
     >
-      <DialogContent aria-describedby={error ? "create-user-error" : undefined}>
-        <DialogHeader>
-          <DialogTitle>Add customer</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <Field>
-            <Label htmlFor="create-user-email">Email</Label>
-            <Input
-              id="create-user-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="create-user-name">Name</Label>
-            <Input
-              id="create-user-name"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-          <FieldError id="create-user-error">{error}</FieldError>
-          <p className="text-xs text-slate-400">Emails cannot be changed later.</p>
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              Create
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+      <DialogHeader>
+        <DialogTitle>Add customer</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <Field>
+          <Label htmlFor="create-user-email">Email</Label>
+          <Input
+            id="create-user-email"
+            type="email"
+            required
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+        </Field>
+        <Field>
+          <Label htmlFor="create-user-name">Name</Label>
+          <Input
+            id="create-user-name"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <FieldError id="create-user-error">{error}</FieldError>
+        <p className="text-xs text-muted-foreground/70">Emails cannot be changed later.</p>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onPress={() => {
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Create
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -254,36 +254,41 @@ function EditUserDialog({
 
   return (
     <Dialog
-      open
+      isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      aria-describedby={error ? "edit-user-error" : undefined}
     >
-      <DialogContent aria-describedby={error ? "edit-user-error" : undefined}>
-        <DialogHeader>
-          <DialogTitle>Edit {user.email}</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <Field>
-            <Label htmlFor="edit-user-name">Name</Label>
-            <Input
-              id="edit-user-name"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-          <FieldError id="edit-user-error">{error}</FieldError>
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              Save
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+      <DialogHeader>
+        <DialogTitle>Edit {user.email}</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <Field>
+          <Label htmlFor="edit-user-name">Name</Label>
+          <Input
+            id="edit-user-name"
+            required
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </Field>
+        <FieldError id="edit-user-error">{error}</FieldError>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onPress={() => {
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Save
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -373,11 +378,11 @@ function LinksTab({
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-slate-900">Links</h2>
-        <Button onClick={() => setAddingLink(true)}>Add link</Button>
+        <h2 className="text-base font-semibold text-foreground">Links</h2>
+        <Button onPress={() => setAddingLink(true)}>Add link</Button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4">
+      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
         <Field>
           <Label htmlFor="status-filter">Status</Label>
           <NativeSelect
@@ -408,27 +413,21 @@ function LinksTab({
             ))}
           </NativeSelect>
         </Field>
-        <Label
-          htmlFor="include-cancelled"
-          className="flex items-center gap-2 pb-2 font-normal text-slate-700"
+        <Checkbox
+          isSelected={includeCancelled}
+          onChange={(v) => setIncludeCancelled(v)}
+          className="pb-2"
         >
-          <input
-            id="include-cancelled"
-            className="size-4 accent-primary"
-            type="checkbox"
-            checked={includeCancelled}
-            onChange={(e) => setIncludeCancelled(e.target.checked)}
-          />
           Show cancelled
-        </Label>
+        </Checkbox>
       </div>
 
       <FieldError>{error}</FieldError>
-      {links === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {links === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {links !== null && (
-        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-x-auto rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Source</th>
                 <th className="px-4 py-3">Status</th>
@@ -439,23 +438,23 @@ function LinksTab({
             </thead>
             <tbody>
               {links.map((link) => (
-                <tr key={link.id} className="border-b border-slate-100 align-top last:border-0">
+                <tr key={link.id} className="border-b border-border/60 align-top last:border-0">
                   <td className="px-4 py-3">
                     <a
                       href={link.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-2"
+                      className="font-medium text-foreground underline decoration-border underline-offset-2"
                     >
                       {link.title}
                     </a>
-                    <p className="mt-0.5 break-all text-xs text-slate-400">{link.url}</p>
-                    {link.note && <p className="mt-1 text-xs text-slate-500">{link.note}</p>}
+                    <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
+                    {link.note && <p className="mt-1 text-xs text-muted-foreground">{link.note}</p>}
                   </td>
                   <td className="px-4 py-3">
                     <StatusStepper link={link} onChanged={load} onError={(m) => setError(m)} />
                   </td>
-                  <td className="px-4 py-3 text-slate-700">
+                  <td className="px-4 py-3 text-foreground/80">
                     {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
                   </td>
                   <td className="px-4 py-3">
@@ -463,24 +462,27 @@ function LinksTab({
                       <ul className="space-y-1">
                         {link.shareLinks.map((s) => (
                           <li key={s.id}>
-                            <Button asChild variant="outline">
-                              <a href={s.url} target="_blank" rel="noopener noreferrer">
-                                Open in Google Photos
-                              </a>
-                            </Button>
+                            <a
+                              href={s.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className={buttonVariants({ variant: "outline" })}
+                            >
+                              Open in Google Photos
+                            </a>
                           </li>
                         ))}
                       </ul>
                     ) : (
-                      <span className="text-slate-400">no shares yet</span>
+                      <span className="text-muted-foreground/70">no shares yet</span>
                     )}
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-wrap justify-end gap-1">
-                      <Button variant="outline" onClick={() => setAddingShareFor(link)}>
+                      <Button variant="outline" onPress={() => setAddingShareFor(link)}>
                         + GP share
                       </Button>
-                      <Button variant="outline" onClick={() => setEditingSource(link)}>
+                      <Button variant="outline" onPress={() => setEditingSource(link)}>
                         Edit
                       </Button>
                     </div>
@@ -489,7 +491,7 @@ function LinksTab({
               ))}
               {links.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
                     No links match the current filters.
                   </td>
                 </tr>
@@ -503,8 +505,8 @@ function LinksTab({
         <div className="flex justify-center">
           <Button
             variant="outline"
-            disabled={loadingMoreLinks}
-            onClick={() => {
+            isDisabled={loadingMoreLinks}
+            onPress={() => {
               if (!nextLinksCursor || loadingMoreLinks) return;
               setLoadingMoreLinks(true);
               const gen = loadRef.current;
@@ -597,14 +599,14 @@ function StatusStepper({
     <div className="flex flex-wrap items-center gap-1">
       {STATUS_FLOW.map((s, i) => (
         <span key={s} className="flex items-center gap-1">
-          {i > 0 && <span className="text-slate-300">›</span>}
+          {i > 0 && <span className="text-border">›</span>}
           <Button
             variant={s === current ? "default" : "ghost"}
             size="sm"
-            onClick={() => move(s)}
-            disabled={busy}
+            onPress={() => move(s)}
+            isDisabled={busy}
             className={`h-auto rounded px-1.5 py-0.5 text-xs ${
-              s === current ? "" : "text-slate-500"
+              s === current ? "" : "text-muted-foreground"
             } ${s === "cancelled" && s !== current ? "text-destructive hover:text-destructive" : ""}`}
           >
             {s}
@@ -658,70 +660,75 @@ function AddLinkDialog({
 
   return (
     <Dialog
-      open
+      isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      aria-describedby={error ? "add-link-error" : undefined}
     >
-      <DialogContent aria-describedby={error ? "add-link-error" : undefined}>
-        <DialogHeader>
-          <DialogTitle>Add link</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <Field>
-            <Label htmlFor="add-link-customer">Customer</Label>
-            <NativeSelect
-              id="add-link-customer"
-              required
-              value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
-            >
-              <option value="">Select customer…</option>
-              {users.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.name} ({u.email})
-                </option>
-              ))}
-            </NativeSelect>
-          </Field>
-          <Field>
-            <Label htmlFor="add-link-url">Drive URL (https://)</Label>
-            <Input
-              id="add-link-url"
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://drive.google.com/drive/folders/…"
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="add-link-title">Title</Label>
-            <Input
-              id="add-link-title"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="add-link-note">Note (optional)</Label>
-            <Input id="add-link-note" value={note} onChange={(e) => setNote(e.target.value)} />
-          </Field>
-          <FieldError id="add-link-error">{error}</FieldError>
-          <p className="text-xs text-slate-400">
-            The owning customer is set now and cannot be changed later — cancel and recreate if it
-            is wrong.
-          </p>
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              Create
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+      <DialogHeader>
+        <DialogTitle>Add link</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <Field>
+          <Label htmlFor="add-link-customer">Customer</Label>
+          <NativeSelect
+            id="add-link-customer"
+            required
+            value={customerId}
+            onChange={(e) => setCustomerId(e.target.value)}
+          >
+            <option value="">Select customer…</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name} ({u.email})
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field>
+          <Label htmlFor="add-link-url">Drive URL (https://)</Label>
+          <Input
+            id="add-link-url"
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://drive.google.com/drive/folders/…"
+          />
+        </Field>
+        <Field>
+          <Label htmlFor="add-link-title">Title</Label>
+          <Input
+            id="add-link-title"
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field>
+          <Label htmlFor="add-link-note">Note (optional)</Label>
+          <Input id="add-link-note" value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        <FieldError id="add-link-error">{error}</FieldError>
+        <p className="text-xs text-muted-foreground/70">
+          The owning customer is set now and cannot be changed later — cancel and recreate if it is
+          wrong.
+        </p>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onPress={() => {
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Create
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -758,54 +765,59 @@ function EditSourceDialog({
 
   return (
     <Dialog
-      open
+      isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      aria-describedby={error ? "edit-source-error" : undefined}
     >
-      <DialogContent aria-describedby={error ? "edit-source-error" : undefined}>
-        <DialogHeader>
-          <DialogTitle>Edit “{link.title}”</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <Field>
-            <Label htmlFor="edit-source-title">Title</Label>
-            <Input
-              id="edit-source-title"
-              required
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="edit-source-url">URL (https://)</Label>
-            <Input
-              id="edit-source-url"
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="edit-source-note">Note (optional)</Label>
-            <Input id="edit-source-note" value={note} onChange={(e) => setNote(e.target.value)} />
-          </Field>
-          <FieldError id="edit-source-error">{error}</FieldError>
-          {link.customer && (
-            <p className="text-xs text-slate-400">
-              Owned by {link.customer.name} ({link.customer.email}) — ownership cannot be changed.
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              Save
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+      <DialogHeader>
+        <DialogTitle>Edit “{link.title}”</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <Field>
+          <Label htmlFor="edit-source-title">Title</Label>
+          <Input
+            id="edit-source-title"
+            required
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+          />
+        </Field>
+        <Field>
+          <Label htmlFor="edit-source-url">URL (https://)</Label>
+          <Input
+            id="edit-source-url"
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+          />
+        </Field>
+        <Field>
+          <Label htmlFor="edit-source-note">Note (optional)</Label>
+          <Input id="edit-source-note" value={note} onChange={(e) => setNote(e.target.value)} />
+        </Field>
+        <FieldError id="edit-source-error">{error}</FieldError>
+        {link.customer && (
+          <p className="text-xs text-muted-foreground/70">
+            Owned by {link.customer.name} ({link.customer.email}) — ownership cannot be changed.
+          </p>
+        )}
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onPress={() => {
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Save
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -847,42 +859,49 @@ function AddShareDialog({
 
   return (
     <Dialog
-      open
+      isOpen
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
+      aria-describedby={error ? "add-share-error" : undefined}
     >
-      <DialogContent aria-describedby={error ? "add-share-error" : undefined}>
-        <DialogHeader>
-          <DialogTitle>Add GP share link — {source.title}</DialogTitle>
-        </DialogHeader>
-        <form onSubmit={submit} className="space-y-4">
-          <div className="rounded-lg bg-slate-50 p-3">
-            <p className="text-xs uppercase tracking-wide text-slate-400">Backs up source</p>
-            <p className="text-sm font-medium text-slate-900">{source.title}</p>
-            <p className="break-all text-xs text-slate-500">{source.url}</p>
-          </div>
-          <Field>
-            <Label htmlFor="add-share-url">Google Photos URL (https://)</Label>
-            <Input
-              id="add-share-url"
-              required
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://photos.app.goo.gl/…"
-            />
-          </Field>
-          <FieldError id="add-share-error">{error}</FieldError>
-          <div className="flex justify-end gap-2">
-            <DialogClose asChild>
-              <Button variant="outline">Cancel</Button>
-            </DialogClose>
-            <Button type="submit" disabled={busy}>
-              Create
-            </Button>
-          </div>
-        </form>
-      </DialogContent>
+      <DialogHeader>
+        <DialogTitle>Add GP share link — {source.title}</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="rounded-lg bg-muted/40 p-3">
+          <p className="text-xs uppercase tracking-wide text-muted-foreground/70">
+            Backs up source
+          </p>
+          <p className="text-sm font-medium text-foreground">{source.title}</p>
+          <p className="break-all text-xs text-muted-foreground">{source.url}</p>
+        </div>
+        <Field>
+          <Label htmlFor="add-share-url">Google Photos URL (https://)</Label>
+          <Input
+            id="add-share-url"
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://photos.app.goo.gl/…"
+          />
+        </Field>
+        <FieldError id="add-share-error">{error}</FieldError>
+        <div className="flex justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onPress={() => {
+              onClose();
+            }}
+          >
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Create
+          </Button>
+        </div>
+      </form>
     </Dialog>
   );
 }
@@ -927,13 +946,13 @@ function AuditTab() {
 
   return (
     <section className="space-y-4">
-      <h2 className="text-base font-semibold text-slate-900">Audit log</h2>
+      <h2 className="text-base font-semibold text-foreground">Audit log</h2>
       <FieldError>{error}</FieldError>
-      {entries === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {entries === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {entries !== null && (
-        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">When</th>
                 <th className="px-4 py-3">Actor</th>
@@ -944,17 +963,19 @@ function AuditTab() {
             </thead>
             <tbody>
               {entries.map((e) => (
-                <tr key={e.id} className="border-b border-slate-100 align-top last:border-0">
-                  <td className="whitespace-nowrap px-4 py-3 text-slate-500">{e.createdAt}</td>
-                  <td className="px-4 py-3 text-slate-700">{e.actorEmail ?? "unknown"}</td>
+                <tr key={e.id} className="border-b border-border/60 align-top last:border-0">
+                  <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
+                    {e.createdAt}
+                  </td>
+                  <td className="px-4 py-3 text-foreground/80">{e.actorEmail ?? "unknown"}</td>
                   <td className="px-4 py-3">
                     <Badge>{e.action}</Badge>
                   </td>
-                  <td className="px-4 py-3 text-slate-500">
+                  <td className="px-4 py-3 text-muted-foreground">
                     {e.entityType} #{e.entityId}
                   </td>
                   <td className="max-w-md px-4 py-3">
-                    <pre className="overflow-x-auto whitespace-pre-wrap break-all text-xs text-slate-500">
+                    <pre className="overflow-x-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
                       {formatDetail(e.detail)}
                     </pre>
                   </td>
@@ -962,7 +983,7 @@ function AuditTab() {
               ))}
               {entries.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                  <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
                     No audit entries yet.
                   </td>
                 </tr>
@@ -973,7 +994,7 @@ function AuditTab() {
       )}
       {nextCursor !== null && entries !== null && (
         <div className="flex justify-center">
-          <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+          <Button variant="outline" onPress={loadMore} isDisabled={loadingMore}>
             {loadingMore ? "Loading…" : "Load older entries"}
           </Button>
         </div>

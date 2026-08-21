@@ -27,7 +27,7 @@ enabled = true
 
 # Custom domain: once the zone is on Cloudflare DNS, replace the placeholder
 # and uncomment the block below (top-level before any [table] — routes is an
-# array-of-tables entry; keep it above [observability]). Deploy with `npm run deploy`.
+# array-of-tables entry; keep it above [observability]). Deploy with `pnpm run deploy`.
 # routes = [
 #   { pattern = "photos.example.com", custom_domain = true },
 # ]

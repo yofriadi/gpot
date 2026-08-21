@@ -30,14 +30,14 @@ export function LoginPage({ onLogin }: Props) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4">
+    <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4">
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-sm space-y-4 rounded-xl border border-slate-200 bg-white p-6 shadow-sm"
+        className="w-full max-w-sm space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm"
       >
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Photo Backup Portal</h1>
-          <p className="mt-1 text-sm text-slate-500">Sign in with your email</p>
+          <h1 className="text-xl font-semibold text-foreground">Photo Backup Portal</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Sign in with your email</p>
         </div>
         <Field>
           <Label htmlFor="login-email">Email</Label>
@@ -54,7 +54,7 @@ export function LoginPage({ onLogin }: Props) {
           />
         </Field>
         <FieldError id="login-error">{error}</FieldError>
-        <Button type="submit" disabled={busy} className="w-full">
+        <Button type="submit" isDisabled={busy} className="w-full">
           {busy ? "Signing in…" : "Sign in"}
         </Button>
       </form>
