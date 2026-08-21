@@ -1,0 +1,996 @@
+import { FormEvent, useEffect, useRef, useState } from "react";
+import type { AuditEntry, LinkRow, Me, SourceStatus, UserRow } from "../api";
+import { api, ApiError } from "../api";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldError, NativeSelect } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { SignOutButton } from "../components/SignOutButton";
+
+export interface AdminSearchParams {
+  status?: SourceStatus;
+  customer?: number;
+  cancelled?: boolean;
+}
+
+interface Props {
+  me: Me;
+  onLogout: () => void;
+  /** URL search params (source of truth for link-list filters). */
+  search?: AdminSearchParams;
+  onSearchChange?: (next: AdminSearchParams) => void;
+}
+
+type Tab = "links" | "users" | "audit";
+
+const STATUS_FLOW: SourceStatus[] = ["backing_up", "backed_up", "cancelled"];
+
+export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
+  const [tab, setTab] = useState<Tab>("links");
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <header className="border-b border-slate-200 bg-white">
+        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
+          <h1 className="text-lg font-semibold text-slate-900">Photo Backup Portal — Admin</h1>
+          <div className="flex items-center gap-3">
+            <span className="text-sm text-slate-500">{me.name}</span>
+            <SignOutButton onDone={onLogout} />
+          </div>
+        </div>
+        <div className="mx-auto flex max-w-5xl gap-1 px-4">
+          {(["links", "users", "audit"] as Tab[]).map((t) => (
+            <Button
+              key={t}
+              variant="ghost"
+              onClick={() => setTab(t)}
+              className={`h-auto rounded-t-lg rounded-b-none px-4 py-2 capitalize ${
+                tab === t
+                  ? "border-b-2 border-slate-900 text-slate-900"
+                  : "text-slate-500 hover:text-slate-700"
+              }`}
+            >
+              {t === "audit" ? "Audit log" : t}
+            </Button>
+          ))}
+        </div>
+      </header>
+      <main className="mx-auto max-w-5xl px-4 py-8">
+        {tab === "links" && <LinksTab urlSearch={search} onUrlSearchChange={onSearchChange} />}
+        {tab === "users" && <UsersTab />}
+        {tab === "audit" && <AuditTab />}
+      </main>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Users
+// ---------------------------------------------------------------------------
+
+function UsersTab() {
+  const [users, setUsers] = useState<UserRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [editing, setEditing] = useState<UserRow | null>(null);
+
+  const load = () =>
+    api
+      .users()
+      .then((r) => setUsers(r.users))
+      .catch((e) => setError(msg(e)));
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  return (
+    <section className="space-y-4">
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-semibold text-slate-900">Customers</h2>
+        <Button onClick={() => setCreating(true)}>Add customer</Button>
+      </div>
+      <FieldError>{error}</FieldError>
+      {users === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {users !== null && (
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Email</th>
+                <th className="px-4 py-3">Name</th>
+                <th className="px-4 py-3">Created</th>
+                <th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((u) => (
+                <tr key={u.id} className="border-b border-slate-100 last:border-0">
+                  <td className="px-4 py-3 text-slate-900">{u.email}</td>
+                  <td className="px-4 py-3 text-slate-700">{u.name}</td>
+                  <td className="px-4 py-3 text-slate-500">{u.createdAt}</td>
+                  <td className="px-4 py-3 text-right">
+                    <Button variant="outline" onClick={() => setEditing(u)}>
+                      Edit name
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {users.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                    No customers yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {creating && (
+        <CreateUserDialog
+          onClose={() => setCreating(false)}
+          onDone={() => {
+            setCreating(false);
+            load();
+          }}
+        />
+      )}
+      {editing && (
+        <EditUserDialog
+          user={editing}
+          onClose={() => setEditing(null)}
+          onDone={() => {
+            setEditing(null);
+            load();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createUser(email, name);
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent aria-describedby={error ? "create-user-error" : undefined}>
+        <DialogHeader>
+          <DialogTitle>Add customer</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Field>
+            <Label htmlFor="create-user-email">Email</Label>
+            <Input
+              id="create-user-email"
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="create-user-name">Name</Label>
+            <Input
+              id="create-user-name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          <FieldError id="create-user-error">{error}</FieldError>
+          <p className="text-xs text-slate-400">Emails cannot be changed later.</p>
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              Create
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function EditUserDialog({
+  user,
+  onClose,
+  onDone,
+}: {
+  user: UserRow;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [name, setName] = useState(user.name);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateUser(user.id, name);
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent aria-describedby={error ? "edit-user-error" : undefined}>
+        <DialogHeader>
+          <DialogTitle>Edit {user.email}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Field>
+            <Label htmlFor="edit-user-name">Name</Label>
+            <Input
+              id="edit-user-name"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </Field>
+          <FieldError id="edit-user-error">{error}</FieldError>
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              Save
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Links (source-centric: the source link is the source of truth for a backup)
+// ---------------------------------------------------------------------------
+
+function LinksTab({
+  urlSearch,
+  onUrlSearchChange,
+}: {
+  urlSearch?: AdminSearchParams;
+  onUrlSearchChange?: (next: AdminSearchParams) => void;
+}) {
+  const [links, setLinks] = useState<LinkRow[] | null>(null);
+  const [nextLinksCursor, setNextLinksCursor] = useState<string | null>(null);
+  const [loadingMoreLinks, setLoadingMoreLinks] = useState(false);
+  const [users, setUsers] = useState<UserRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  // Filters live in the URL (validateSearch on /admin): shareable, survive
+  // reload/back/forward. Local setters push to the router.
+  const statusFilter: "" | SourceStatus = urlSearch?.status ?? "";
+  const customerFilter: "" | number = urlSearch?.customer ?? "";
+  const includeCancelled = urlSearch?.cancelled ?? false;
+
+  const setStatusFilter = (v: "" | SourceStatus) =>
+    onUrlSearchChange?.({ ...urlSearch, status: v || undefined });
+  const setCustomerFilter = (v: "" | number) =>
+    onUrlSearchChange?.({ ...urlSearch, customer: v === "" ? undefined : v });
+  const setIncludeCancelled = (v: boolean) =>
+    onUrlSearchChange?.({ ...urlSearch, cancelled: v || undefined });
+
+  const [addingLink, setAddingLink] = useState(false);
+  const [editingSource, setEditingSource] = useState<LinkRow | null>(null);
+  // Parent source for the "Add GP share link" action (id injected, no picker).
+  const [addingShareFor, setAddingShareFor] = useState<LinkRow | null>(null);
+
+  // Request-generation guard: a slow response for stale filters must never
+  // overwrite the newest result. Filters live in a ref so that ANY caller —
+  // including mutation callbacks (status stepper, dialogs) captured before a
+  // filter change — always reloads with the CURRENT filters rather than
+  // resurrecting stale ones as the newest generation.
+  const loadRef = useRef(0);
+  const filtersRef = useRef({ statusFilter, customerFilter, includeCancelled });
+  filtersRef.current = { statusFilter, customerFilter, includeCancelled };
+
+  const load = () => {
+    const gen = ++loadRef.current;
+    const f = filtersRef.current;
+    api
+      .links({
+        status: f.statusFilter || undefined,
+        customer: f.customerFilter === "" ? undefined : Number(f.customerFilter),
+        includeCancelled: f.includeCancelled,
+      })
+      .then((r) => {
+        if (gen !== loadRef.current) return; // stale response — ignore
+        setLinks(r.links);
+        setNextLinksCursor(r.nextCursor);
+        setError(null);
+      })
+      .catch((e) => {
+        if (gen !== loadRef.current) return;
+        setError(msg(e));
+      });
+  };
+
+  useEffect(() => {
+    // A silent failure here would leave the customer picker and the
+    // customer picker empty with no explanation — surface it instead.
+    api
+      .users()
+      .then((r) => setUsers(r.users))
+      .catch((e) => setError(`Failed to load customers: ${msg(e)}`));
+  }, []);
+
+  useEffect(() => {
+    // Invalidate anything in flight under the old filters before fetching.
+    loadRef.current += 1;
+    setLinks(null);
+    setNextLinksCursor(null);
+    load();
+  }, [statusFilter, customerFilter, includeCancelled]);
+
+  return (
+    <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-semibold text-slate-900">Links</h2>
+        <Button onClick={() => setAddingLink(true)}>Add link</Button>
+      </div>
+
+      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-white p-4">
+        <Field>
+          <Label htmlFor="status-filter">Status</Label>
+          <NativeSelect
+            id="status-filter"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as "" | SourceStatus)}
+          >
+            <option value="">All</option>
+            {STATUS_FLOW.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Field>
+          <Label htmlFor="customer-filter">Customer</Label>
+          <NativeSelect
+            id="customer-filter"
+            value={customerFilter}
+            onChange={(e) => setCustomerFilter(e.target.value === "" ? "" : Number(e.target.value))}
+          >
+            <option value="">All</option>
+            {users.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.name} ({u.email})
+              </option>
+            ))}
+          </NativeSelect>
+        </Field>
+        <Label
+          htmlFor="include-cancelled"
+          className="flex items-center gap-2 pb-2 font-normal text-slate-700"
+        >
+          <input
+            id="include-cancelled"
+            className="size-4 accent-primary"
+            type="checkbox"
+            checked={includeCancelled}
+            onChange={(e) => setIncludeCancelled(e.target.checked)}
+          />
+          Show cancelled
+        </Label>
+      </div>
+
+      <FieldError>{error}</FieldError>
+      {links === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {links !== null && (
+        <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-4 py-3">Source</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-4 py-3">Customer</th>
+                <th className="px-4 py-3">Google Photos share links</th>
+                <th className="px-4 py-3" />
+              </tr>
+            </thead>
+            <tbody>
+              {links.map((link) => (
+                <tr key={link.id} className="border-b border-slate-100 align-top last:border-0">
+                  <td className="px-4 py-3">
+                    <a
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="font-medium text-slate-900 underline decoration-slate-300 underline-offset-2"
+                    >
+                      {link.title}
+                    </a>
+                    <p className="mt-0.5 break-all text-xs text-slate-400">{link.url}</p>
+                    {link.note && <p className="mt-1 text-xs text-slate-500">{link.note}</p>}
+                  </td>
+                  <td className="px-4 py-3">
+                    <StatusStepper link={link} onChanged={load} onError={(m) => setError(m)} />
+                  </td>
+                  <td className="px-4 py-3 text-slate-700">
+                    {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
+                  </td>
+                  <td className="px-4 py-3">
+                    {link.shareLinks.length > 0 ? (
+                      <ul className="space-y-1">
+                        {link.shareLinks.map((s) => (
+                          <li key={s.id}>
+                            <Button asChild variant="outline">
+                              <a href={s.url} target="_blank" rel="noopener noreferrer">
+                                Open in Google Photos
+                              </a>
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <span className="text-slate-400">no shares yet</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="flex flex-wrap justify-end gap-1">
+                      <Button variant="outline" onClick={() => setAddingShareFor(link)}>
+                        + GP share
+                      </Button>
+                      <Button variant="outline" onClick={() => setEditingSource(link)}>
+                        Edit
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {links.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                    No links match the current filters.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {nextLinksCursor !== null && (
+        <div className="flex justify-center">
+          <Button
+            variant="outline"
+            disabled={loadingMoreLinks}
+            onClick={() => {
+              if (!nextLinksCursor || loadingMoreLinks) return;
+              setLoadingMoreLinks(true);
+              const gen = loadRef.current;
+              api
+                .links({
+                  status: statusFilter || undefined,
+                  customer: customerFilter === "" ? undefined : Number(customerFilter),
+                  includeCancelled,
+                  before: nextLinksCursor,
+                })
+                .then((r) => {
+                  if (gen !== loadRef.current) return;
+                  setLinks((prev) => [...(prev ?? []), ...r.links]);
+                  setNextLinksCursor(r.nextCursor);
+                  setError(null);
+                })
+                .catch((e) => {
+                  if (gen !== loadRef.current) return; // stale failure — ignore
+                  setError(msg(e));
+                })
+                .finally(() => setLoadingMoreLinks(false));
+            }}
+          >
+            {loadingMoreLinks ? "Loading…" : "Load more links"}
+          </Button>
+        </div>
+      )}
+
+      {addingLink && (
+        <AddLinkDialog
+          users={users}
+          onClose={() => setAddingLink(false)}
+          onDone={() => {
+            setAddingLink(false);
+            load();
+          }}
+        />
+      )}
+      {editingSource && (
+        <EditSourceDialog
+          link={editingSource}
+          onClose={() => setEditingSource(null)}
+          onDone={() => {
+            setEditingSource(null);
+            load();
+          }}
+        />
+      )}
+      {addingShareFor && (
+        <AddShareDialog
+          source={addingShareFor}
+          onClose={() => setAddingShareFor(null)}
+          onDone={() => {
+            setAddingShareFor(null);
+            load();
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+function StatusStepper({
+  link,
+  onChanged,
+  onError,
+}: {
+  link: LinkRow;
+  onChanged: () => void;
+  onError: (message: string) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const current = link.status ?? "backing_up";
+
+  async function move(status: SourceStatus) {
+    if (status === current || busy) return;
+    setBusy(true);
+    try {
+      await api.updateLink(link.id, { status });
+      onError("");
+      onChanged();
+    } catch (err) {
+      onError(err instanceof ApiError ? err.message : "Status change failed — please retry");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {STATUS_FLOW.map((s, i) => (
+        <span key={s} className="flex items-center gap-1">
+          {i > 0 && <span className="text-slate-300">›</span>}
+          <Button
+            variant={s === current ? "default" : "ghost"}
+            size="sm"
+            onClick={() => move(s)}
+            disabled={busy}
+            className={`h-auto rounded px-1.5 py-0.5 text-xs ${
+              s === current ? "" : "text-slate-500"
+            } ${s === "cancelled" && s !== current ? "text-destructive hover:text-destructive" : ""}`}
+          >
+            {s}
+          </Button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * The unified "Add link" form: files a `source` on a customer's behalf — the
+ * same fields as the customer's own "share a folder" form, covering customers
+ * who can't come to the platform themselves.
+ */
+function AddLinkDialog({
+  users,
+  onClose,
+  onDone,
+}: {
+  users: UserRow[];
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [customerId, setCustomerId] = useState("");
+  const [url, setUrl] = useState("");
+  const [title, setTitle] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createLink({
+        type: "source",
+        customer_id: Number(customerId),
+        url,
+        title,
+        note: note || null,
+      });
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent aria-describedby={error ? "add-link-error" : undefined}>
+        <DialogHeader>
+          <DialogTitle>Add link</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Field>
+            <Label htmlFor="add-link-customer">Customer</Label>
+            <NativeSelect
+              id="add-link-customer"
+              required
+              value={customerId}
+              onChange={(e) => setCustomerId(e.target.value)}
+            >
+              <option value="">Select customer…</option>
+              {users.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.name} ({u.email})
+                </option>
+              ))}
+            </NativeSelect>
+          </Field>
+          <Field>
+            <Label htmlFor="add-link-url">Drive URL (https://)</Label>
+            <Input
+              id="add-link-url"
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://drive.google.com/drive/folders/…"
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="add-link-title">Title</Label>
+            <Input
+              id="add-link-title"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="add-link-note">Note (optional)</Label>
+            <Input id="add-link-note" value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+          <FieldError id="add-link-error">{error}</FieldError>
+          <p className="text-xs text-slate-400">
+            The owning customer is set now and cannot be changed later — cancel and recreate if it
+            is wrong.
+          </p>
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              Create
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** Edit a source link: title, URL, note. The owning customer is immutable. */
+function EditSourceDialog({
+  link,
+  onClose,
+  onDone,
+}: {
+  link: LinkRow;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [title, setTitle] = useState(link.title);
+  const [url, setUrl] = useState(link.url);
+  const [note, setNote] = useState(link.note ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateLink(link.id, { title, url, note: note || null });
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent aria-describedby={error ? "edit-source-error" : undefined}>
+        <DialogHeader>
+          <DialogTitle>Edit “{link.title}”</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <Field>
+            <Label htmlFor="edit-source-title">Title</Label>
+            <Input
+              id="edit-source-title"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="edit-source-url">URL (https://)</Label>
+            <Input
+              id="edit-source-url"
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="edit-source-note">Note (optional)</Label>
+            <Input id="edit-source-note" value={note} onChange={(e) => setNote(e.target.value)} />
+          </Field>
+          <FieldError id="edit-source-error">{error}</FieldError>
+          {link.customer && (
+            <p className="text-xs text-slate-400">
+              Owned by {link.customer.name} ({link.customer.email}) — ownership cannot be changed.
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              Save
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/**
+ * Add a GP share link FROM a source: the parent source id is injected (no
+ * source picker — traceability is required and immutable).
+ */
+function AddShareDialog({
+  source,
+  onClose,
+  onDone,
+}: {
+  source: LinkRow;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.createLink({
+        type: "gp_share",
+        source_link_id: source.id,
+        url,
+      });
+      onDone();
+    } catch (err) {
+      setError(msg(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent aria-describedby={error ? "add-share-error" : undefined}>
+        <DialogHeader>
+          <DialogTitle>Add GP share link — {source.title}</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={submit} className="space-y-4">
+          <div className="rounded-lg bg-slate-50 p-3">
+            <p className="text-xs uppercase tracking-wide text-slate-400">Backs up source</p>
+            <p className="text-sm font-medium text-slate-900">{source.title}</p>
+            <p className="break-all text-xs text-slate-500">{source.url}</p>
+          </div>
+          <Field>
+            <Label htmlFor="add-share-url">Google Photos URL (https://)</Label>
+            <Input
+              id="add-share-url"
+              required
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://photos.app.goo.gl/…"
+            />
+          </Field>
+          <FieldError id="add-share-error">{error}</FieldError>
+          <div className="flex justify-end gap-2">
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button type="submit" disabled={busy}>
+              Create
+            </Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+function AuditTab() {
+  const [entries, setEntries] = useState<AuditEntry[] | null>(null);
+  const [nextCursor, setNextCursor] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+
+  useEffect(() => {
+    api
+      .audit()
+      .then((r) => {
+        setEntries(r.entries);
+        setNextCursor(r.nextCursor);
+      })
+      .catch((e) => setError(msg(e)));
+  }, []);
+
+  async function loadMore() {
+    if (nextCursor === null || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const r = await api.audit(nextCursor);
+      setEntries((prev) => {
+        // Defensive merge by id: never render the same entry twice.
+        const seen = new Set((prev ?? []).map((e) => e.id));
+        return [...(prev ?? []), ...r.entries.filter((e) => !seen.has(e.id))];
+      });
+      setNextCursor(r.nextCursor);
+    } catch (e) {
+      setError(msg(e));
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+
+  return (
+    <section className="space-y-4">
+      <h2 className="text-base font-semibold text-slate-900">Audit log</h2>
+      <FieldError>{error}</FieldError>
+      {entries === null && !error && <p className="text-sm text-slate-500">Loading…</p>}
+      {entries !== null && (
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-4 py-3">When</th>
+                <th className="px-4 py-3">Actor</th>
+                <th className="px-4 py-3">Action</th>
+                <th className="px-4 py-3">Entity</th>
+                <th className="px-4 py-3">Detail</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((e) => (
+                <tr key={e.id} className="border-b border-slate-100 align-top last:border-0">
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-500">{e.createdAt}</td>
+                  <td className="px-4 py-3 text-slate-700">{e.actorEmail ?? "unknown"}</td>
+                  <td className="px-4 py-3">
+                    <Badge>{e.action}</Badge>
+                  </td>
+                  <td className="px-4 py-3 text-slate-500">
+                    {e.entityType} #{e.entityId}
+                  </td>
+                  <td className="max-w-md px-4 py-3">
+                    <pre className="overflow-x-auto whitespace-pre-wrap break-all text-xs text-slate-500">
+                      {formatDetail(e.detail)}
+                    </pre>
+                  </td>
+                </tr>
+              ))}
+              {entries.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                    No audit entries yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {nextCursor !== null && entries !== null && (
+        <div className="flex justify-center">
+          <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
+            {loadingMore ? "Loading…" : "Load older entries"}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function formatDetail(detail: string | null): string {
+  if (!detail) return "";
+  try {
+    return JSON.stringify(JSON.parse(detail), null, 2);
+  } catch {
+    return detail;
+  }
+}
+
+function msg(err: unknown): string {
+  return err instanceof ApiError ? err.message : "Something went wrong";
+}

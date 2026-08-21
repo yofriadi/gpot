@@ -1,0 +1,33 @@
+name = "gpot"
+main = "src/worker.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./dist/client"
+not_found_handling = "none"
+# Every document route must reach the SSR worker (auth guards, server-side
+# redirects, notFoundComponent): with "single-page-application" the asset layer
+# would answer unknown paths with the prerendered landing HTML instead of SSR.
+# API routes must always invoke the Worker:
+# without this, asset routing can answer /api/* paths with index.html.
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gpot"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[observability]
+enabled = true
+
+# Custom domain: once the zone is on Cloudflare DNS, replace the placeholder
+# and uncomment the block below (top-level before any [table] — routes is an
+# array-of-tables entry; keep it above [observability]). Deploy with `npm run deploy`.
+# routes = [
+#   { pattern = "photos.example.com", custom_domain = true },
+# ]

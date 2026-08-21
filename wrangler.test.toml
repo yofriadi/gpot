@@ -1,0 +1,16 @@
+# Test-only Wrangler config: vitest imports the Hono API worker directly
+# (src/index.ts). The Start SSR worker (src/worker.ts) needs the Vite-built
+# router entry, which does not exist under the vitest pool.
+name = "gpot"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gpot"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[kv_namespaces]]
+binding = "SESSIONS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"

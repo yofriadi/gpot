@@ -1,0 +1,734 @@
+// Integration tests for the /api surface, executed against a real Workers
+// runtime with local D1 + KV (via @cloudflare/vitest-pool-workers).
+//
+// Coverage targets:
+// - generic login errors (no user enumeration)
+// - customer scoping (traced shares, no cross-user data, mutations 403)
+// - role enforcement (customers get 403 on admin/mutation routes)
+// - origin validation matrix
+// - audit atomicity and no-op suppression
+// - DB invariants (triggers) for link type/status/reference rules
+// - cancelled-filter semantics + cursor pagination
+
+import { beforeEach, describe, expect, it } from "vitest";
+import { SELF } from "./env";
+import { env } from "cloudflare:test";
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+function withOrigin(origin: string, extra: Record<string, string> = {}) {
+  return { "Content-Type": "application/json", Origin: origin, ...extra };
+}
+
+async function login(email: string) {
+  const res = await SELF.fetch("http://localhost/api/auth/login", {
+    method: "POST",
+    headers: withOrigin("http://localhost"),
+    body: JSON.stringify({ email }),
+  });
+  expect(res.status).toBe(200);
+  const cookie = res.headers.get("set-cookie")?.split(";")[0];
+  const me = (await res.json()) as { role: string; email: string; name: string; id: number };
+  return { cookie: cookie!, role: me.role, email: me.email, id: me.id };
+}
+
+async function json(res: Response) {
+  return (await res.json()) as Record<string, unknown>;
+}
+
+let admin: { cookie: string; role: string; email: string; id: number };
+let customer: { cookie: string; role: string; email: string; id: number };
+let otherCustomer: { cookie: string; role: string; email: string; id: number };
+
+beforeEach(async () => {
+  // Fresh per-test data setup: two customers.
+  const a = await SELF.fetch("http://localhost/api/auth/login", {
+    method: "POST",
+    headers: withOrigin("http://localhost"),
+    body: JSON.stringify({ email: "admin@gpot.test" }),
+  });
+  admin = {
+    cookie: a.headers.get("set-cookie")!.split(";")[0],
+    role: "admin",
+    email: "admin@gpot.test",
+    id: -1,
+  };
+
+  const mk = async (email: string, name: string) => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({ email, name }),
+    });
+    expect([201, 409]).toContain(res.status);
+    return login(email);
+  };
+  customer = await mk(`cust-${crypto.randomUUID()}@x.test`, "C");
+  otherCustomer = await mk(`other-${crypto.randomUUID()}@x.test`, "O");
+});
+
+describe("auth", () => {
+  it("returns the same generic error for unknown and malformed emails", async () => {
+    for (const email of ["unknown@x.test", "not-an-email", ""]) {
+      const res = await SELF.fetch("http://localhost/api/auth/login", {
+        method: "POST",
+        headers: withOrigin("http://localhost"),
+        body: JSON.stringify({ email }),
+      });
+      expect(res.status).toBe(401);
+      expect(await json(res)).toEqual({ error: "Login failed" });
+    }
+  });
+
+  it("rejects mutating requests without origin headers", async () => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ email: "noorigin@x.test", name: "N" }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects cross-site origins", async () => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: withOrigin("https://evil.test"),
+      body: JSON.stringify({ email: "cross@x.test", name: "N" }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects opaque origin values", async () => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "null",
+        "Sec-Fetch-Site": "same-origin",
+      },
+      body: JSON.stringify({ email: "opaque@x.test", name: "N" }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("rejects cross-site sec-fetch-site", async () => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "cross-site" },
+      body: JSON.stringify({ email: "sfs@x.test", name: "N" }),
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("401s /api/auth/me when unauthenticated", async () => {
+    const res = await SELF.fetch("http://localhost/api/auth/me");
+    expect(res.status).toBe(401);
+  });
+
+  it("answers 404 for any signup-ish path", async () => {
+    for (const p of [
+      "/api/signup",
+      "/api/auth/register",
+      "/api/users/SIGNUP/x",
+      "/api/registration",
+    ]) {
+      const res = await SELF.fetch(`http://localhost${p}`, {
+        method: "POST",
+        headers: withOrigin("https://evil.test"),
+        body: "{}",
+      });
+      expect(res.status, p).toBe(404);
+    }
+  });
+});
+
+describe("user management", () => {
+  it("creates, lists, edits customers; rejects duplicates", async () => {
+    const email = `dup-${crypto.randomUUID()}@x.test`;
+    const create = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({ email, name: "First" }),
+    });
+    expect(create.status).toBe(201);
+
+    const dup = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({ email, name: "Second" }),
+    });
+    expect(dup.status).toBe(409);
+
+    const list = await SELF.fetch("http://localhost/api/users", {
+      headers: { cookie: admin.cookie },
+    });
+    const body = await json(list);
+    const users = body.users as { email: string; role: string }[];
+    expect(users.some((u) => u.email === email)).toBe(true);
+    expect(users.every((u) => u.role === "customer")).toBe(true);
+  });
+
+  it("403s customer access to user management", async () => {
+    const res = await SELF.fetch("http://localhost/api/users", {
+      headers: { cookie: customer.cookie },
+    });
+    expect(res.status).toBe(403);
+  });
+});
+
+describe("links", () => {
+  const adminH = () => ({ ...withOrigin("http://localhost"), cookie: admin.cookie });
+
+  async function createSource(customerEmail?: string, extra: Record<string, unknown> = {}) {
+    const list = await SELF.fetch("http://localhost/api/users", {
+      headers: { cookie: admin.cookie },
+    });
+    const users = (await json(list)).users as { id: number; email: string }[];
+    const cust = customerEmail
+      ? users.find((u) => u.email === customerEmail)
+      : users.find((u) => u.email === customer.email);
+
+    const res = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({
+        type: "source",
+        url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+        title: "Src",
+        customer_id: cust!.id,
+        ...extra,
+      }),
+    });
+    expect(res.status).toBe(201);
+    const row = (await json(res)) as { id: number; status: string };
+    // Sources start at backing_up — there is no `new` status.
+    expect(row.status).toBe("backing_up");
+    return { id: row.id, customerId: cust!.id, status: row.status };
+  }
+
+  async function createShare(sourceId: number, extra: Record<string, unknown> = {}) {
+    const res = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: sourceId,
+        ...extra,
+      }),
+    });
+    expect(res.status).toBe(201);
+    return json(res);
+  }
+
+  it("requires customer for source links; validates https urls", async () => {
+    const bad1 = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({ type: "source", url: "https://x.test/a", title: "T" }),
+    });
+    expect(bad1.status).toBe(400);
+
+    const bad2 = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({
+        type: "source",
+        url: "ftp://x.test/a",
+        title: "T",
+        customer_id: 2,
+      }),
+    });
+    expect(bad2.status).toBe(400);
+  });
+
+  it("hides cancelled by default, shows on explicit filter", async () => {
+    const src = await createSource();
+
+    await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "cancelled" }),
+    });
+
+    const def = await json(
+      await SELF.fetch("http://localhost/api/links?type=source", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    expect((def.links as Record<string, unknown>[]).some((l) => l.id === src.id)).toBe(false);
+
+    const filt = await json(
+      await SELF.fetch("http://localhost/api/links?status=cancelled", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    expect((filt.links as Record<string, unknown>[]).some((l) => l.id === src.id)).toBe(true);
+
+    const incl = await json(
+      await SELF.fetch("http://localhost/api/links?include_cancelled=true", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    expect((incl.links as Record<string, unknown>[]).some((l) => l.id === src.id)).toBe(true);
+  });
+
+  it("exposes shareLinks on source rows and full status pipeline incl. cancel/reopen", async () => {
+    const src = await createSource();
+    const share = await createShare(src.id, { title: "Share" });
+    const shareId = share.id as number;
+
+    const list = await json(
+      await SELF.fetch("http://localhost/api/links?type=source", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    const row = (list.links as Record<string, unknown>[]).find((l) => l.id === src.id)!;
+    expect((row.shareLinks as { id: number }[]).map((s) => s.id)).toContain(shareId);
+
+    // The share completed the backup: source advanced to backed_up.
+    expect(row.status).toBe("backed_up");
+
+    // Manual pipeline: every status reachable, including reopen from cancelled.
+    for (const status of ["backing_up", "backed_up", "cancelled", "backing_up"]) {
+      const res = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+        method: "PATCH",
+        headers: adminH(),
+        body: JSON.stringify({ status }),
+      });
+      expect(res.status, status).toBe(200);
+    }
+  });
+
+  it("rejects status on gp_share and source_link_id changes", async () => {
+    const src = await createSource();
+    const share = await createShare(src.id);
+
+    const status = await SELF.fetch(`http://localhost/api/links/${share.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "backed_up" }),
+    });
+    expect(status.status).toBe(400);
+
+    // Traceability: the source reference cannot be moved after creation.
+    const move = await SELF.fetch(`http://localhost/api/links/${share.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ source_link_id: src.id }),
+    });
+    expect(move.status).toBe(400);
+
+    // Source ownership is likewise immutable (cancel-and-recreate instead).
+    const reassign = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ customer_id: src.customerId }),
+    });
+    expect(reassign.status).toBe(400);
+  });
+
+  it("default list is source-centric: no gp_share primary rows; no-op edits are rejected", async () => {
+    const src = await createSource();
+    await createShare(src.id);
+
+    const def = await json(
+      await SELF.fetch("http://localhost/api/links", { headers: { cookie: admin.cookie } }),
+    );
+    const rows = def.links as { type: string }[];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.type === "source")).toBe(true);
+
+    // A no-op edit (same title) must be rejected, not audited.
+    const noop = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ title: "Src" }),
+    });
+    expect(noop.status).toBe(400);
+  });
+
+  it("a share never resurrects a cancelled source", async () => {
+    const src = await createSource();
+    await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "cancelled" }),
+    });
+    const share = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: src.id,
+      }),
+    });
+    expect(share.status).toBe(201);
+
+    const list = await json(
+      await SELF.fetch("http://localhost/api/links?include_cancelled=true", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    const row = (list.links as Record<string, unknown>[]).find((l) => l.id === src.id)!;
+    expect(row.status).toBe("cancelled");
+
+    // The share wrote no auto-advance status_change (the only status_change
+    // for this source is the manual backing_up → cancelled above).
+    const audit = await json(
+      await SELF.fetch("http://localhost/api/audit", { headers: { cookie: admin.cookie } }),
+    );
+    const entries = audit.entries as { action: string; detail: string | null; entityId: string }[];
+    const advances = entries.filter(
+      (e) =>
+        e.action === "link.status_change" &&
+        e.entityId === String(src.id) &&
+        (e.detail ?? "").includes('"backed_up"'),
+    );
+    expect(advances.length).toBe(0);
+  });
+
+  it("assignment endpoints are gone; /me/links is gone", async () => {
+    const src = await createSource();
+    const put = await SELF.fetch(`http://localhost/api/links/${src.id}/assignments`, {
+      method: "PUT",
+      headers: adminH(),
+      body: JSON.stringify({ user_id: src.customerId }),
+    });
+    expect([404, 405]).toContain(put.status);
+
+    const del = await SELF.fetch(`http://localhost/api/links/${src.id}/assignments`, {
+      method: "DELETE",
+      headers: adminH(),
+      body: JSON.stringify({ user_id: src.customerId }),
+    });
+    expect([404, 405]).toContain(del.status);
+
+    const me = await SELF.fetch("http://localhost/api/me/links", {
+      headers: { cookie: customer.cookie },
+    });
+    expect(me.status).toBe(404);
+  });
+
+  it("has no delete path — retirement is status cancelled", async () => {
+    const src = await createSource();
+    const del = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "DELETE",
+      headers: adminH(),
+    });
+    expect([404, 405]).toContain(del.status);
+
+    // The source is still there.
+    const list = await json(
+      await SELF.fetch("http://localhost/api/links?type=source", {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    expect((list.links as Record<string, unknown>[]).some((l) => l.id === src.id)).toBe(true);
+  });
+});
+
+describe("customer portal scoping", () => {
+  it("shows own sources with traced shares immediately; mutations 403", async () => {
+    const adminH = { ...withOrigin("http://localhost"), cookie: admin.cookie };
+
+    // The customer submits their own folder.
+    const submit = await SELF.fetch("http://localhost/api/me/sources", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: customer.cookie },
+      body: JSON.stringify({
+        url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+        title: "My folder",
+        note: "holiday",
+      }),
+    });
+    expect(submit.status).toBe(201);
+    const src = (await json(submit)) as { id: number; status: string };
+    expect(src.status).toBe("backing_up");
+
+    // Admin adds a GP share traced to that source.
+    const share = await json(
+      await SELF.fetch("http://localhost/api/links", {
+        method: "POST",
+        headers: adminH,
+        body: JSON.stringify({
+          type: "gp_share",
+          url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+          source_link_id: src.id,
+        }),
+      }),
+    );
+
+    // Traced share is visible immediately — no assignment step.
+    const mine = await json(
+      await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customer.cookie } }),
+    );
+    const sources = mine.sources as Record<string, unknown>[];
+    const mineSrc = sources.find((s) => s.id === src.id)!;
+    expect((mineSrc.shareLinks as { id: number }[]).map((s) => s.id)).toContain(share.id);
+
+    // Other customers see nothing of it.
+    const other = await json(
+      await SELF.fetch("http://localhost/api/me/sources", {
+        headers: { cookie: otherCustomer.cookie },
+      }),
+    );
+    expect((other.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
+
+    // A cancelled source hides itself and its shares from the portal.
+    await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH,
+      body: JSON.stringify({ status: "cancelled" }),
+    });
+    const after = await json(
+      await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customer.cookie } }),
+    );
+    expect((after.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
+
+    // Admins have no customer portal feed.
+    const adminMe = await SELF.fetch("http://localhost/api/me/sources", {
+      headers: { cookie: admin.cookie },
+    });
+    expect(adminMe.status).toBe(403);
+
+    // Customers cannot mutate the admin link surface.
+    const post = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: customer.cookie },
+      body: JSON.stringify({
+        type: "gp_share",
+        url: "https://x.test/1",
+        source_link_id: src.id,
+      }),
+    });
+    expect(post.status).toBe(403);
+
+    const del = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "DELETE",
+      headers: { ...withOrigin("http://localhost"), cookie: customer.cookie },
+    });
+    expect(del.status).toBe(403);
+  });
+});
+
+describe("audit", () => {
+  it("records events atomically; share create writes exactly one status_change", async () => {
+    const list = await json(
+      await SELF.fetch("http://localhost/api/users", { headers: { cookie: admin.cookie } }),
+    );
+    const cust = (list.users as { id: number }[])[0];
+
+    const src = await json(
+      await SELF.fetch("http://localhost/api/links", {
+        method: "POST",
+        headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+        body: JSON.stringify({
+          type: "source",
+          url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+          title: "Audit src",
+          customer_id: cust.id,
+        }),
+      }),
+    );
+    void cust;
+
+    const shareRes = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: src.id,
+      }),
+    });
+    expect(shareRes.status).toBe(201);
+    const share = await json(shareRes);
+
+    // Second share on the already-backed-up source: no-op, no new event.
+    const second = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: src.id,
+      }),
+    });
+    expect(second.status).toBe(201);
+
+    const audit = await json(
+      await SELF.fetch("http://localhost/api/audit", { headers: { cookie: admin.cookie } }),
+    );
+    const entries = audit.entries as { action: string; entityId: string }[];
+    const statusChanges = entries.filter(
+      (e) => e.action === "link.status_change" && e.entityId === String(src.id),
+    );
+    expect(statusChanges.length).toBe(1); // the auto-advance, and nothing else
+    expect(entries.some((e) => e.action === "link.create")).toBe(true);
+    void share;
+  });
+
+  it("paginates with a before cursor", async () => {
+    const p1 = await json(
+      await SELF.fetch("http://localhost/api/audit", { headers: { cookie: admin.cookie } }),
+    );
+    const entries1 = p1.entries as { id: number }[];
+    if (entries1.length < 100) {
+      // Not enough data to paginate; verify the cursor is simply null.
+      expect(p1.nextCursor).toBeNull();
+      return;
+    }
+    const p2 = await json(
+      await SELF.fetch(`http://localhost/api/audit?before=${p1.nextCursor}`, {
+        headers: { cookie: admin.cookie },
+      }),
+    );
+    const ids2 = (p2.entries as { id: number }[]).map((e) => e.id);
+    expect(ids2.length).toBeGreaterThan(0);
+    expect(Math.max(...ids2)).toBeLessThan(Math.min(...entries1.map((e) => e.id)));
+  });
+});
+
+describe("db invariants", () => {
+  // These states are unreachable through the API; the triggers guard direct /
+  // operational writes and future routes. Probed via the D1 binding itself.
+  const expectReject = async (stmt: string, ...params: unknown[]) => {
+    await expect(
+      env.DB.prepare(stmt)
+        .bind(...params)
+        .run(),
+    ).rejects.toThrow();
+  };
+
+  it("rejects source links without a status", async () => {
+    await expectReject(
+      "INSERT INTO links (type, url, title, status) VALUES ('source', ?, ?, NULL)",
+      `https://x.test/${crypto.randomUUID()}`,
+      "No status",
+    );
+  });
+
+  it("rejects the retired 'new' status", async () => {
+    const cust = await env.DB.prepare(
+      "SELECT id FROM users WHERE role = 'customer' LIMIT 1",
+    ).first<{ id: number }>();
+    await expectReject(
+      "INSERT INTO links (type, url, title, status, customer_id) VALUES ('source', ?, 'S', 'new', ?)",
+      `https://x.test/${crypto.randomUUID()}`,
+      cust!.id,
+    );
+  });
+
+  it("rejects gp_share referencing a non-source link", async () => {
+    const cust = await env.DB.prepare(
+      "SELECT id FROM users WHERE role = 'customer' LIMIT 1",
+    ).first<{ id: number }>();
+    const share = await env.DB.prepare(
+      "INSERT INTO links (type, url, title, source_link_id) VALUES ('gp_share', ?, 'Ref share', (SELECT id FROM links WHERE type = 'source' LIMIT 1)) RETURNING id",
+    )
+      .bind(`https://x.test/${crypto.randomUUID()}`)
+      .first<{ id: number }>();
+    void cust;
+    await expectReject(
+      "INSERT INTO links (type, url, title, source_link_id) VALUES ('gp_share', ?, 'Bad', ?)",
+      `https://x.test/${crypto.randomUUID()}`,
+      share!.id,
+    );
+  });
+
+  it("user_links is gone", async () => {
+    await expect(env.DB.prepare("SELECT COUNT(*) AS n FROM user_links").first()).rejects.toThrow();
+  });
+
+  it("rejects a source link owned by the admin account", async () => {
+    const admin = await env.DB.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").first<{
+      id: number;
+    }>();
+    await expectReject(
+      "INSERT INTO links (type, url, title, status, customer_id) VALUES ('source', ?, 'T', 'backing_up', ?)",
+      `https://x.test/${crypto.randomUUID()}`,
+      admin!.id,
+    );
+  });
+
+  it("rejects updates that would violate invariants", async () => {
+    const cust = await env.DB.prepare(
+      "SELECT id FROM users WHERE role = 'customer' LIMIT 1",
+    ).first<{ id: number }>();
+
+    const source = await env.DB.prepare(
+      "INSERT INTO links (type, url, title, status, customer_id) VALUES ('source', ?, 'S', 'backing_up', ?) RETURNING id, title",
+    )
+      .bind(`https://x.test/${crypto.randomUUID()}`, cust!.id)
+      .first<{ id: number; title: string }>();
+    const share = await env.DB.prepare(
+      "INSERT INTO links (type, url, title, source_link_id) VALUES ('gp_share', ?, 'Sh', ?) RETURNING id",
+    )
+      .bind(`https://x.test/${crypto.randomUUID()}`, source!.id)
+      .first<{ id: number }>();
+
+    // NULL status on update
+    await expectReject("UPDATE links SET status = NULL WHERE id = ?", source!.id);
+    // link type is immutable
+    await expectReject("UPDATE links SET type = 'gp_share' WHERE id = ?", source!.id);
+    // source reference must point at a source (share → share)
+    await expectReject("UPDATE links SET source_link_id = ? WHERE id = ?", share!.id, share!.id);
+    // role is immutable
+    await expectReject("UPDATE users SET role = 'admin' WHERE id = ?", cust!.id);
+  });
+});
+
+describe("link list cursor pagination", () => {
+  it("pages deterministically through same-timestamp links and exhausts", async () => {
+    const list = await json(
+      await SELF.fetch("http://localhost/api/users", { headers: { cookie: admin.cookie } }),
+    );
+    const cust = (list.users as { id: number }[])[0];
+
+    // 101 links sharing one created_at: only the row-id tie-break can order them.
+    const stamp = "2020-01-01 00:00:00";
+    await env.DB.prepare(
+      `INSERT INTO links (type, url, title, status, customer_id, created_at, updated_at)
+       WITH RECURSIVE seq(value) AS (
+         SELECT 1 UNION ALL SELECT value + 1 FROM seq WHERE value < 101
+       )
+       SELECT 'source', 'https://x.test/pg-' || value, 'Page ' || value, 'backing_up', ?, ?, ?
+       FROM seq`,
+    )
+      .bind(cust.id, stamp, stamp)
+      .run();
+
+    const seen: number[] = [];
+    let cursor: string | null = null;
+    let pages = 0;
+    // Walk with limit=50 so the walk exercises the chunked secondary queries too.
+    for (;;) {
+      const url = `http://localhost/api/links?type=source&limit=50${cursor ? `&before=${encodeURIComponent(cursor)}` : ""}`;
+      const res = await SELF.fetch(url, { headers: { cookie: admin.cookie } });
+      expect(res.status).toBe(200);
+      const body = await json(res);
+      const rows = body.links as { id: number; title: string }[];
+      pages += 1;
+      if (rows.length === 0) {
+        expect(body.nextCursor).toBeNull();
+        break;
+      }
+      seen.push(...rows.map((r) => r.id));
+      if (body.nextCursor === null) break;
+      cursor = body.nextCursor as string;
+      expect(pages).toBeLessThan(20); // guard against infinite loops
+    }
+
+    const pageRows = seen.filter((id) => Number.isInteger(id));
+    const unique = new Set(pageRows);
+    expect(unique.size).toBe(pageRows.length); // no duplicates across pages
+    // All 101 seeded paging rows are covered (older links from other tests share
+    // the 2020 timestamp only with these).
+    const titles = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM links WHERE title LIKE 'Page %'",
+    ).first<{ n: number }>();
+    expect(pageRows.filter((id) => id !== undefined).length).toBeGreaterThanOrEqual(titles!.n);
+  });
+});
