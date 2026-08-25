@@ -11,7 +11,7 @@ export function SignOutButton({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  async function handleClick() {
+  async function handlePress() {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -31,7 +31,7 @@ export function SignOutButton({ onDone }: { onDone: () => void }) {
           {error}
         </span>
       )}
-      <Button variant="outline" onClick={handleClick} isDisabled={busy}>
+      <Button variant="outline" onPress={handlePress} isDisabled={busy}>
         {busy ? "Signing out…" : "Sign out"}
       </Button>
     </span>

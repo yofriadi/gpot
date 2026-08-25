@@ -15,31 +15,16 @@ const badgeVariants = cva(
       },
     },
     defaultVariants: {
-      variant: "default",
+      variant: "secondary",
     },
   },
 );
 
 function Badge({
   className,
-  variant = "default",
-  render,
+  variant = "secondary",
   ...props
-}: React.ComponentProps<"span"> &
-  VariantProps<typeof badgeVariants> & {
-    render?: (props: React.HTMLAttributes<HTMLElement>) => React.ReactNode;
-  }) {
-  if (render) {
-    const renderProps = {
-      "data-slot": "badge",
-      "data-variant": variant,
-      className: cn(badgeVariants({ variant }), className),
-      ...props,
-    };
-
-    return render(renderProps);
-  }
-
+}: React.ComponentProps<"span"> & VariantProps<typeof badgeVariants>) {
   return (
     <span
       data-slot="badge"

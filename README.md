@@ -19,8 +19,8 @@ links traced to them. Runs entirely on Cloudflare free tier: Workers, D1, KV.
 pnpm install
 
 # Create the D1 database and KV namespace (once), then paste the ids into wrangler.toml
-npx wrangler d1 create gpot
-npx wrangler kv namespace create SESSIONS
+pnpm exec wrangler d1 create gpot
+pnpm exec wrangler kv namespace create SESSIONS
 
 pnpm run db:generate          # generate SQL migrations from the Drizzle schema
 pnpm run db:migrate           # apply to local D1
@@ -44,15 +44,15 @@ together, so cookies and origin validation behave as in production.
 
 ```bash
 # 1. Resources (once):
-npx wrangler d1 create gpot          # paste database_id into wrangler.toml
-npx wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
+pnpm exec wrangler d1 create gpot          # paste database_id into wrangler.toml
+pnpm exec wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
 
 # 2. Schema + admin:
 pnpm run db:migrate:remote
 pnpm run seed:remote
 
 # 3. Origin pinning (optional but recommended):
-npx wrangler secret put APP_ORIGIN   # e.g. https://photos.example.com
+pnpm exec wrangler secret put APP_ORIGIN   # e.g. https://photos.example.com
 
 # 4. Custom domain: uncomment the top-level `routes` block in wrangler.toml
 #    with your hostname (zone must be on Cloudflare DNS), then:
@@ -74,7 +74,7 @@ src/
   sessions.ts          KV session create/resolve/destroy
   audit.ts             append-only audit writes
   app/                 TanStack Start app (routes/, pages/, components/, api client)
-  app/components/ui/   shadcn-style primitives (button, dialog, input, label, badge, field)
+  app/components/ui/   shadcn/ui primitives on React Aria (button, dialog, input, label, badge, field)
 scripts/seed.mjs       idempotent admin seeding
 migrations/            D1 SQL migrations (drizzle-kit generated)
 ```

@@ -8,6 +8,7 @@ import { Field, FieldError } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SignOutButton } from "../components/SignOutButton";
+import { LoadingBar } from "../components/LoadingBar";
 
 interface Props {
   me: Me;
@@ -147,6 +148,7 @@ export function DashboardPage({ me, onLogout }: Props) {
                     <Badge>{STATUS_LABELS[src.status]}</Badge>
                   </div>
                   <p className="mt-1 break-all text-xs text-muted-foreground/70">{src.url}</p>
+                  {src.status === "backing_up" && <LoadingBar className="mt-2" />}
                   {src.note && <p className="mt-1 text-sm text-muted-foreground">{src.note}</p>}
                   {src.shareLinks.length > 0 && (
                     <ul className="mt-2 space-y-1 border-t border-border/60 pt-2">

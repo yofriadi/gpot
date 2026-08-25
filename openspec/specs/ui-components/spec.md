@@ -1,4 +1,8 @@
-## ADDED Requirements
+# Purpose
+
+Design-system foundation and canonical shared components built on React Aria Components and Tailwind CSS tokens.
+
+## Requirements
 
 ### Requirement: shadcn/ui foundation
 
@@ -46,21 +50,26 @@ The app SHALL provide a canonical set of reusable components under `src/app/comp
 #### Scenario: Field and error convention
 
 - **WHEN** a form field renders its label, control, and an error message
-- **THEN** the error is shown in destructive styling, is associated with the control via `aria-describedby`, and renders nothing when the error is empty
+- **THEN** the error is shown in destructive styling, is associated with the control via `aria-describedby` (the `Field` helper exposes the error id and invalid state to its control via context; the error element keeps its `role="alert"` announcement), and renders nothing when the error is empty
 
 #### Scenario: Badge limited to non-destructive variants
 
 - **WHEN** a `Badge` is rendered
 - **THEN** it uses one of the `default`, `secondary`, or `outline` variants; no `destructive` Badge variant exists
 
-#### Scenario: Select and checkbox consume shared components
+#### Scenario: Selects consume shared components
 
-- **WHEN** the admin screens render the filter selects or the "Show cancelled" checkbox
-- **THEN** they use the shared `NativeSelect` and `Checkbox` components — no raw `<select>` or `<input type="checkbox">` with ad-hoc classes remains
+- **WHEN** the admin screens render the filter selects
+- **THEN** they use the shared `NativeSelect` component — no raw `<select>` with ad-hoc classes remains. (The "Show cancelled" checkbox is gone entirely — see the next scenario.)
+
+#### Scenario: Cancelled sources always visible (deliberate divergence from the applied link-management spec)
+
+- **WHEN** the admin opens the default link list
+- **THEN** links with status `cancelled` ARE shown alongside active ones — cancelled sources retire in-place rather than being hidden unless explicitly filtered. This intentionally diverges from the applied `link-management` spec's "Cancelled hidden by default" scenario; that spec will be updated in a follow-up change.
 
 ### Requirement: Accessible dialogs
 
-Dialogs SHALL be built on React Aria Components (`ModalOverlay`/`Modal`/`Dialog`) and SHALL provide correct accessibility behavior: focus is trapped within the dialog while open, pressing Escape or clicking outside the dialog closes it, the dialog exposes `role="dialog"` and `aria-modal`, and focus returns to the previously-focused element on close (the app's dialogs are conditionally mounted without a trigger). Dialogs SHALL remain controlled via an open-state prop and an `onOpenChange` callback. The close control SHALL use an icon from the preset's icon library (Tabler) rather than a text character.
+Dialogs SHALL be built on React Aria Components (`ModalOverlay`/`Modal`/`Dialog`) and SHALL provide correct accessibility behavior: focus is trapped within the dialog while open, pressing Escape or clicking outside the dialog closes it, the dialog exposes `role="dialog"`, and focus returns to the previously-focused element on close (the app's dialogs are conditionally mounted without a trigger). Modality is conveyed by React Aria's `aria-hidden` on outside content rather than an `aria-modal` attribute (a deliberate react-aria omission for WebKit compatibility); `aria-describedby` passed to the dialog wrapper lands on the `role="dialog"` element. Dialogs SHALL remain controlled via an open-state prop and an `onOpenChange` callback. The close control SHALL use an icon from the preset's icon library (Tabler) rather than a text character.
 
 #### Scenario: Escape closes dialog
 
@@ -84,4 +93,4 @@ All screens — `AdminApp.tsx`, `DashboardPage.tsx`, `LoginPage.tsx`, and `SignO
 #### Scenario: Behavior preserved across migration
 
 - **WHEN** an admin or customer uses the migrated screens
-- **THEN** all existing workflows (sign-in, link management, dialogs, forms, badges, error display) behave as before the migration
+- **THEN** all existing workflows (sign-in, link management, dialogs, forms, badges, error display) behave as before the migration — with one deliberate exception: cancelled sources are now always visible in the admin link list (the "Show cancelled" filter was removed; see the "Cancelled sources always visible" scenario above). This divergence from the applied `link-management` spec is recorded here and will be reconciled in a follow-up spec change.

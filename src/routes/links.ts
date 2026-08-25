@@ -358,6 +358,19 @@ linkRoutes.patch("/:id", async (c) => {
       throw new ValidationError("status applies only to source links");
     const status = parseStatus(body.status, existing.type);
     if (status !== existing.status) {
+      // A source with backup share links is a completed backup — it cannot
+      // be cancelled (its shares are live deliverables). Check before staging
+      // the update so the error surfaces regardless of field order.
+      if (status === "cancelled") {
+        const shares = await db(c.env)
+          .select({ id: links.id })
+          .from(links)
+          .where(and(eq(links.type, "gp_share"), eq(links.sourceLinkId, id)));
+        if (shares.length > 0)
+          throw new ValidationError(
+            "cannot cancel a source that has Google Photos share links; supersede the shares or contact support",
+          );
+      }
       updates.status = status;
       detail.status = { from: existing.status, to: status };
     }

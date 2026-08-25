@@ -66,7 +66,7 @@ Mapping (current attempt-era usage → new aria components):
 - `<Button asChild><a/></Button>` ×2 → real `<a>` carrying the button's variant classes (D3).
 - `Field`/`FieldError`/`NativeSelect` (imports used across screens) → hand-authored `ui/field.tsx` re-creation with aria-compatible wiring; the field helper owns `aria-invalid` and `aria-describedby`→error-id wiring, and label association stays plain HTML (`Label htmlFor` + control `id`).
 - `Input`/`Label`/`Badge` → aria registry components (Badge: variants `default`/`secondary`/`outline` only — no `destructive`, user decision).
-- Raw `<input type="checkbox">` (`AdminApp` "Show cancelled") → `ui/checkbox.tsx` (via `shadcn add` if the aria registry provides it, else hand-authored on the React Aria `Checkbox` primitive).
+- Raw `<input type="checkbox">` (`AdminApp` "Show cancelled") → `ui/checkbox.tsx` (via `shadcn add` if the aria registry provides it, else hand-authored on the React Aria `Checkbox` primitive). **Note:** the component ships into the shared set, but its only call site was removed — see D9 (the "Show cancelled" filter is gone; cancelled sources are always listed).
 
 **Why:** the current screens' component surface is small and fully enumerated above, so a one-to-one mapping guarantees no call site is left without a target. Recreating `Field`/`FieldError`/`NativeSelect` as owned files keeps screen imports stable while moving their internals onto the preset's tokens.
 
@@ -94,6 +94,14 @@ The shadcn CLI flow runs via `pnpm dlx`, and the project commits to pnpm: `packa
 
 **Why:** mixing an npm lockfile with pnpm-driven CLI installs produces irreproducible dependency resolution. The preset init runs on pnpm anyway, so standardizing up front avoids mid-migration lockfile drift.
 
+### D9. Always show cancelled sources in the admin link list (deliberate behavior change)
+
+`AdminApp.tsx` hardcodes `includeCancelled = true` and the "Show cancelled" checkbox is removed: cancelled sources stay in the default list, retiring in-place (rendered with an outline/destructive badge, no cancel action once shares exist). This **intentionally diverges** from the applied `link-management` spec (and its in-flight modification in `add-billing-and-metering`), which specifies "The default admin link list SHALL exclude `cancelled` sources unless the filter explicitly includes them" with a "Cancelled hidden by default" scenario.
+
+**Why:** with cancel-as-retire semantics, hiding retired sources hides real registry history — an admin scanning the pipeline sees every source ever shared, which matters now that cancellation (not deletion) is the correction path. A dedicated filter toggle for one status was redundant complexity; the status filter remains the way to narrow the view. The backend API keeps honoring `include_cancelled`/status filters unchanged, so this is purely a client-side presentation choice.
+
+**Consequence:** the applied `link-management` spec must be updated in a follow-up change (requirement text + "Cancelled hidden by default" scenario) to match the shipped behavior; until then, this file is the recorded rationale. The customer-facing rule (cancelled sources never appear in customer feeds) is untouched.
+
 ## Risks / Trade-offs
 
 - **[SSR/hydration mismatch on TanStack Start]** → The chosen components are client-safe React Aria wrappers; render them in client components and verify a production `vite build` + a render smoke pass. shadcn's React Aria base supports React 19 and SSR.
@@ -104,7 +112,7 @@ The shadcn CLI flow runs via `pnpm dlx`, and the project commits to pnpm: `packa
 - **[Behavioral drift in the dialog/controlled state]** → Dialogs remain controlled (`isOpen`/`onOpenChange`); map each existing `onClose` to `onOpenChange(false)` to preserve current open/close semantics.
 - **[Lockfile churn during the npm→pnpm switch]** → Remove `package-lock.json`, commit `pnpm-lock.yaml`, migrate `allowScripts` → `allowBuilds` (D8), and gate the switch with `pnpm test` on the workerd runtime so esbuild/workerd build scripts are proven to run.
 - **[`init --template start` on an existing app with a nonstandard layout]** → `--template start` scaffolds TanStack Start projects; this app predates that layout (`srcDirectory: "src/app"`, `src/routes` is the Hono API). After `init`, review `git status`: `vite.config.ts` untouched, nothing scaffolded into `src/routes/`. Fallback: plain `init --preset b1Hxdo0a80 --base aria --pointer` (drop only `--template`). Do **not** fall back to `shadcn apply` — it has no `--base` flag and preset codes don't encode the base, so it cannot guarantee the aria base (it resolves the base from `components.json`, or the Base UI default).
-- **[Stale git index]** → The git index predates the archived `simplify-share-links` rework — it still carries assign/delete-era UI that the applied link-management spec forbids (`Links MUST NOT be deletable`). Nothing is restored from it (`index.css` is stripped to the tailwind import per task 1.2); the behavior-preservation target is the current worktree, and task 4.4 explicitly forbids reintroducing assign/delete UI.
+- **[Spec divergence: cancelled sources always visible]** → `AdminApp.tsx` intentionally diverges from the applied "Cancelled hidden by default" scenario (see D9). Recorded here as the deliberate decision; follow-up change updates the `link-management` spec. Backend filtering semantics are unchanged, so no API/test impact.
 - **[Dialog dismissal discards form input]** → All five dialogs are forms; Escape/outside-click dismissal — the current Radix-default behavior, preserved by this change — can discard half-typed input on an accidental overlay click or keypress. **User decision: keep the current dismissal behavior** (no `isDismissable={false}`); the trade-off is accepted as status quo.
 - **[Dialog focus return without a trigger]** → The app's dialogs are conditionally mounted and controlled (`isOpen`/`onOpenChange`, no `DialogTrigger`), so automatic focus return has no stable trigger to restore to — the previous Radix attempt needed hand-rolled `openerRef` handling. Verify focus returns to the previously-focused element in the smoke pass; if React Aria doesn't cover this pattern, carry equivalent handling in the aria dialog wrapper.
 

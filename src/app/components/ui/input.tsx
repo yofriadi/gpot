@@ -1,9 +1,21 @@
 import * as React from "react";
 import { composeRenderProps, Input as InputPrimitive } from "react-aria-components";
 
+import { useFieldContext } from "@/components/ui/field";
 import { cn } from "@/lib/utils";
 
-function Input({ className, type, ...props }: React.ComponentProps<typeof InputPrimitive>) {
+function Input({
+  className,
+  type,
+  "aria-invalid": ariaInvalidProp,
+  "aria-describedby": ariaDescribedByProp,
+  ...props
+}: React.ComponentProps<typeof InputPrimitive>) {
+  // Prefer explicit props; fall back to the enclosing Field's error wiring.
+  const field = useFieldContext();
+  const ariaInvalid = ariaInvalidProp ?? (field.invalid || undefined);
+  const ariaDescribedBy = ariaDescribedByProp ?? field.describedBy;
+
   return (
     <InputPrimitive
       type={type}
@@ -14,6 +26,8 @@ function Input({ className, type, ...props }: React.ComponentProps<typeof InputP
           className,
         ),
       )}
+      aria-invalid={ariaInvalid}
+      aria-describedby={ariaDescribedBy}
       {...props}
     />
   );

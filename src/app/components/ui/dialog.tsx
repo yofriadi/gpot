@@ -3,22 +3,17 @@
 import * as React from "react";
 import {
   Dialog as DialogPrimitive,
-  DialogTrigger as DialogTriggerPrimitive,
   Heading,
   ModalOverlay as ModalOverlayPrimitive,
   Modal as ModalPrimitive,
+  Text,
   type DialogProps as DialogPrimitiveProps,
-  type DialogTriggerProps as DialogTriggerPrimitiveProps,
   type ModalOverlayProps as ModalOverlayPrimitiveProps,
 } from "react-aria-components";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { IconX } from "@tabler/icons-react";
-
-function DialogTrigger({ ...props }: DialogTriggerPrimitiveProps) {
-  return <DialogTriggerPrimitive data-slot="dialog-trigger" {...props} />;
-}
 
 function DialogClose({
   className,
@@ -65,13 +60,21 @@ function Dialog({
   children,
   showCloseButton = true,
   isDismissable = true,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
   ...props
 }: Omit<ModalOverlayPrimitiveProps, "className" | "children"> &
-  Pick<React.ComponentProps<typeof ModalPrimitive>, "isDismissable"> & {
+  Pick<React.ComponentProps<typeof ModalPrimitive>, "isDismissable"> &
+  Pick<DialogPrimitiveProps, "aria-label" | "aria-labelledby" | "aria-describedby"> & {
     className?: string;
     children: React.ReactNode;
     showCloseButton?: boolean;
   }) {
+  // Aria labelling/description props belong on the role="dialog" element:
+  // react-aria filters overlay props onto the underlay <div>, where they are
+  // silently dropped by assistive tech. Route them to DialogPrimitive, whose
+  // useDialog honors props['aria-describedby'] on the dialog itself.
   return (
     <DialogOverlay isDismissable={isDismissable} {...props}>
       <ModalPrimitive
@@ -84,6 +87,9 @@ function Dialog({
         <DialogPrimitive
           data-slot="dialog"
           className="[display:inherit] [gap:inherit] outline-none"
+          aria-label={ariaLabel}
+          aria-labelledby={ariaLabelledBy}
+          aria-describedby={ariaDescribedBy}
         >
           {children}
           {showCloseButton && (
@@ -108,26 +114,6 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-function DialogFooter({
-  className,
-  showCloseButton = false,
-  children,
-  ...props
-}: React.ComponentProps<"div"> & {
-  showCloseButton?: boolean;
-}) {
-  return (
-    <div
-      data-slot="dialog-footer"
-      className={cn("flex flex-col-reverse gap-2 sm:flex-row sm:justify-end", className)}
-      {...props}
-    >
-      {children}
-      {showCloseButton && <DialogClose variant="outline">Close</DialogClose>}
-    </div>
-  );
-}
-
 function DialogTitle({ className, ...props }: Omit<React.ComponentProps<typeof Heading>, "slot">) {
   return (
     <Heading
@@ -139,9 +125,13 @@ function DialogTitle({ className, ...props }: Omit<React.ComponentProps<typeof H
   );
 }
 
-function DialogDescription({ className, ...props }: Omit<React.ComponentProps<"div">, "slot">) {
+function DialogDescription({
+  className,
+  ...props
+}: Omit<React.ComponentProps<typeof Text>, "slot">) {
   return (
-    <div
+    <Text
+      slot="description"
       data-slot="dialog-description"
       className={cn(
         "text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
@@ -154,13 +144,10 @@ function DialogDescription({ className, ...props }: Omit<React.ComponentProps<"d
 
 export {
   type DialogPrimitiveProps,
-  type DialogTriggerPrimitiveProps,
   Dialog,
   DialogClose,
   DialogDescription,
-  DialogFooter,
   DialogHeader,
   DialogOverlay,
   DialogTitle,
-  DialogTrigger,
 };

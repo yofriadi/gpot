@@ -289,8 +289,9 @@ describe("links", () => {
     // The share completed the backup: source advanced to backed_up.
     expect(row.status).toBe("backed_up");
 
-    // Manual pipeline: every status reachable, including reopen from cancelled.
-    for (const status of ["backing_up", "backed_up", "cancelled", "backing_up"]) {
+    // Manual pipeline: backing_up ↔ backed_up remains reachable, but a
+    // source with live share links can no longer be cancelled.
+    for (const status of ["backing_up", "backed_up"]) {
       const res = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
         method: "PATCH",
         headers: adminH(),
@@ -298,6 +299,24 @@ describe("links", () => {
       });
       expect(res.status, status).toBe(200);
     }
+    const cancel = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "cancelled" }),
+    });
+    expect(cancel.status).toBe(400);
+  });
+
+  it("cancels a shareless source and keeps it listed under include_cancelled", async () => {
+    const src = await createSource();
+    const cancel = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "cancelled" }),
+    });
+    expect(cancel.status).toBe(200);
+    const body = (await cancel.json()) as Record<string, unknown>;
+    expect(body.status).toBe("cancelled");
   });
 
   it("rejects status on gp_share and source_link_id changes", async () => {
@@ -476,8 +495,20 @@ describe("customer portal scoping", () => {
     );
     expect((other.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
 
-    // A cancelled source hides itself and its shares from the portal.
-    await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+    // A cancelled source stays listed on the portal with its cancelled
+    // status (retirement is visible, not silent) — but its shares are gone.
+    // (Fresh shareless source — one with shares can no longer be cancelled.)
+    const cancelTarget = (await json(
+      await SELF.fetch("http://localhost/api/me/sources", {
+        method: "POST",
+        headers: { ...withOrigin("http://localhost"), cookie: customer.cookie },
+        body: JSON.stringify({
+          url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+          title: "Cancel me",
+        }),
+      }),
+    )) as { id: number };
+    await SELF.fetch(`http://localhost/api/links/${cancelTarget.id}`, {
       method: "PATCH",
       headers: adminH,
       body: JSON.stringify({ status: "cancelled" }),
@@ -485,7 +516,11 @@ describe("customer portal scoping", () => {
     const after = await json(
       await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customer.cookie } }),
     );
-    expect((after.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
+    const afterRows = after.sources as Record<string, unknown>[];
+    const cancelledRow = afterRows.find((s) => s.id === cancelTarget.id);
+    expect(cancelledRow).toBeDefined();
+    expect(cancelledRow?.status).toBe("cancelled");
+    expect(cancelledRow?.shareLinks).toEqual([]);
 
     // Admins have no customer portal feed.
     const adminMe = await SELF.fetch("http://localhost/api/me/sources", {

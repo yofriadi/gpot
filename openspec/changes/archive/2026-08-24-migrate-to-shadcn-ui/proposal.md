@@ -12,6 +12,8 @@ The app's entire UI is built on a single hand-rolled primitive module (`src/app/
 - **Keep the legacy module gone**: `src/app/components/ui.tsx` was already deleted by the attempt; verify nothing references it (and that no assign/delete-era UI the applied specs forbid is reintroduced).
 - **Behavior preservation**: the target is the **current app behavior** (including the attempt's Escape/outside-click dismissible dialogs) — a component-library swap with intentional, user-visible accessibility improvements over the legacy era (dialog overlay, focus management, pointer cursors). Visual styling moves to the design system encoded in preset `b1Hxdo0a80` (decoded: neutral theme, rhea style, Tabler icons, Inter/Figtree fonts), which is close to the existing look. **BREAKING** only for internal imports of the hand-authored attempt components.
 
+**Deliberate behavior change (recorded here, not a migration bug)**: the admin link list now **always shows cancelled sources** (`includeCancelled = true` hardcoded in `AdminApp.tsx`), diverging from the applied `link-management` spec which specifies "cancelled hidden unless explicitly filtered". The "Show cancelled" checkbox was removed. This is an intentional UX simplification — cancelled sources retire in-place in the list rather than being filtered out. The `link-management` spec will be updated in a follow-up change to match this behavior.
+
 ## Capabilities
 
 ### New Capabilities
@@ -20,9 +22,9 @@ The app's entire UI is built on a single hand-rolled primitive module (`src/app/
 
 ### Modified Capabilities
 
-<!-- No existing behavioral spec changes: this swap preserves user-facing behavior. -->
+<!-- No capability is modified BY THIS CHANGE'S OWN SPECS: the divergence below is recorded here and in the ui-components delta, to be reconciled into the link-management spec by a follow-up change. -->
 
-- (none)
+- **`link-management` (follow-up change required — not specced here)**: this change ships a deliberate behavior change that contradicts the applied spec — cancelled sources are now **always visible** in the admin link list (`includeCancelled = true`, the "Show cancelled" checkbox removed), where the applied `link-management` spec says "The default admin list SHALL exclude `cancelled` sources unless the filter explicitly includes them" (scenario "Cancelled hidden by default"). Recorded as intentional (design D9): cancellation is retire-in-place, and hiding retired rows hides registry history. The backend API keeps its default-exclude semantics; only the admin client always opts in. A follow-up change must update the applied `link-management` spec text + scenario to match. Customer-facing visibility (cancelled sources never appear in customer feeds) is unchanged.
 
 ## Impact
 

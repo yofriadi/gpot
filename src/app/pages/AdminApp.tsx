@@ -3,7 +3,6 @@ import type { AuditEntry, LinkRow, Me, SourceStatus, UserRow } from "../api";
 import { api, ApiError } from "../api";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, NativeSelect } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -27,6 +26,12 @@ interface Props {
 type Tab = "links" | "users" | "audit";
 
 const STATUS_FLOW: SourceStatus[] = ["backing_up", "backed_up", "cancelled"];
+
+const STATUS_LABELS: Record<SourceStatus, string> = {
+  backing_up: "Backing up",
+  backed_up: "Backed up",
+  cancelled: "Cancelled",
+};
 
 export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
   const [tab, setTab] = useState<Tab>("links");
@@ -185,7 +190,7 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
         <DialogTitle>Add customer</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
-        <Field>
+        <Field describedById={error ? "create-user-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="create-user-email">Email</Label>
           <Input
             id="create-user-email"
@@ -264,7 +269,7 @@ function EditUserDialog({
         <DialogTitle>Edit {user.email}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
-        <Field>
+        <Field describedById={error ? "edit-user-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="edit-user-name">Name</Label>
           <Input
             id="edit-user-name"
@@ -314,14 +319,14 @@ function LinksTab({
   // reload/back/forward. Local setters push to the router.
   const statusFilter: "" | SourceStatus = urlSearch?.status ?? "";
   const customerFilter: "" | number = urlSearch?.customer ?? "";
-  const includeCancelled = urlSearch?.cancelled ?? false;
+  // Cancelled rows always stay in the list (they retire in place); the
+  // status filter is the only way to narrow.
+  const includeCancelled = true;
 
   const setStatusFilter = (v: "" | SourceStatus) =>
     onUrlSearchChange?.({ ...urlSearch, status: v || undefined });
   const setCustomerFilter = (v: "" | number) =>
     onUrlSearchChange?.({ ...urlSearch, customer: v === "" ? undefined : v });
-  const setIncludeCancelled = (v: boolean) =>
-    onUrlSearchChange?.({ ...urlSearch, cancelled: v || undefined });
 
   const [addingLink, setAddingLink] = useState(false);
   const [editingSource, setEditingSource] = useState<LinkRow | null>(null);
@@ -393,7 +398,7 @@ function LinksTab({
             <option value="">All</option>
             {STATUS_FLOW.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {STATUS_LABELS[s]}
               </option>
             ))}
           </NativeSelect>
@@ -413,13 +418,6 @@ function LinksTab({
             ))}
           </NativeSelect>
         </Field>
-        <Checkbox
-          isSelected={includeCancelled}
-          onChange={(v) => setIncludeCancelled(v)}
-          className="pb-2"
-        >
-          Show cancelled
-        </Checkbox>
       </div>
 
       <FieldError>{error}</FieldError>
@@ -452,36 +450,48 @@ function LinksTab({
                     {link.note && <p className="mt-1 text-xs text-muted-foreground">{link.note}</p>}
                   </td>
                   <td className="px-4 py-3">
-                    <StatusStepper link={link} onChanged={load} onError={(m) => setError(m)} />
+                    <Badge
+                      variant={link.status === "cancelled" ? "outline" : undefined}
+                      className={
+                        link.status === "cancelled"
+                          ? "text-destructive border-destructive/40"
+                          : undefined
+                      }
+                    >
+                      {STATUS_LABELS[link.status ?? "backing_up"]}
+                    </Badge>
                   </td>
                   <td className="px-4 py-3 text-foreground/80">
                     {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
                   </td>
                   <td className="px-4 py-3">
-                    {link.shareLinks.length > 0 ? (
-                      <ul className="space-y-1">
-                        {link.shareLinks.map((s) => (
-                          <li key={s.id}>
-                            <a
-                              href={s.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={buttonVariants({ variant: "outline" })}
-                            >
-                              Open in Google Photos
-                            </a>
-                          </li>
-                        ))}
-                      </ul>
-                    ) : (
-                      <span className="text-muted-foreground/70">no shares yet</span>
-                    )}
+                    <ul className="space-y-1">
+                      {link.shareLinks.map((s) => (
+                        <li key={s.id}>
+                          <a
+                            href={s.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className={buttonVariants({ variant: "outline" })}
+                          >
+                            Open in Google Photos
+                          </a>
+                        </li>
+                      ))}
+                      {link.status !== "cancelled" && (
+                        <li>
+                          <Button variant="ghost" size="sm" onPress={() => setAddingShareFor(link)}>
+                            + Add GP share link
+                          </Button>
+                        </li>
+                      )}
+                    </ul>
                   </td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex flex-wrap justify-end gap-1">
-                      <Button variant="outline" onPress={() => setAddingShareFor(link)}>
-                        + GP share
-                      </Button>
+                      {link.status !== "cancelled" && link.shareLinks.length === 0 && (
+                        <StatusCancel link={link} onDone={load} onError={(m) => setError(m)} />
+                      )}
                       <Button variant="outline" onPress={() => setEditingSource(link)}>
                         Edit
                       </Button>
@@ -569,51 +579,44 @@ function LinksTab({
   );
 }
 
-function StatusStepper({
+/**
+ * Cancel a source: the append-only retire path (no delete). Status moves to
+ * `cancelled` via PATCH; the backend audits it as `link.status_change`.
+ */
+function StatusCancel({
   link,
-  onChanged,
+  onDone,
   onError,
 }: {
   link: LinkRow;
-  onChanged: () => void;
+  onDone: () => void;
   onError: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const current = link.status ?? "backing_up";
 
-  async function move(status: SourceStatus) {
-    if (status === current || busy) return;
+  async function cancel() {
+    if (busy) return;
     setBusy(true);
     try {
-      await api.updateLink(link.id, { status });
+      await api.updateLink(link.id, { status: "cancelled" });
       onError("");
-      onChanged();
+      onDone();
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : "Status change failed — please retry");
+      onError(err instanceof ApiError ? err.message : "Cancellation failed — please retry");
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {STATUS_FLOW.map((s, i) => (
-        <span key={s} className="flex items-center gap-1">
-          {i > 0 && <span className="text-border">›</span>}
-          <Button
-            variant={s === current ? "default" : "ghost"}
-            size="sm"
-            onPress={() => move(s)}
-            isDisabled={busy}
-            className={`h-auto rounded px-1.5 py-0.5 text-xs ${
-              s === current ? "" : "text-muted-foreground"
-            } ${s === "cancelled" && s !== current ? "text-destructive hover:text-destructive" : ""}`}
-          >
-            {s}
-          </Button>
-        </span>
-      ))}
-    </div>
+    <Button
+      variant="ghost"
+      onPress={cancel}
+      isDisabled={busy}
+      className="text-destructive hover:text-destructive"
+    >
+      {busy ? "Cancelling…" : "Cancel"}
+    </Button>
   );
 }
 
@@ -686,7 +689,7 @@ function AddLinkDialog({
             ))}
           </NativeSelect>
         </Field>
-        <Field>
+        <Field describedById={error ? "add-link-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="add-link-url">Drive URL (https://)</Label>
           <Input
             id="add-link-url"
@@ -775,7 +778,7 @@ function EditSourceDialog({
         <DialogTitle>Edit “{link.title}”</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
-        <Field>
+        <Field describedById={error ? "edit-source-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="edit-source-title">Title</Label>
           <Input
             id="edit-source-title"
@@ -876,7 +879,7 @@ function AddShareDialog({
           <p className="text-sm font-medium text-foreground">{source.title}</p>
           <p className="break-all text-xs text-muted-foreground">{source.url}</p>
         </div>
-        <Field>
+        <Field describedById={error ? "add-share-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="add-share-url">Google Photos URL (https://)</Label>
           <Input
             id="add-share-url"
