@@ -8,7 +8,7 @@ Photo/video backups into the admin's Google Photos account consume the admin's r
 - **Metering ledger**: per-file rows with billable-attribute change detection, enumerated needs_review resolutions, and a strict metered_at refresh rule tied to billing coverage.
 - **Rate card**: admin-editable versioned pricing table in IDR — photos priced by megapixel bucket, videos by duration × resolution multiplier; a display-only "Google cost ≈ Rp 90.000/TB/mo (vs one-time price)" margin reference.
 - **Quote → payment → gate**: one active quote per source (staling on ledger growth, re-quote guard on paid sources), exact-amount manual payment recording (QRIS deferred), and a `billing_ok` gate on ANY transition into `backing_up` with an explicit invalidation list and a `billing_unsettled` flag; all gate/payment decisions are single conditional UPDATEs.
-- **New capability `billing`** plus **modified `link-management`** (gate + flags), **modified `customer-portal`** (billing entries visible without source URLs), and source URL-edit/deletion protections, delivered as spec deltas on top of `add-photo-backup-portal`.
+- **New capability `billing`** plus **modified `link-management`** (gate + flags, always-visible cancelled sources), **modified `customer-portal`** (billing entries visible without source URLs), and source URL-edit protections, delivered as spec deltas.
 
 ## Impact
 
@@ -21,9 +21,9 @@ Photo/video backups into the admin's Google Photos account consume the admin's r
 
 ### New Capabilities
 
-- `billing`: Drive metadata inspection (resumable, lease-protected, failure-tolerant), metering ledger with billable-attribute change detection, normative pricing arithmetic, admin-editable versioned rate card, single-active-quote lifecycle with staleness and a re-quote guard, exact-amount payment recording, the `billing_ok` gate with `billing_unsettled` flagging, source URL-edit and deletion protections, customer billing visibility.
+- `billing`: Drive metadata inspection (resumable, lease-protected, failure-tolerant), metering ledger with billable-attribute change detection, normative pricing arithmetic, admin-editable versioned rate card, single-active-quote lifecycle with staleness and a re-quote guard, exact-amount payment recording, the `billing_ok` gate with `billing_unsettled` flagging, source URL-edit protections, customer billing visibility.
 
 ### Modified Capabilities
 
-- `link-management` (from `add-photo-backup-portal`, not yet applied): the source status pipeline gates ANY transition into `backing_up` on `billing_ok` (single conditional UPDATE), and admin listing/maintenance gains the billing carve-outs (source URL edits pre-quote only; deletion rejected with billing history); both requirements delta'd; status transitions audit-logged.
-- `customer-portal` (from `add-photo-backup-portal`, not yet applied): customers additionally see billing entries for their own sources (title, counts, latest issued quote amount, payment state) without source URLs or admin detail.
+- `link-management`: the source status pipeline gates ANY transition into `backing_up` on `billing_ok` (single conditional UPDATE), reconciles the admin listing to always show cancelled sources with billing status flags, and adds source URL-edit protections (pre-quote only); both requirements delta'd; status transitions audit-logged.
+- `customer-portal`: customers additionally see billing entries for their own sources (title, counts, latest issued quote amount, payment state) without source URLs or admin detail.

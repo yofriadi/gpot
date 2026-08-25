@@ -223,7 +223,7 @@ ANY transition into `backing_up` SHALL require `billing_ok`, enforced as a singl
 
 #### Scenario: Gate blocks unpaid source
 
-- **WHEN** the admin attempts to move an unpaid source into `backing_up` from either `new` or `cancelled`
+- **WHEN** the admin attempts to reopen an unpaid source into `backing_up` from `cancelled`
 - **THEN** the system rejects the transition with a clear billing error
 
 #### Scenario: Payment unlocks the gate
@@ -264,20 +264,6 @@ Editing a `source` link's URL SHALL be permitted only while no quote exists for 
 
 - **WHEN** the admin attempts to edit a source URL after any quote exists
 - **THEN** the edit is rejected and all billing state is unchanged
-
-### Requirement: Source deletion policy
-
-Deleting a `source` link SHALL be rejected when the source has any ledger entry or any quote (financial records retained; the audit log remains the history). Sources without ledger entries or quotes delete per the link-management rules (assignments and references cleanup).
-
-#### Scenario: Delete with billing history rejected
-
-- **WHEN** the admin attempts to delete a source that has ledger entries or quotes
-- **THEN** the deletion is rejected with a clear error
-
-#### Scenario: Delete without billing history allowed
-
-- **WHEN** the admin deletes a source with no ledger entries and no quotes
-- **THEN** the deletion follows the standard link-deletion rules
 
 ### Requirement: Customer billing visibility
 
