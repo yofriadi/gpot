@@ -33,6 +33,12 @@ export interface LinkRow {
   customerId: number | null;
   customer: { id: number; name: string | null; email: string | null } | null;
   shareLinks: ShareLinkRef[];
+  // Billing & inspection flags (add-billing-and-metering).
+  billingOk?: boolean;
+  billingUnsettled?: boolean;
+  inspectionState?: "idle" | "running" | "failed";
+  failedReason?: string | null;
+  lastCompletedInspectionAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -70,6 +76,117 @@ export interface MySource {
   status: SourceStatus;
   createdAt: string;
   shareLinks: ShareLinkRef[];
+}
+
+// ---------------------------------------------------------------------------
+// Billing & inspection (add-billing-and-metering)
+// ---------------------------------------------------------------------------
+
+export interface RateCard {
+  version: number;
+  photoBucket1Idr: number;
+  photoBucket2Idr: number;
+  photoBucket3Idr: number;
+  videoPerMinuteIdr: number;
+  createdAt: string;
+}
+
+export type QuoteStatus = "draft" | "issued" | "paid" | "void" | "stale";
+
+export interface QuoteRow {
+  id: number;
+  sourceLinkId: number;
+  rateCardVersion: number;
+  photoCount: number;
+  videoCount: number;
+  bytes: number;
+  amountIdr: number;
+  status: QuoteStatus;
+  createdAt: string;
+  issuedAt: string | null;
+  paidAt: string | null;
+}
+
+export interface PaymentRow {
+  id: number;
+  quoteId: number;
+  amountIdr: number;
+  note: string | null;
+  recordedBy: number;
+  recordedAt: string;
+}
+
+export interface BillingPanel {
+  source: {
+    id: number;
+    title: string;
+    status: string;
+    billingOk: boolean;
+    billingUnsettled: boolean;
+    inspectionState: string;
+    failedReason: string | null;
+    foldersWalked: number;
+    lastCompletedInspectionAt: string | null;
+  };
+  ledger: {
+    total: number;
+    pending: number;
+    needsReview: number;
+    excluded: number;
+    billable: number;
+    photos: number;
+    videos: number;
+    bytes: number;
+    googleCostIdr: number;
+  };
+  rateCard: RateCard;
+  quotes: QuoteRow[];
+  activeQuote: QuoteRow | null;
+  latestIssuedQuote: QuoteRow | null;
+  payments: PaymentRow[];
+  warnings: { needsReview: number; excluded: number; pending: number };
+}
+
+export interface ReviewEntry {
+  id: number;
+  drive_file_id: string;
+  file_name: string;
+  mime: string;
+  bytes: number | null;
+  metered_at: string;
+}
+
+export interface InspectionStatus {
+  sourceId: number;
+  inspectionState: "idle" | "running" | "failed";
+  failedReason: string | null;
+  lastCompletedInspectionAt: string | null;
+  passStartedAt: string | null;
+  foldersWalked: number;
+  foldersQueued: number;
+  leaseExpiresAt: string | null;
+  metered: number;
+  pending: number;
+  needs_review: number;
+  excluded: number;
+}
+
+export interface AdvanceResult {
+  outcome: "completed" | "checkpointed" | "failed" | "paused" | "busy" | "rejected";
+  message: string;
+  pages: number;
+  inserted: number;
+  updated: number;
+  subrequests: number;
+}
+
+export interface CustomerBillingEntry {
+  sourceId: number;
+  title: string;
+  photoCount: number;
+  videoCount: number;
+  latestIssuedAmountIdr: number | null;
+  state: "not_quoted_yet" | "unpaid" | "awaiting_updated_quote" | "paid";
 }
 
 export class ApiError extends Error {
@@ -145,4 +262,58 @@ export const api = {
     request<{ entries: AuditEntry[]; nextCursor: number | null }>(
       `/api/audit${before ? `?before=${before}` : ""}`,
     ),
+
+  // ---- Billing & inspection (add-billing-and-metering) ---------------------
+  rateCards: () => request<{ rateCards: RateCard[] }>("/api/billing/rate-cards"),
+  createRateCard: (payload: {
+    photo_bucket_1_idr: number;
+    photo_bucket_2_idr: number;
+    photo_bucket_3_idr: number;
+    video_per_minute_idr: number;
+  }) =>
+    request<RateCard>("/api/billing/rate-cards", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  billingPanel: (sourceId: number) => request<BillingPanel>(`/api/billing/sources/${sourceId}/panel`),
+  reviewList: (sourceId: number) =>
+    request<{ entries: ReviewEntry[] }>(`/api/billing/sources/${sourceId}/review`),
+  createQuote: (sourceId: number, overrides?: string[]) =>
+    request<{ quote: QuoteRow; warnings: { needsReviewCount: number; excludedCount: number; message: string | null } }>(
+      `/api/billing/sources/${sourceId}/quotes`,
+      { method: "POST", body: JSON.stringify({ overrides }) },
+    ),
+  issueQuote: (quoteId: number) =>
+    request<QuoteRow>(`/api/billing/quotes/${quoteId}/issue`, { method: "POST" }),
+  voidQuote: (quoteId: number) =>
+    request<{ id: number; status: string }>(`/api/billing/quotes/${quoteId}/void`, { method: "POST" }),
+  recordPayment: (quoteId: number, amountIdr: number, note?: string) =>
+    request<{ quoteId: number; amountIdr: number; paidAt: string; sourceLinkId: number }>(
+      `/api/billing/quotes/${quoteId}/payments`,
+      { method: "POST", body: JSON.stringify({ amount_idr: amountIdr, note }) },
+    ),
+  resolveLedger: (
+    entryId: number,
+    payload: { resolution: "exclude" | "backfill"; width?: number; height?: number; duration_ms?: number },
+  ) =>
+    request<{ id: number; resolution: string }>(`/api/billing/ledger/${entryId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  inspectionStatus: (sourceId: number) =>
+    request<InspectionStatus>(`/api/inspection/sources/${sourceId}`),
+  inspectionPause: () =>
+    request<{ paused: boolean; reason: string | null }>("/api/inspection/pause"),
+  clearInspectionPause: () =>
+    request<{ paused: boolean }>("/api/inspection/pause/clear", { method: "POST" }),
+  inspectSource: (sourceId: number) =>
+    request<AdvanceResult>(`/api/inspection/sources/${sourceId}/inspect`, { method: "POST" }),
+  continueInspection: (sourceId: number) =>
+    request<AdvanceResult>(`/api/inspection/sources/${sourceId}/continue`, { method: "POST" }),
+  retryInspection: (sourceId: number) =>
+    request<AdvanceResult>(`/api/inspection/sources/${sourceId}/retry`, { method: "POST" }),
+
+  myBilling: () => request<{ entries: CustomerBillingEntry[] }>("/api/me/billing"),
 };

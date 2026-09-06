@@ -6,6 +6,8 @@ import userRoutes from "./routes/users";
 import linkRoutes from "./routes/links";
 import meRoutes from "./routes/me";
 import auditRoutes from "./routes/audit";
+import billingRoutes from "./routes/billing";
+import inspectionRoutes from "./routes/inspection";
 import { errorHandler, notFoundHandler } from "./middleware/error";
 import { sessionMiddleware } from "./middleware/session";
 import { originValidation } from "./middleware/origin";
@@ -42,6 +44,8 @@ app.route("/api/users", userRoutes);
 app.route("/api/links", linkRoutes);
 app.route("/api/me", meRoutes);
 app.route("/api/audit", auditRoutes);
+app.route("/api/billing", billingRoutes);
+app.route("/api/inspection", inspectionRoutes);
 
 app.notFound(notFoundHandler);
 app.onError(errorHandler);

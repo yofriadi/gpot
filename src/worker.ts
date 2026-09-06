@@ -1,6 +1,7 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import { createServerEntry } from "@tanstack/react-start/server-entry";
 import app from "./index";
+import { cronAdvanceOne } from "./routes/inspection";
 import { applySecurityHeaders } from "./security-headers";
 import type { Env } from "./types";
 
@@ -25,5 +26,15 @@ export default {
     // The asset layer used to add these on every HTML response; now that the
     // Worker serves all document requests, add them here too.
     return applySecurityHeaders(response);
+  },
+
+  /**
+   * Inspection auto-advance (5-min Cron): advances AT MOST ONE source per
+   * tick — the oldest claimable first — so a cron invocation never exceeds
+   * the per-invocation subrequest budget regardless of active sources
+   * (design D1 / task 1.3).
+   */
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(cronAdvanceOne(env).catch((err) => console.error("[cron] inspection:", err)));
   },
 };

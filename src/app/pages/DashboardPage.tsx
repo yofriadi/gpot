@@ -1,5 +1,5 @@
 import { FormEvent, useEffect, useState } from "react";
-import type { Me, MySource } from "../api";
+import type { CustomerBillingEntry, Me, MySource } from "../api";
 import { api, ApiError } from "../api";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,6 +21,30 @@ const STATUS_LABELS: Record<MySource["status"], string> = {
   cancelled: "Cancelled",
 };
 
+const BILLING_STATE: Record<
+  CustomerBillingEntry["state"],
+  { label: string; variant: "default" | "secondary" | "outline" | "ghost"; className?: string }
+> = {
+  not_quoted_yet: { label: "Not quoted yet", variant: "outline" },
+  unpaid: { label: "Awaiting payment", variant: "secondary" },
+  awaiting_updated_quote: {
+    label: "Awaiting updated quote",
+    variant: "outline",
+    className: "border-amber-500/40 text-amber-600",
+  },
+  paid: { label: "Paid", variant: "default" },
+};
+
+/** Billing state badge (derived, customer-facing). */
+function BillingStateBadge({ state }: { state: CustomerBillingEntry["state"] }) {
+  const s = BILLING_STATE[state];
+  return (
+    <Badge variant={s.variant} className={s.className}>
+      {s.label}
+    </Badge>
+  );
+}
+
 /**
  * Customer portal. The customer pastes a Google Drive folder link ("Back up a
  * folder"); the admin backs it up into the platform's Google Photos account
@@ -31,6 +55,7 @@ const STATUS_LABELS: Record<MySource["status"], string> = {
  */
 export function DashboardPage({ me, onLogout }: Props) {
   const [sources, setSources] = useState<MySource[] | null>(null);
+  const [billing, setBilling] = useState<CustomerBillingEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [url, setUrl] = useState("");
@@ -44,6 +69,10 @@ export function DashboardPage({ me, onLogout }: Props) {
       .mySources()
       .then((res) => setSources(res.sources))
       .catch(() => setError("Could not load your shared folders"));
+    api
+      .myBilling()
+      .then((res) => setBilling(res.entries))
+      .catch(() => setBilling([]));
   }, []);
 
   const submit = async (e: FormEvent) => {
@@ -168,6 +197,36 @@ export function DashboardPage({ me, onLogout }: Props) {
                       ))}
                     </ul>
                   )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section>
+          <h2 className="mb-3 text-base font-semibold text-foreground">Billing</h2>
+          {billing === null && <p className="text-sm text-muted-foreground">Loading…</p>}
+          {billing !== null && billing.length === 0 && (
+            <p className="text-sm text-muted-foreground">
+              Nothing to bill yet — your shared folders will appear here once a quote is prepared.
+            </p>
+          )}
+          {billing !== null && billing.length > 0 && (
+            <ul className="space-y-3">
+              {billing.map((b) => (
+                <li key={b.sourceId} className="rounded-xl border border-border bg-card p-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-base font-medium text-foreground">{b.title}</p>
+                    <BillingStateBadge state={b.state} />
+                  </div>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {b.photoCount} photos · {b.videoCount} videos
+                    {b.latestIssuedAmountIdr !== null && (
+                      <span className="ml-2 font-medium text-foreground">
+                        Rp {b.latestIssuedAmountIdr.toLocaleString("id-ID")}
+                      </span>
+                    )}
+                  </p>
                 </li>
               ))}
             </ul>

@@ -15,4 +15,10 @@ export interface Env {
   SESSIONS: KVNamespace;
   /** Deployed origin (e.g. https://photos.example.com); used for origin validation. */
   APP_ORIGIN?: string;
+  // --- Drive inspection OAuth (Worker secrets; never stored in D1) --------
+  /** OAuth client id for the admin's Drive access (drive.readonly). */
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  /** Long-lived refresh token captured via the runbook consent flow. */
+  GOOGLE_REFRESH_TOKEN?: string;
 }

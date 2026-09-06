@@ -8,6 +8,7 @@ import { Field, FieldError, NativeSelect } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SignOutButton } from "../components/SignOutButton";
+import { BillingPanelDialog, InspectionControls, InspectionPauseBanner, RateCardEditor } from "../components/billing";
 
 export interface AdminSearchParams {
   status?: SourceStatus;
@@ -23,7 +24,7 @@ interface Props {
   onSearchChange?: (next: AdminSearchParams) => void;
 }
 
-type Tab = "links" | "users" | "audit";
+type Tab = "links" | "users" | "ratecard" | "audit";
 
 const STATUS_FLOW: SourceStatus[] = ["backing_up", "backed_up", "cancelled"];
 
@@ -47,7 +48,7 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
           </div>
         </div>
         <div className="mx-auto flex max-w-5xl gap-1 px-4">
-          {(["links", "users", "audit"] as Tab[]).map((t) => (
+          {(["links", "users", "ratecard", "audit"] as Tab[]).map((t) => (
             <Button
               key={t}
               variant="ghost"
@@ -58,14 +59,16 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
                   : "text-muted-foreground hover:text-foreground/80"
               }`}
             >
-              {t === "audit" ? "Audit log" : t}
+              {t === "audit" ? "Audit log" : t === "ratecard" ? "Rate card" : t}
             </Button>
           ))}
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8">
+        <div className="mb-4"><InspectionPauseBanner /></div>
         {tab === "links" && <LinksTab urlSearch={search} onUrlSearchChange={onSearchChange} />}
         {tab === "users" && <UsersTab />}
+        {tab === "ratecard" && <RateCardEditor />}
         {tab === "audit" && <AuditTab />}
       </main>
     </div>
@@ -332,6 +335,8 @@ function LinksTab({
   const [editingSource, setEditingSource] = useState<LinkRow | null>(null);
   // Parent source for the "Add GP share link" action (id injected, no picker).
   const [addingShareFor, setAddingShareFor] = useState<LinkRow | null>(null);
+  // Source whose billing panel (quote/payment/review) is open.
+  const [billingSource, setBillingSource] = useState<LinkRow | null>(null);
 
   // Request-generation guard: a slow response for stale filters must never
   // overwrite the newest result. Filters live in a ref so that ANY caller —
@@ -448,6 +453,9 @@ function LinksTab({
                     </a>
                     <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
                     {link.note && <p className="mt-1 text-xs text-muted-foreground">{link.note}</p>}
+                    {link.type === "source" && (
+                      <InspectionControls sourceId={link.id} url={link.url} onChanged={load} />
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <Badge
@@ -460,6 +468,16 @@ function LinksTab({
                     >
                       {STATUS_LABELS[link.status ?? "backing_up"]}
                     </Badge>
+                    {link.type === "source" && link.billingUnsettled && (
+                      <Badge variant="outline" className="ml-1 border-amber-500/40 text-amber-600">
+                        unsettled
+                      </Badge>
+                    )}
+                    {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
+                      <Badge variant="outline" className="ml-1 border-destructive/40 text-destructive">
+                        gate
+                      </Badge>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-foreground/80">
                     {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
@@ -495,6 +513,11 @@ function LinksTab({
                       <Button variant="outline" onPress={() => setEditingSource(link)}>
                         Edit
                       </Button>
+                      {link.type === "source" && (
+                        <Button variant="outline" onPress={() => setBillingSource(link)}>
+                          Billing
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -573,6 +596,13 @@ function LinksTab({
             setAddingShareFor(null);
             load();
           }}
+        />
+      )}
+      {billingSource && (
+        <BillingPanelDialog
+          sourceId={billingSource.id}
+          title={billingSource.title}
+          onClose={() => setBillingSource(null)}
         />
       )}
     </section>

@@ -289,16 +289,17 @@ describe("links", () => {
     // The share completed the backup: source advanced to backed_up.
     expect(row.status).toBe("backed_up");
 
-    // Manual pipeline: backing_up ↔ backed_up remains reachable, but a
-    // source with live share links can no longer be cancelled.
-    for (const status of ["backing_up", "backed_up"]) {
-      const res = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
-        method: "PATCH",
-        headers: adminH(),
-        body: JSON.stringify({ status }),
-      });
-      expect(res.status, status).toBe(200);
-    }
+    // Manual pipeline: `backed_up → backing_up` is gated by billing_ok (an
+    // UNPAID source cannot resume backups); `backing_up → backed_up` stays
+    // free. This source was never paid → the resume is a 409 billing
+    // rejection with a clear reason.
+    const resume = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
+      method: "PATCH",
+      headers: adminH(),
+      body: JSON.stringify({ status: "backing_up" }),
+    });
+    expect(resume.status).toBe(409);
+    expect(((await resume.json()) as { error: string }).error).toMatch(/billing_ok/i);
     const cancel = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
       method: "PATCH",
       headers: adminH(),
@@ -495,9 +496,7 @@ describe("customer portal scoping", () => {
     );
     expect((other.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
 
-    // A cancelled source stays listed on the portal with its cancelled
-    // status (retirement is visible, not silent) — but its shares are gone.
-    // (Fresh shareless source — one with shares can no longer be cancelled.)
+    // Cancelled sources MUST NOT appear in any customer feed (spec: customer-portal).
     const cancelTarget = (await json(
       await SELF.fetch("http://localhost/api/me/sources", {
         method: "POST",
@@ -518,9 +517,7 @@ describe("customer portal scoping", () => {
     );
     const afterRows = after.sources as Record<string, unknown>[];
     const cancelledRow = afterRows.find((s) => s.id === cancelTarget.id);
-    expect(cancelledRow).toBeDefined();
-    expect(cancelledRow?.status).toBe("cancelled");
-    expect(cancelledRow?.shareLinks).toEqual([]);
+    expect(cancelledRow).toBeUndefined();
 
     // Admins have no customer portal feed.
     const adminMe = await SELF.fetch("http://localhost/api/me/sources", {

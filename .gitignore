@@ -5,3 +5,5 @@ dist/
 .dev.vars
 *.log
 .DS_Store
+# Google OAuth client secrets (billing runbook §1.1) — never commit.
+client_secret*.json

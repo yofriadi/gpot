@@ -7,9 +7,37 @@ import type { SessionUser } from "./types";
 // No link.delete: links are append-only (migration 0002/0003 no-delete
 // triggers); retirement is a status change to cancelled.
 export type AuditAction =
-  "user.create" | "user.edit" | "link.create" | "link.edit" | "link.status_change";
+  | "user.create"
+  | "user.edit"
+  | "link.create"
+  | "link.edit"
+  | "link.status_change"
+  // add-billing-and-metering:
+  | "inspection.start"
+  | "inspection.complete"
+  | "inspection.fail"
+  | "inspection.paused"
+  | "inspection.pause_cleared"
+  | "ledger.change"
+  | "review.resolve"
+  | "rate_card.create"
+  | "quote.create"
+  | "quote.issue"
+  | "quote.void"
+  | "quote.stale"
+  | "payment.record"
+  | "gate.set"
+  | "gate.clear"
+  | "source.url_edit_reset";
 
-export type AuditEntityType = "user" | "link";
+export type AuditEntityType =
+  | "user"
+  | "link"
+  | "inspection"
+  | "ledger_entry"
+  | "rate_card"
+  | "quote"
+  | "payment";
 
 export interface AuditSpec {
   action: AuditAction;

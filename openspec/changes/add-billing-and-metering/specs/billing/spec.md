@@ -130,7 +130,7 @@ The `metered_at` refresh rule: refreshed ONLY when a billable attribute changes 
 
 ### Requirement: Pricing calculation
 
-Quote arithmetic SHALL be exactly defined and computable from stored ledger columns (width, height, duration_ms) as a pure function that never writes: photo megapixels = width × height / 1,000,000 with buckets (0,12] / (12,50] / (50,∞); photo amount = unit_price_photo[bucket]; video billable minutes = max(1, ceil(duration_ms / 60,000)); video resolution tier by max(width, height): ≤720 ×1, 721–2159 ×1.5, ≥2160 ×2; video amount = ceil(minutes × unit_price_video_per_minute × multiplier); quote total = exact integer sum of item amounts. Only fully-priceable rows participate; `pending_metadata` rows are never priced (they block quoting) and `needs_review`/`excluded` rows are never priced.
+Quote arithmetic SHALL be exactly defined and computable from stored ledger columns (width, height, duration_ms) as a pure function that never writes: photo megapixels = width × height / 1,000,000 with buckets (0,12] / (12,50] / (50,∞); photo amount = unit_price_photo[bucket]; video billable minutes = max(1, ceil(duration_ms / 60,000)); video resolution tier by min(width, height) (the shorter dimension — matches the 1080×2400 vertical-video scenario): ≤720 ×1, 721–2159 ×1.5, ≥2160 ×2; video amount = ceil(minutes × unit_price_video_per_minute × multiplier); quote total = exact integer sum of item amounts. Only fully-priceable rows participate; `pending_metadata` rows are never priced (they block quoting) and `needs_review`/`excluded` rows are never priced.
 
 #### Scenario: MP bucket boundary
 

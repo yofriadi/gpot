@@ -3,6 +3,14 @@ main = "src/worker.ts"
 compatibility_date = "2026-08-01"
 compatibility_flags = ["nodejs_compat"]
 
+# Production serves https://gpot.web.id (custom domain, zone on Cloudflare DNS).
+# The workers.dev *production* route stays disabled; per-version preview URLs
+# remain enabled (preview_urls defaults to true).
+workers_dev = false
+routes = [
+  { pattern = "gpot.web.id", custom_domain = true },
+]
+
 [assets]
 directory = "./dist/client"
 not_found_handling = "none"
@@ -16,18 +24,23 @@ run_worker_first = ["/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "gpot"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "93ba45de-ded8-469c-9fd4-98ada48932a4"
 
 [[kv_namespaces]]
 binding = "SESSIONS"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "054533420b6247189febfd19628bcd30"
 
 [observability]
 enabled = true
 
-# Custom domain: once the zone is on Cloudflare DNS, replace the placeholder
-# and uncomment the block below (top-level before any [table] — routes is an
-# array-of-tables entry; keep it above [observability]). Deploy with `pnpm run deploy`.
-# routes = [
-#   { pattern = "photos.example.com", custom_domain = true },
-# ]
+# Inspection auto-advance: every 5 minutes the scheduled handler advances at
+# most ONE source (oldest claimable first) — add-billing-and-metering D1.
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Drive inspection OAuth (add-billing-and-metering) — Worker secrets, NEVER
+# stored in D1. Set with:
+#   wrangler secret put GOOGLE_CLIENT_ID
+#   wrangler secret put GOOGLE_CLIENT_SECRET
+#   wrangler secret put GOOGLE_REFRESH_TOKEN
+# Capture procedure + rotation: docs/billing-runbook.md

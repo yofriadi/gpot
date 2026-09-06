@@ -1,8 +1,9 @@
 import { Hono } from "hono";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "../db";
 import { links } from "../db/schema";
 import { auditStatement } from "../audit";
+import { customerBillingEntries } from "../billing/quotes";
 import { ValidationError } from "../middleware/error";
 import type { Env, SessionUser } from "../types";
 
@@ -21,8 +22,9 @@ meRoutes.use("*", async (c, next) => {
  * shared for backup), each carrying the gp_share links traced to it. Hard-
  * scoped to the session user id — no client-supplied user id is ever trusted
  * (design D4) and no unbounded IN-lists are built. Traced shares are visible
- * immediately (no assignment step); a cancelled source stays listed with its
- * `cancelled` status (retirement is visible, not silent).
+ * immediately (no assignment step). Cancelled sources are hidden from every
+ * customer feed (customer-portal spec), so none appear here and their traced
+ * shares are never listed.
  */
 meRoutes.get("/sources", async (c) => {
   const user = c.get("user")!;
@@ -37,7 +39,7 @@ meRoutes.get("/sources", async (c) => {
       createdAt: links.createdAt,
     })
     .from(links)
-    .where(and(eq(links.type, "source"), eq(links.customerId, user.id)))
+    .where(and(eq(links.type, "source"), eq(links.customerId, user.id), ne(links.status, "cancelled")))
     .orderBy(desc(links.createdAt), desc(links.id));
 
   if (sources.length === 0) return c.json({ sources: [] });
@@ -67,11 +69,7 @@ meRoutes.get("/sources", async (c) => {
   }
 
   const sharesBySource = new Map<number, { id: number; title: string; url: string }[]>();
-  const cancelledIds = new Set(sources.filter((s) => s.status === "cancelled").map((s) => s.id));
   for (const s of shares) {
-    // A cancelled source never surfaces shares, even if one was recorded
-    // after cancellation (the "never resurrects" path).
-    if (cancelledIds.has(s.sourceLinkId!)) continue;
     const key = s.sourceLinkId!;
     const list = sharesBySource.get(key) ?? [];
     list.push({ id: s.id, title: s.title, url: s.url });
@@ -144,6 +142,18 @@ meRoutes.post("/sources", async (c) => {
     },
     201,
   );
+});
+
+/**
+ * Customer-scoped billing entries (billing spec: "Customer billing
+ * visibility"): item counts, latest issued quote amount, and the derived
+ * four-state payment state — no source URLs, no admin-facing detail. Read-
+ * only: customers have no billing mutation capability.
+ */
+meRoutes.get("/billing", async (c) => {
+  const user = c.get("user")!;
+  const entries = await customerBillingEntries(c.env.DB, user.id);
+  return c.json({ entries });
 });
 
 export default meRoutes;
