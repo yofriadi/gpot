@@ -13,7 +13,7 @@ import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
 import { quotes, rateCards } from "../db/schema";
 import { computeQuoteTotals, type RateCardPrices } from "./pricing";
-import { googleCostReferenceIdr } from "./google-cost";
+import { googleCostReference, breakevenMonths, GOOGLE_COST_LABEL } from "./google-cost";
 import { stamp } from "./inspection";
 
 export class BillingError extends Error {
@@ -51,6 +51,9 @@ interface RawQuote {
   video_count: number;
   bytes: number;
   amount_idr: number;
+  fixed_fee_idr: number;
+  items_idr: number;
+  bytes_idr: number;
   status: string;
   created_at: string;
   issued_at: string | null;
@@ -164,6 +167,13 @@ export async function currentRateCard(d1: D1Database) {
       photo_bucket_2_idr: number;
       photo_bucket_3_idr: number;
       video_per_minute_idr: number;
+      fixed_job_fee_idr: number;
+      video_ceiling_per_gb_idr: number;
+      bytes_free_gb: number;
+      bytes_rate_1_idr: number;
+      bytes_rate_2_idr: number;
+      bytes_rate_3_idr: number;
+      bytes_rate_4_idr: number;
       created_at: string;
     }>();
   if (!card) throw new BillingError(500, "No rate card seeded");
@@ -175,12 +185,26 @@ function cardPrices(card: {
   photo_bucket_2_idr: number;
   photo_bucket_3_idr: number;
   video_per_minute_idr: number;
+  fixed_job_fee_idr: number;
+  video_ceiling_per_gb_idr: number;
+  bytes_free_gb: number;
+  bytes_rate_1_idr: number;
+  bytes_rate_2_idr: number;
+  bytes_rate_3_idr: number;
+  bytes_rate_4_idr: number;
 }): RateCardPrices {
   return {
     photoBucket1Idr: card.photo_bucket_1_idr,
     photoBucket2Idr: card.photo_bucket_2_idr,
     photoBucket3Idr: card.photo_bucket_3_idr,
     videoPerMinuteIdr: card.video_per_minute_idr,
+    fixedJobFeeIdr: card.fixed_job_fee_idr,
+    videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
+    bytesFreeGb: card.bytes_free_gb,
+    bytesRate1Idr: card.bytes_rate_1_idr,
+    bytesRate2Idr: card.bytes_rate_2_idr,
+    bytesRate3Idr: card.bytes_rate_3_idr,
+    bytesRate4Idr: card.bytes_rate_4_idr,
   };
 }
 
@@ -274,6 +298,11 @@ export async function createQuote(
       videoCount: totals.videoCount,
       bytes: totals.bytes,
       amountIdr: totals.amountIdr,
+      // Component breakdown (amount_idr = fixed + items + bytes; the total
+      // stays authoritative for payment matching).
+      fixedFeeIdr: totals.fixedFeeIdr,
+      itemsIdr: totals.itemsIdr,
+      bytesIdr: totals.bytesIdr,
       status: "draft",
       overrides: overrides.length > 0 ? JSON.stringify(overrides) : null,
     }).returning() as unknown as BatchItem<"sqlite">,
@@ -284,6 +313,9 @@ export async function createQuote(
       videoCount: totals.videoCount,
       bytes: totals.bytes,
       amountIdr: totals.amountIdr,
+      fixedFeeIdr: totals.fixedFeeIdr,
+      itemsIdr: totals.itemsIdr,
+      bytesIdr: totals.bytesIdr,
       voidedIds,
       overrides,
       warnings: { needsReview: summary.needs_review, excluded: summary.excluded },
@@ -388,6 +420,13 @@ export async function issueQuote(
       photo_bucket_2_idr: number;
       photo_bucket_3_idr: number;
       video_per_minute_idr: number;
+      fixed_job_fee_idr: number;
+      video_ceiling_per_gb_idr: number;
+      bytes_free_gb: number;
+      bytes_rate_1_idr: number;
+      bytes_rate_2_idr: number;
+      bytes_rate_3_idr: number;
+      bytes_rate_4_idr: number;
     }>();
   if (!card) throw new BillingError(500, "Pinned rate card version missing");
   const rows = await d1
@@ -416,7 +455,8 @@ export async function issueQuote(
     d.run(
       sql.raw(
         `UPDATE quotes SET status='issued', issued_at='${nowIso}', photo_count=${totals.photoCount},
-           video_count=${totals.videoCount}, bytes=${totals.bytes}, amount_idr=${totals.amountIdr}
+           video_count=${totals.videoCount}, bytes=${totals.bytes}, amount_idr=${totals.amountIdr},
+           fixed_fee_idr=${totals.fixedFeeIdr}, items_idr=${totals.itemsIdr}, bytes_idr=${totals.bytesIdr}
          WHERE id=${quoteId} AND status='draft'`,
       ),
     ) as unknown as BatchItem<"sqlite">,
@@ -432,6 +472,9 @@ export async function issueQuote(
         photoCount: totals.photoCount,
         videoCount: totals.videoCount,
         bytes: totals.bytes,
+        fixedFeeIdr: totals.fixedFeeIdr,
+        itemsIdr: totals.itemsIdr,
+        bytesIdr: totals.bytesIdr,
         // Overrides honored at issue time (explicit or persisted from the
         // draft's creation) — the spec requires every override audit-logged.
         overrides: {
@@ -454,6 +497,9 @@ export async function issueQuote(
     video_count: totals.videoCount,
     bytes: totals.bytes,
     amount_idr: totals.amountIdr,
+    fixed_fee_idr: totals.fixedFeeIdr,
+    items_idr: totals.itemsIdr,
+    bytes_idr: totals.bytesIdr,
   };
 }
 
@@ -588,6 +634,13 @@ export async function createRateCardVersion(
     photo_bucket_2_idr: unknown;
     photo_bucket_3_idr: unknown;
     video_per_minute_idr: unknown;
+    fixed_job_fee_idr: unknown;
+    video_ceiling_per_gb_idr: unknown;
+    bytes_free_gb: unknown;
+    bytes_rate_1_idr: unknown;
+    bytes_rate_2_idr: unknown;
+    bytes_rate_3_idr: unknown;
+    bytes_rate_4_idr: unknown;
   },
   actor: BillingActor,
 ) {
@@ -598,10 +651,17 @@ export async function createRateCardVersion(
     "photo_bucket_2_idr",
     "photo_bucket_3_idr",
     "video_per_minute_idr",
+    "fixed_job_fee_idr",
+    "video_ceiling_per_gb_idr",
+    "bytes_free_gb",
+    "bytes_rate_1_idr",
+    "bytes_rate_2_idr",
+    "bytes_rate_3_idr",
+    "bytes_rate_4_idr",
   ] as const) {
     const v = values[key];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
-      throw badRequest(`${key} must be an integer IDR amount`);
+      throw badRequest(`${key} must be a non-negative integer`);
     }
     parsed[key] = v;
   }
@@ -611,6 +671,13 @@ export async function createRateCardVersion(
       photoBucket2Idr: parsed.photo_bucket_2_idr,
       photoBucket3Idr: parsed.photo_bucket_3_idr,
       videoPerMinuteIdr: parsed.video_per_minute_idr,
+      fixedJobFeeIdr: parsed.fixed_job_fee_idr,
+      videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,
+      bytesFreeGb: parsed.bytes_free_gb,
+      bytesRate1Idr: parsed.bytes_rate_1_idr,
+      bytesRate2Idr: parsed.bytes_rate_2_idr,
+      bytesRate3Idr: parsed.bytes_rate_3_idr,
+      bytesRate4Idr: parsed.bytes_rate_4_idr,
       createdBy: actor.id,
     }).returning() as unknown as BatchItem<"sqlite">,
     auditInsert(d, actor.id, "rate_card.create", "rate_card", null, parsed),
@@ -705,7 +772,14 @@ export function formatIdr(amount: number): string {
 
 /**
  * Admin quote panel payload (camelCase for the React layer): source + ledger
- * summary + quotes + rate card + payment history + Google-cost reference.
+ * summary + quotes + rate card + payment history + the Google One tiered
+ * reference with break-even months.
+ *
+ * Reference resolution rule (billing spec, normative): active quote (draft
+ * or issued) → latest non-void quote → live ledger summary bytes. Quote-derived
+ * references use the quote's FROZEN billable bytes and amount (stale-quote
+ * views never drift when the ledger grows); a live-ledger reference (no
+ * quote exists) has no service amount, so no break-even is computed.
  */
 export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
   const source = await requireSource(d1, sourceId);
@@ -723,6 +797,9 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     videoCount: q.video_count,
     bytes: q.bytes,
     amountIdr: q.amount_idr,
+    fixedFeeIdr: q.fixed_fee_idr,
+    itemsIdr: q.items_idr,
+    bytesIdr: q.bytes_idr,
     status: q.status,
     createdAt: q.created_at,
     issuedAt: q.issued_at,
@@ -733,6 +810,14 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     .filter((r) => r.status !== "void" && r.issuedAt !== null)
     .sort((a, b) => (b.issuedAt ?? "").localeCompare(a.issuedAt ?? ""));
   const latestIssued = issued[0] ?? null;
+  // Latest non-void quote by id DESC (the query order) — the fallback
+  // reference source when no active quote exists.
+  const latestNonVoid = all.find((r) => r.status !== "void") ?? null;
+  const referenceQuote = active ?? latestNonVoid;
+  const referenceBytes = referenceQuote ? referenceQuote.bytes : summary.bytes;
+  const referenceAmount = referenceQuote ? referenceQuote.amountIdr : null;
+  const reference = googleCostReference(referenceBytes);
+  const breakeven = breakevenMonths(referenceAmount, reference.monthlyIdr);
   const paymentRows = await d1
     .prepare(
       `SELECT p.* FROM payments p JOIN quotes q ON q.id = p.quote_id
@@ -763,7 +848,6 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       photos: summary.photos,
       videos: summary.videos,
       bytes: summary.bytes,
-      googleCostIdr: googleCostReferenceIdr(summary.bytes),
     },
     rateCard: {
       version: card.version,
@@ -771,7 +855,26 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       photoBucket2Idr: card.photo_bucket_2_idr,
       photoBucket3Idr: card.photo_bucket_3_idr,
       videoPerMinuteIdr: card.video_per_minute_idr,
+      fixedJobFeeIdr: card.fixed_job_fee_idr,
+      videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
+      bytesFreeGb: card.bytes_free_gb,
+      bytesRate1Idr: card.bytes_rate_1_idr,
+      bytesRate2Idr: card.bytes_rate_2_idr,
+      bytesRate3Idr: card.bytes_rate_3_idr,
+      bytesRate4Idr: card.bytes_rate_4_idr,
       createdAt: card.created_at,
+    },
+    // Google One tiered reference, display-only. `sourceKind` tells the UI
+    // which inputs resolved it ("quote" → frozen bytes/amount + break-even;
+    // "ledger" → live bytes, no service amount, never a break-even).
+    googleReference: {
+      sourceKind: referenceQuote ? ("quote" as const) : ("ledger" as const),
+      bytes: referenceBytes,
+      amountIdr: referenceAmount,
+      monthlyIdr: reference.monthlyIdr,
+      tierLabel: reference.label,
+      breakevenMonths: breakeven,
+      label: GOOGLE_COST_LABEL,
     },
     quotes: all,
     activeQuote: active,

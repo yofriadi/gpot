@@ -54,6 +54,13 @@ billingRoutes.post("/rate-cards", async (c) => {
         photo_bucket_2_idr: body?.photo_bucket_2_idr,
         photo_bucket_3_idr: body?.photo_bucket_3_idr,
         video_per_minute_idr: body?.video_per_minute_idr,
+        fixed_job_fee_idr: body?.fixed_job_fee_idr,
+        video_ceiling_per_gb_idr: body?.video_ceiling_per_gb_idr,
+        bytes_free_gb: body?.bytes_free_gb,
+        bytes_rate_1_idr: body?.bytes_rate_1_idr,
+        bytes_rate_2_idr: body?.bytes_rate_2_idr,
+        bytes_rate_3_idr: body?.bytes_rate_3_idr,
+        bytes_rate_4_idr: body?.bytes_rate_4_idr,
       },
       actor(c),
     );

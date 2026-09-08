@@ -21,6 +21,7 @@ import {
   recordPayment,
   resolveLedgerEntry,
   customerBillingEntries,
+  sourceBillingPanel,
   BillingError,
 } from "../src/billing/quotes";
 import {
@@ -106,6 +107,9 @@ const quoteRows = (sourceId: number) =>
     photo_count: number;
     video_count: number;
     bytes: number;
+    fixed_fee_idr: number;
+    items_idr: number;
+    bytes_idr: number;
     issued_at: string | null;
     paid_at: string | null;
     rate_card_version: number;
@@ -225,13 +229,15 @@ describe("Drive inspection", () => {
     const first = await advanceInspection(await makeDeps(drive, T0), source, "inspect");
     expect(first.outcome).toBe("checkpointed");
     // Simulate a crashed run: leave the lease expired.
-    await env.DB.prepare(
-      "UPDATE links SET lease_expires_at = ? WHERE id = ?",
-    )
+    await env.DB.prepare("UPDATE links SET lease_expires_at = ? WHERE id = ?")
       .bind(stamp(T0 - 1000), source)
       .run();
 
-    const second = await advanceInspection(await makeDeps(drive, T0 + LEASE_TTL_MS), source, "continue");
+    const second = await advanceInspection(
+      await makeDeps(drive, T0 + LEASE_TTL_MS),
+      source,
+      "continue",
+    );
     expect(second.outcome).toBe("completed");
     const rows = await ledgerRows(source);
     expect(rows.length).toBe(7); // nothing lost across the crash
@@ -308,7 +314,12 @@ describe("Drive inspection", () => {
     // Drive now reports the same id as a non-media object — the entry must
     // become needs_review (admin-resolvable), NOT stay pending forever.
     drive.setRoot("rootH2", [
-      { id: "vp2", name: "weird.mp4", mimeType: "application/vnd.google-apps.shortcut", modifiedTime: "2026-07-01T00:00:00.000Z" },
+      {
+        id: "vp2",
+        name: "weird.mp4",
+        mimeType: "application/vnd.google-apps.shortcut",
+        modifiedTime: "2026-07-01T00:00:00.000Z",
+      },
     ]);
 
     const second = await advanceInspection(await makeDeps(drive, T0 + DAY), source, "inspect");
@@ -495,7 +506,10 @@ describe("Quotes, payments, and the billing gate", () => {
     const source = await createSource(customer, "qA");
 
     await expect(createQuote(env.DB, source, actor(), undefined)).rejects.toThrow(BillingError);
-    const { quote } = await createQuote(env.DB, source, actor(), ["no_completed_pass", "no_billable_entries"]);
+    const { quote } = await createQuote(env.DB, source, actor(), [
+      "no_completed_pass",
+      "no_billable_entries",
+    ]);
     expect(quote.status).toBe("draft");
     const audit = await allRows<{ detail: string }>(
       "SELECT detail FROM audit_log WHERE action='quote.create' ORDER BY id DESC LIMIT 1",
@@ -518,9 +532,7 @@ describe("Quotes, payments, and the billing gate", () => {
       /completed inspection pass/i,
     );
     // Explicit issue-time override lifts it (audit-logged).
-    const issued = await issueQuote(env.DB, quote.id, actor(), T0 + 90_000, [
-      "no_completed_pass",
-    ]);
+    const issued = await issueQuote(env.DB, quote.id, actor(), T0 + 90_000, ["no_completed_pass"]);
     expect(issued.status).toBe("issued");
     const audit = await allRows<{ detail: string }>(
       "SELECT detail FROM audit_log WHERE action='quote.issue' ORDER BY id DESC LIMIT 1",
@@ -544,15 +556,62 @@ describe("Quotes, payments, and the billing gate", () => {
     expect(issued.status).toBe("issued");
   });
 
-  it("computes exact totals from the ledger + seeded rate card, excluding needs_review with warning", async () => {
-    const { source } = await inspectedSource("qC"); // p1 2000 + p2 6000 + p3 2000 + v1 3000 = 13000; shortcut excluded
+  it("computes exact totals from the ledger + seeded v2 rate card, excluding needs_review with warning", async () => {
+    const { source } = await inspectedSource("qC"); // p1 (12MP) + p2 (>50MP) + p3 (3MP) + v1 (2 min, ×1.5); shortcut excluded
     const { quote, warnings } = await createQuote(env.DB, source, actor(), undefined);
     expect(quote.photoCount).toBe(3);
     expect(quote.videoCount).toBe(1);
-    expect(quote.amountIdr).toBe(13_000);
-    expect(quote.rateCardVersion).toBe(1);
+    // v2 seeded card: fee 50,000 + items (25 + 100 + 25 + min(120, ceil(3000×0.003))=9) + bytes 0.
+    expect(quote.amountIdr).toBe(50_159);
+    expect(quote.fixedFeeIdr).toBe(50_000);
+    expect(quote.itemsIdr).toBe(159);
+    expect(quote.bytesIdr).toBe(0);
+    expect(quote.rateCardVersion).toBe(2); // the v2 seed (migration 0005)
     expect(warnings.needsReviewCount).toBe(1); // the shortcut
     expect(warnings.message).toMatch(/excluded/);
+  });
+
+  it("stores and returns the component breakdown; issue freezes it at the pinned version", async () => {
+    const { source } = await inspectedSource("qC2");
+    const { quote } = await createQuote(env.DB, source, actor(), undefined);
+    expect(quote.fixedFeeIdr + quote.itemsIdr + quote.bytesIdr).toBe(quote.amountIdr);
+
+    const issued = await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
+    expect(issued.fixed_fee_idr).toBe(50_000);
+    expect(issued.items_idr).toBe(159);
+    expect(issued.bytes_idr).toBe(0);
+    expect(issued.amount_idr).toBe(50_159);
+
+    // Paid quotes are never recomputed: the frozen row stands.
+    await recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0 + 7200_000);
+    const frozen = (await quoteRows(source))[0];
+    expect(frozen.amount_idr).toBe(50_159);
+    expect(frozen.fixed_fee_idr).toBe(50_000);
+  });
+
+  it("a v1-pinned draft recomputes byte-identically under the new engine", async () => {
+    const { source } = await inspectedSource("qC3");
+    // Insert a draft pinned to the zero-filled v1 card directly.
+    await env.DB.prepare(
+      `INSERT INTO quotes (source_link_id, rate_card_version, photo_count, video_count, bytes, amount_idr, fixed_fee_idr, items_idr, bytes_idr, status)
+       VALUES (?, 1, 0, 0, 0, 0, 0, 0, 0, 'draft')`,
+    )
+      .bind(source)
+      .run();
+    const draft = (await quoteRows(source))[0];
+    expect(draft.rate_card_version).toBe(1);
+
+    const issued = await issueQuote(env.DB, draft.id, actor(), T0 + 3600_000);
+    // v1 card: 2000 (p1, 12MP) + 6000 (p2, >50MP) + 2000 (p3, 3MP)
+    // + 3000 (v1: 2 min × 1000 × 1.5) → 13,000; fee 0; bytes free (all
+    // rates 0); video uncapped (ceiling 0).
+    expect(issued.amount_idr).toBe(13_000);
+    expect(issued.fixed_fee_idr).toBe(0);
+    expect(issued.items_idr).toBe(13_000);
+    expect(issued.bytes_idr).toBe(0);
+    expect(issued.photo_count).toBe(3);
+    expect(issued.video_count).toBe(1);
+    expect(issued.bytes).toBe(7_000_000); // 1M + 2M + 1M + 3M
   });
 
   it("re-quote guard: billing_ok sources cannot be re-quoted", async () => {
@@ -581,15 +640,22 @@ describe("Quotes, payments, and the billing gate", () => {
   it("payment requires the exact amount against an issued quote", async () => {
     const { source } = await inspectedSource("qF");
     const { quote } = await createQuote(env.DB, source, actor(), undefined);
-    await expect(recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0)).rejects.toThrow(
-      /issued/i,
-    ); // draft not payable
+    await expect(
+      recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0),
+    ).rejects.toThrow(/issued/i); // draft not payable
     await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
     await expect(
       recordPayment(env.DB, quote.id, quote.amountIdr - 1, null, actor(), T0 + 7200_000),
     ).rejects.toThrow(/equal the quote amount/);
 
-    const ok = await recordPayment(env.DB, quote.id, quote.amountIdr, "QRIS ref 123", actor(), T0 + 7200_000);
+    const ok = await recordPayment(
+      env.DB,
+      quote.id,
+      quote.amountIdr,
+      "QRIS ref 123",
+      actor(),
+      T0 + 7200_000,
+    );
     expect(ok.paidAt).toBe(stamp(T0 + 7200_000));
     const q = (await quoteRows(source))[0];
     expect(q.status).toBe("paid");
@@ -611,9 +677,9 @@ describe("Quotes, payments, and the billing gate", () => {
 
     const q = (await quoteRows(source)).find((r) => r.id === quote.id)!;
     expect(q.status).toBe("stale");
-    await expect(recordPayment(env.DB, quote.id, q.amount_idr, null, actor(), T0 + 2 * DAY)).rejects.toThrow(
-      /stale/i,
-    );
+    await expect(
+      recordPayment(env.DB, quote.id, q.amount_idr, null, actor(), T0 + 2 * DAY),
+    ).rejects.toThrow(/stale/i);
   });
 
   it("coverage violation after payment clears billing_ok and sets billing_unsettled", async () => {
@@ -651,7 +717,10 @@ describe("Quotes, payments, and the billing gate", () => {
 
     // Customer deletes files from Drive → the ledger (metered record) stands.
     for (const [id, children] of drive.folders) {
-      drive.folders.set(id, children.map((f) => ({ ...f, trashed: true })));
+      drive.folders.set(
+        id,
+        children.map((f) => ({ ...f, trashed: true })),
+      );
     }
     await advanceInspection(await makeDeps(drive, T0 + 2 * DAY), source, "inspect");
     st = await linkState(source);
@@ -678,7 +747,9 @@ describe("Quotes, payments, and the billing gate", () => {
   it("reopen from cancelled is gated; cancel-then-reopen clears and requires a new payment", async () => {
     // Direct gate check: unpaid source cannot be reopened.
     const { source } = await inspectedSource("qK");
-    await env.DB.prepare("UPDATE links SET status='cancelled', cancelled_at=datetime('now') WHERE id=?")
+    await env.DB.prepare(
+      "UPDATE links SET status='cancelled', cancelled_at=datetime('now') WHERE id=?",
+    )
       .bind(source)
       .run();
     const res = await env.DB.prepare(
@@ -724,7 +795,14 @@ describe("Quotes, payments, and the billing gate", () => {
     // New quote + payment unblocks the reopen.
     const q2 = await createQuote(env.DB, paidSource, actor(), undefined);
     await issueQuote(env.DB, q2.quote.id, actor(), T0 + 2 * DAY);
-    await recordPayment(env.DB, q2.quote.id, q2.quote.amountIdr, null, actor(), T0 + 2 * DAY + 3600_000);
+    await recordPayment(
+      env.DB,
+      q2.quote.id,
+      q2.quote.amountIdr,
+      null,
+      actor(),
+      T0 + 2 * DAY + 3600_000,
+    );
     const reopen2 = await SELF.fetch(`http://localhost/api/links/${paidSource}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Origin: "http://localhost", cookie },
@@ -764,7 +842,12 @@ describe("needs_review resolutions", () => {
   it("backfill is media-only and refreshes metered_at", async () => {
     drive.setRoot("rB", [
       doc("d1", "x.gdoc", "2026-07-01T00:00:00.000Z"),
-      { id: "wm1", name: "weird.jpg", mimeType: "image/heic", modifiedTime: "2026-07-01T00:00:00.000Z" } as never,
+      {
+        id: "wm1",
+        name: "weird.jpg",
+        mimeType: "image/heic",
+        modifiedTime: "2026-07-01T00:00:00.000Z",
+      } as never,
     ]);
     const customer = await createCustomer();
     const source = await createSource(customer, "rB");
@@ -787,7 +870,12 @@ describe("needs_review resolutions", () => {
 
   it("backfill on a media needs_review entry makes it billable", async () => {
     drive.setRoot("rC", [
-      { id: "v9", name: "odd.video", mimeType: "video/webm", modifiedTime: "2026-07-01T00:00:00.000Z" } as never,
+      {
+        id: "v9",
+        name: "odd.video",
+        mimeType: "video/webm",
+        modifiedTime: "2026-07-01T00:00:00.000Z",
+      } as never,
     ]);
     const customer = await createCustomer();
     const source = await createSource(customer, "rC");
@@ -873,7 +961,14 @@ describe("customer billing visibility", () => {
     // Pay a fresh quote, then violate coverage → awaiting again.
     const q2 = await createQuote(env.DB, source, actor(), undefined);
     await issueQuote(env.DB, q2.quote.id, actor(), T0 + 2 * DAY);
-    await recordPayment(env.DB, q2.quote.id, q2.quote.amountIdr, null, actor(), T0 + 2 * DAY + 3600_000);
+    await recordPayment(
+      env.DB,
+      q2.quote.id,
+      q2.quote.amountIdr,
+      null,
+      actor(),
+      T0 + 2 * DAY + 3600_000,
+    );
     entries = await customerBillingEntries(env.DB, customer);
     expect(entries.find((e) => e.sourceId === source)!.state).toBe("paid");
 
@@ -958,7 +1053,7 @@ describe("subrequest budget", () => {
     while (result.outcome === "checkpointed") {
       expect(result.subrequests).toBeLessThanOrEqual(50);
       result = await advanceInspection(
-        await makeDeps(drive, T0 + (++guard) * (LEASE_TTL_MS + 60_000)),
+        await makeDeps(drive, T0 + ++guard * (LEASE_TTL_MS + 60_000)),
         source,
         "continue",
       );
@@ -966,5 +1061,127 @@ describe("subrequest budget", () => {
     expect(result.outcome).toBe("completed");
     expect(result.subrequests).toBeLessThanOrEqual(50);
     expect((await ledgerRows(source)).length).toBe(360);
+  });
+});
+
+describe("sourceBillingPanel — Google reference resolution + breakdown", () => {
+  const GB = 1e9;
+
+  /** Inspected source whose ledger sums EXACTLY to `bytes` via few large photos. */
+  async function inspectedBytesSource(root: string, bytes: number, fileBytes = 5 * GB) {
+    const files = Math.max(1, Math.floor(bytes / fileBytes));
+    const per = Math.floor(bytes / files);
+    const last = bytes - per * (files - 1);
+    drive.setRoot(root, [
+      ...Array.from({ length: files }, (_, i) =>
+        photo(
+          `${root}p${i}`,
+          `p${i}.jpg`,
+          100,
+          100,
+          "2026-07-01T00:00:00.000Z",
+          i === files - 1 ? last : per,
+        ),
+      ),
+    ]);
+    const customer = await createCustomer();
+    const source = await createSource(customer, root);
+    await runToCompletion(source, T0);
+    return source;
+  }
+
+  it("live-ledger reference (no quote): tier monthly price, NO break-even", async () => {
+    const source = await inspectedBytesSource("panelA", 25 * GB); // 25 GB → 30 GB tier
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.googleReference.sourceKind).toBe("ledger");
+    expect(panel.googleReference.bytes).toBe(25 * GB);
+    expect(panel.googleReference.monthlyIdr).toBe(14_500);
+    expect(panel.googleReference.amountIdr).toBeNull();
+    expect(panel.googleReference.breakevenMonths).toBeNull(); // never for live-ledger references
+  });
+
+  it("active draft quote reference: frozen bytes + amount + break-even", async () => {
+    const source = await inspectedBytesSource("panelB", 42 * GB); // 42 GB → 100 GB tier
+    const { quote } = await createQuote(env.DB, source, actor(), undefined);
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.googleReference.sourceKind).toBe("quote");
+    expect(panel.googleReference.bytes).toBe(42 * GB);
+    expect(panel.googleReference.amountIdr).toBe(quote.amountIdr);
+    expect(panel.googleReference.monthlyIdr).toBe(32_000);
+    const months = Math.ceil(quote.amountIdr / 32_000);
+    expect(panel.googleReference.breakevenMonths).toBe(months);
+    expect(Number.isInteger(months)).toBe(true);
+  });
+
+  it("stale quote reference uses FROZEN bytes, not the live ledger", async () => {
+    const source = await inspectedBytesSource("panelC", 42 * GB);
+    const { quote } = await createQuote(env.DB, source, actor(), undefined);
+    await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
+    // Ledger grows past the 100 GB tier boundary → the issued quote goes stale.
+    drive.folders
+      .get("panelC")!
+      .push(
+        ...Array.from({ length: 7 }, (_, i) =>
+          photo(`nx${i}`, `n${i}.jpg`, 100, 100, "2026-08-15T00:00:00.000Z", 10 * GB),
+        ),
+      );
+    await advanceInspection(await makeDeps(drive, T0 + DAY), source, "inspect");
+    const st = (await quoteRows(source)).find((r) => r.id === quote.id)!;
+    expect(st.status).toBe("stale");
+
+    // The reference resolves from the stale quote's frozen 42 GB (the 100 GB
+    // tier, Rp 32.000/mo) — NOT the live 112 GB ledger (which would be the
+    // 400 GB tier at Rp 75.000/mo).
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.googleReference.sourceKind).toBe("quote");
+    expect(panel.googleReference.bytes).toBe(42 * GB); // frozen
+    expect(panel.googleReference.monthlyIdr).toBe(32_000); // 100 GB tier, not 400 GB
+    expect(panel.googleReference.amountIdr).toBe(quote.amountIdr);
+  });
+
+  it("paid quote is latest non-void: reference from its frozen bytes", async () => {
+    const source = await inspectedBytesSource("panelD", 25 * GB); // 25 GB → 30 GB tier
+    const { quote } = await createQuote(env.DB, source, actor(), undefined);
+    await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
+    await recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0 + 7200_000);
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.activeQuote).toBeNull(); // paid is not active
+    expect(panel.googleReference.sourceKind).toBe("quote");
+    expect(panel.googleReference.bytes).toBe(25 * GB); // frozen at quote
+    expect(panel.googleReference.monthlyIdr).toBe(14_500);
+    expect(panel.googleReference.amountIdr).toBe(quote.amountIdr);
+  });
+
+  it("free-band quote: Rp 0 reference, no break-even", async () => {
+    const source = await inspectedBytesSource("panelE", 1.9 * GB); // fits Google's free 15 GB
+    await createQuote(env.DB, source, actor(), undefined);
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.googleReference.sourceKind).toBe("quote");
+    expect(panel.googleReference.monthlyIdr).toBe(0);
+    expect(panel.googleReference.breakevenMonths).toBeNull();
+    expect(panel.googleReference.tierLabel).toContain("Free 15 GB");
+  });
+
+  it("exposes the v2 rate-card knobs and the quote component amounts", async () => {
+    // 20 GB in four 5 GB photos: items 4 × 25 = 100; bytes (15,20] → 5 × 12,000.
+    const source = await inspectedBytesSource("panelF", 20 * GB);
+    const { quote } = await createQuote(env.DB, source, actor(), undefined);
+    const panel = await sourceBillingPanel(env.DB, source);
+    expect(panel.rateCard.version).toBe(2);
+    expect(panel.rateCard.fixedJobFeeIdr).toBe(50_000);
+    expect(panel.rateCard.videoCeilingPerGbIdr).toBe(3000);
+    expect(panel.rateCard.bytesFreeGb).toBe(15);
+    expect(panel.rateCard.bytesRate1Idr).toBe(12_000);
+    expect(panel.rateCard.bytesRate2Idr).toBe(8000);
+    expect(panel.rateCard.bytesRate3Idr).toBe(3000);
+    expect(panel.rateCard.bytesRate4Idr).toBe(1250);
+    expect(quote.itemsIdr).toBe(100);
+    expect(quote.fixedFeeIdr).toBe(50_000);
+    expect(quote.bytesIdr).toBe(5 * 12_000); // (15,20] at 12,000
+    expect(quote.amountIdr).toBe(50_000 + 100 + 60_000);
+    // Panel rows carry the breakdown for the UI.
+    expect(panel.activeQuote?.fixedFeeIdr).toBe(50_000);
+    expect(panel.activeQuote?.itemsIdr).toBe(100);
+    expect(panel.activeQuote?.bytesIdr).toBe(60_000);
   });
 });

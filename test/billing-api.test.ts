@@ -76,13 +76,28 @@ describe("billing mutations are admin-only (customers get 403)", () => {
 });
 
 describe("rate card API", () => {
-  it("lists the seeded card and creates new versions (old ones retained)", async () => {
+  const V2_FIELDS = {
+    fixed_job_fee_idr: 60_000,
+    video_ceiling_per_gb_idr: 3500,
+    bytes_free_gb: 15,
+    bytes_rate_1_idr: 12_500,
+    bytes_rate_2_idr: 8000,
+    bytes_rate_3_idr: 3000,
+    bytes_rate_4_idr: 1250,
+  };
+
+  it("lists the seeded cards and creates new versions with the v2 fields (old ones retained)", async () => {
     const list1 = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       headers: { cookie: adminCookie },
     });
     expect(list1.status).toBe(200);
-    const before = ((await list1.json()) as { rateCards: { version: number }[] }).rateCards;
-    expect(before.length).toBeGreaterThanOrEqual(1);
+    const before = ((await list1.json()) as { rateCards: Record<string, number>[] }).rateCards;
+    expect(before.length).toBeGreaterThanOrEqual(2); // v1 zero-filled + v2 seeded
+    const v1 = before.find((c) => c.version === 1)!;
+    const v2 = before.find((c) => c.version === 2)!;
+    expect(v1.fixedJobFeeIdr).toBe(0); // zero-filled v1
+    expect(v2.fixedJobFeeIdr).toBe(50_000); // seeded v2
+    expect(v2.bytesRate1Idr).toBe(12_000);
 
     const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       method: "POST",
@@ -92,11 +107,18 @@ describe("rate card API", () => {
         photo_bucket_2_idr: 4500,
         photo_bucket_3_idr: 6500,
         video_per_minute_idr: 1200,
+        ...V2_FIELDS,
       }),
     });
     expect(create.status).toBe(201);
-    const created = (await create.json()) as { version: number };
+    const created = (await create.json()) as {
+      version: number;
+      fixedJobFeeIdr: number;
+      bytesFreeGb: number;
+    };
     expect(created.version).toBe(before[0].version + 1);
+    expect(created.fixedJobFeeIdr).toBe(60_000);
+    expect(created.bytesFreeGb).toBe(15);
 
     const list2 = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       headers: { cookie: adminCookie },
@@ -105,13 +127,62 @@ describe("rate card API", () => {
     expect(after.length).toBe(before.length + 1); // previous versions retained
   });
 
-  it("validates amounts", async () => {
-    const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
+  it("audit-logs rate-card version creation with the new fields", async () => {
+    const before = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action='rate_card.create'",
+    ).first<{ n: number }>();
+    const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       method: "POST",
       headers: { ...ORIGIN, cookie: adminCookie },
-      body: JSON.stringify({ photo_bucket_1_idr: -5 }),
+      body: JSON.stringify({
+        photo_bucket_1_idr: 25,
+        photo_bucket_2_idr: 50,
+        photo_bucket_3_idr: 100,
+        video_per_minute_idr: 40,
+        ...V2_FIELDS,
+      }),
     });
-    expect(res.status).toBe(400);
+    expect(create.status).toBe(201);
+    const after = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE action='rate_card.create'",
+    ).first<{ n: number }>();
+    expect(after!.n).toBe(before!.n + 1);
+    const latest = await env.DB.prepare(
+      "SELECT detail FROM audit_log WHERE action='rate_card.create' ORDER BY id DESC LIMIT 1",
+    ).first<{ detail: string }>();
+    expect(latest!.detail).toContain("fixed_job_fee_idr");
+    expect(latest!.detail).toContain("bytes_rate_4_idr");
+  });
+
+  it("validates amounts: negatives and non-integers are 400", async () => {
+    for (const [key, bad] of [
+      ["photo_bucket_1_idr", -5],
+      ["fixed_job_fee_idr", -50_000],
+      ["bytes_free_gb", -15],
+      ["bytes_rate_1_idr", -12_000],
+      ["fixed_job_fee_idr", 12.5],
+      ["bytes_rate_2_idr", "8000"],
+    ] as const) {
+      const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
+        method: "POST",
+        headers: { ...ORIGIN, cookie: adminCookie },
+        body: JSON.stringify({
+          photo_bucket_1_idr: 25,
+          photo_bucket_2_idr: 50,
+          photo_bucket_3_idr: 100,
+          video_per_minute_idr: 40,
+          fixed_job_fee_idr: 50_000,
+          video_ceiling_per_gb_idr: 3000,
+          bytes_free_gb: 15,
+          bytes_rate_1_idr: 12_000,
+          bytes_rate_2_idr: 8000,
+          bytes_rate_3_idr: 3000,
+          bytes_rate_4_idr: 1250,
+          [key]: bad,
+        }),
+      });
+      expect(res.status, `${key}=${String(bad)}`).toBe(400);
+    }
   });
 });
 
@@ -197,7 +268,9 @@ describe("source URL edit protection", () => {
       .run();
     const blocked = await editUrl(id);
     expect(blocked.status).toBe(409);
-    expect(((await blocked.json()) as { error: string }).error).toMatch(/inspection is currently running/i);
+    expect(((await blocked.json()) as { error: string }).error).toMatch(
+      /inspection is currently running/i,
+    );
 
     // Expired lease → edit allowed (no quote exists for this source).
     await env.DB.prepare(

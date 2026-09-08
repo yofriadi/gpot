@@ -117,6 +117,8 @@ The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). I
 
 Payments are recorded **manually** by the admin against an issued quote.
 
+> **Pricing note (byte-based pricing v2):** since migration `0005_byte_based_pricing.sql`, quotes are priced with the **v2 rate card** — amount = fixed fee + items + bytes (the panel and payment dialog show this breakdown; the total is what must be paid). The quote panel also shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
+
 **Normal flow:**
 
 1. Inspect the source to completion (so the ledger is current).
@@ -129,8 +131,9 @@ Payments are recorded **manually** by the admin against an issued quote.
 - **Source grew after payment:** A completed inspection that meters a new billable entry (or refreshes one) after the payment clears `billing_ok` and sets `billing_unsettled`. Issue a fresh quote for the delta and record the new payment to re-open the gate.
 - **Stale quote:** A quote goes `stale` if the ledger grew after it was issued. Stale quotes are unpayable — issue a fresh quote instead.
 
-All billing events (quote create/issue/void/stale, payments, gate set/clear) are audit-logged.
+**If Google reprices Google One:** the tier constants (capacities and monthly prices, currently the July 2026 Indonesian lineup — Free 15 GB Rp 0, 30 GB Rp 14.500, 100 GB Rp 32.000, 400 GB Rp 75.000, 2 TB Rp 158.000, 5 TB Rp 309.000) live in **`src/billing/google-cost.ts` → `GOOGLE_ONE_TIERS`**. Update them there (a constants-only code change), adjust `docs/pricing-reference.md`'s provenance/as-of date, and re-run the tests.
 
+All billing events (quote create/issue/void/stale, payments, gate set/clear) are audit-logged.
 ---
 
 ## 6. Data & invariants quick reference

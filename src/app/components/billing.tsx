@@ -36,11 +36,29 @@ export function formatIdr(amount: number | null): string {
   return amount === null ? "—" : `Rp ${amount.toLocaleString("id-ID")}`;
 }
 
+/** Billable bytes as a human GB value (decimal, one decimal place). */
+function formatBytesGb(bytes: number): string {
+  const gb = bytes / 1e9;
+  return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
+}
+
+/**
+ * True when the stored component breakdown matches the total. Legacy
+ * (pre-v2) quote rows default to 0/0/0 components while carrying a
+ * non-zero amount — their breakdown would read "Fee Rp 0 + Items Rp 0 +
+ * Bytes Rp 0" against the real total, so the UI hides it for those rows.
+ */
+function hasBreakdown(q: { amountIdr: number; fixedFeeIdr: number; itemsIdr: number; bytesIdr: number }): boolean {
+  return q.fixedFeeIdr + q.itemsIdr + q.bytesIdr === q.amountIdr;
+}
+
 function msg(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong";
 }
 
-const GOOGLE_COST_LABEL = "Estimated Google storage cost ≈ Rp 90.000 / TB / month (monthly, Google) vs one-time service price";
+/** Spec constants rendered read-only in the editor (never editable knobs). */
+const BYTES_BRACKETS = "(free, 30] / (30, 100] / (100, 400] / (400, ∞) GB";
+const RESOLUTION_MULTIPLIERS = "×1 (≤720) / ×1.5 (721–2159) / ×2 (≥2160)";
 
 const QUOTE_BADGE: Record<string, { variant: "default" | "secondary" | "outline" | "ghost"; label: string }> = {
   draft: { variant: "outline", label: "Draft" },
@@ -209,13 +227,29 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
       <FieldError>{error}</FieldError>
       {panel && (
         <div className="space-y-4">
-          {/* Metering summary + Google-cost reference */}
+          {/* Metering summary + Google One tiered reference */}
           <div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 p-3 text-center text-xs">
             <div><p className="text-base font-semibold text-foreground">{panel.ledger.photos}</p><p className="text-muted-foreground">photos</p></div>
             <div><p className="text-base font-semibold text-foreground">{panel.ledger.videos}</p><p className="text-muted-foreground">videos</p></div>
-            <div><p className="text-base font-semibold text-foreground">{formatIdr(panel.ledger.googleCostIdr)}</p><p className="text-muted-foreground">Google cost</p></div>
+            <div><p className="text-base font-semibold text-foreground">{formatBytesGb(panel.ledger.bytes)}</p><p className="text-muted-foreground">billable bytes</p></div>
           </div>
-          <p className="text-xs text-muted-foreground/80">{GOOGLE_COST_LABEL}</p>
+          <div className="rounded-lg bg-muted/40 p-3 text-xs">
+            <p className="text-foreground">
+              <span className="font-semibold">{panel.googleReference.tierLabel}</span>
+              {panel.googleReference.monthlyIdr > 0
+                ? <> ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)</>
+                : <> — Rp 0/mo (monthly, Google)</>}
+              {panel.googleReference.sourceKind === "quote" && panel.googleReference.amountIdr !== null && (
+                <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
+              )}
+            </p>
+            {panel.googleReference.breakevenMonths !== null && (
+              <p className="mt-0.5 text-muted-foreground">
+                ≈ {panel.googleReference.breakevenMonths} months of Google One storage, then free
+              </p>
+            )}
+            <p className="mt-0.5 text-muted-foreground/80">{panel.googleReference.label}</p>
+          </div>
           {panel.warnings.needsReview + panel.warnings.excluded > 0 && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
               <IconAlertTriangle className="size-3.5" />
@@ -233,6 +267,9 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
                 <div>
                   <p className="text-sm font-medium text-foreground">{formatIdr(quote.amountIdr)}</p>
                   <p className="text-xs text-muted-foreground">
+                    {hasBreakdown(quote)
+                      ? <>Fee {formatIdr(quote.fixedFeeIdr)} + Items {formatIdr(quote.itemsIdr)} + Bytes {formatIdr(quote.bytesIdr)} · </>
+                      : null}
                     {quote.photoCount} photos · {quote.videoCount} videos · rate card v{quote.rateCardVersion}
                   </p>
                 </div>
@@ -274,7 +311,15 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
               <ul className="space-y-1">
                 {panel.quotes.map((q) => (
                   <li key={q.id} className="flex items-center justify-between rounded border border-border/60 px-2 py-1 text-xs">
-                    <span className="text-foreground">{formatIdr(q.amountIdr)} <span className="text-muted-foreground">v{q.rateCardVersion}</span></span>
+                    <span className="text-foreground">
+                      {formatIdr(q.amountIdr)}{" "}
+                      {hasBreakdown(q) && (
+                        <span className="text-muted-foreground">
+                          (fee {formatIdr(q.fixedFeeIdr)} · items {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
+                        </span>
+                      )}
+                      <span className="text-muted-foreground">v{q.rateCardVersion}</span>
+                    </span>
                     <Badge variant={QUOTE_BADGE[q.status]?.variant}>{q.status}</Badge>
                   </li>
                 ))}
@@ -344,7 +389,13 @@ function PaymentDialog({ quote, onClose, onDone }: { quote: QuoteRow; onClose: (
           <Label htmlFor="pay-amount">Amount (IDR) — must equal the quote</Label>
           <Input id="pay-amount" required value={amount} onChange={(e) => setAmount(e.target.value)} />
         </Field>
-        <p className="text-xs text-muted-foreground">Quote total: {formatIdr(quote.amountIdr)} (QRIS manual payment, v1)</p>
+        <p className="text-xs text-muted-foreground">
+          Quote total: <span className="text-foreground">{formatIdr(quote.amountIdr)}</span>
+          {hasBreakdown(quote)
+            ? <> — fixed fee {formatIdr(quote.fixedFeeIdr)} + items {formatIdr(quote.itemsIdr)} + bytes {formatIdr(quote.bytesIdr)}</>
+            : null}{" "}
+          (QRIS manual payment, v1)
+        </p>
         <Field>
           <Label htmlFor="pay-note">Note (optional)</Label>
           <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="QRIS transfer reference" />
@@ -429,20 +480,36 @@ export function RateCardEditor() {
   const [b2, setB2] = useState("");
   const [b3, setB3] = useState("");
   const [vmin, setVmin] = useState("");
+  const [fee, setFee] = useState("");
+  const [ceiling, setCeiling] = useState("");
+  const [freeGb, setFreeGb] = useState("");
+  const [r1, setR1] = useState("");
+  const [r2, setR2] = useState("");
+  const [r3, setR3] = useState("");
+  const [r4, setR4] = useState("");
   const [selected, setSelected] = useState("");
+
+  const applyCard = useCallback((c: RateCard) => {
+    setB1(String(c.photoBucket1Idr));
+    setB2(String(c.photoBucket2Idr));
+    setB3(String(c.photoBucket3Idr));
+    setVmin(String(c.videoPerMinuteIdr));
+    setFee(String(c.fixedJobFeeIdr));
+    setCeiling(String(c.videoCeilingPerGbIdr));
+    setFreeGb(String(c.bytesFreeGb));
+    setR1(String(c.bytesRate1Idr));
+    setR2(String(c.bytesRate2Idr));
+    setR3(String(c.bytesRate3Idr));
+    setR4(String(c.bytesRate4Idr));
+  }, []);
 
   const load = useCallback(() => {
     api.rateCards().then((r) => {
       setCards(r.rateCards);
       const cur = r.rateCards[0];
-      if (cur) {
-        setB1(String(cur.photoBucket1Idr));
-        setB2(String(cur.photoBucket2Idr));
-        setB3(String(cur.photoBucket3Idr));
-        setVmin(String(cur.videoPerMinuteIdr));
-      }
+      if (cur) applyCard(cur);
     }).catch((e) => setError(msg(e)));
-  }, []);
+  }, [applyCard]);
   useEffect(load, [load]);
 
   async function submit(e: FormEvent) {
@@ -455,6 +522,13 @@ export function RateCardEditor() {
         photo_bucket_2_idr: Number(b2),
         photo_bucket_3_idr: Number(b3),
         video_per_minute_idr: Number(vmin),
+        fixed_job_fee_idr: Number(fee),
+        video_ceiling_per_gb_idr: Number(ceiling),
+        bytes_free_gb: Number(freeGb),
+        bytes_rate_1_idr: Number(r1),
+        bytes_rate_2_idr: Number(r2),
+        bytes_rate_3_idr: Number(r3),
+        bytes_rate_4_idr: Number(r4),
       });
       load();
     } catch (err) {
@@ -464,13 +538,24 @@ export function RateCardEditor() {
     }
   }
 
+  // A card whose new knobs are all zero is the zero-filled v1 shape: zeros
+  // disable the fee/ceiling/bytes components on that version.
+  const isZeroed = (c: RateCard) =>
+    c.fixedJobFeeIdr === 0 &&
+    c.videoCeilingPerGbIdr === 0 &&
+    c.bytesFreeGb === 0 &&
+    c.bytesRate1Idr === 0 &&
+    c.bytesRate2Idr === 0 &&
+    c.bytesRate3Idr === 0 &&
+    c.bytesRate4Idr === 0;
+
   return (
     <section className="space-y-4">
       <div>
         <h2 className="text-base font-semibold text-foreground">Rate card</h2>
         <p className="text-xs text-muted-foreground">
           Unit prices in whole IDR. Editing creates a new version; previous versions stay read-only and
-          quotes pin the version used. Video resolution multipliers are fixed (×1 / ×1.5 / ×2).
+          quotes pin the version used. Zero disables a knob (fee / video ceiling / bytes brackets).
         </p>
       </div>
       {cards && (
@@ -479,7 +564,7 @@ export function RateCardEditor() {
           <NativeSelect id="rc-version" value={selected} onChange={(e) => {
             setSelected(e.target.value);
             const c = cards.find((x) => String(x.version) === e.target.value);
-            if (c) { setB1(String(c.photoBucket1Idr)); setB2(String(c.photoBucket2Idr)); setB3(String(c.photoBucket3Idr)); setVmin(String(c.videoPerMinuteIdr)); }
+            if (c) applyCard(c);
           }}>
             {cards.map((c) => (
               <option key={c.version} value={c.version}>v{c.version} — {c.createdAt}</option>
@@ -489,11 +574,23 @@ export function RateCardEditor() {
       )}
       <form onSubmit={submit} className="grid gap-3 rounded-xl border border-border bg-card p-4">
         <div className="grid grid-cols-2 gap-3">
+          <Field><Label htmlFor="rc-fee">Fixed job fee (IDR)</Label><Input id="rc-fee" required value={fee} onChange={(e) => setFee(e.target.value)} /></Field>
           <Field><Label htmlFor="rc-b1">Photos ≤12 MP (IDR)</Label><Input id="rc-b1" required value={b1} onChange={(e) => setB1(e.target.value)} /></Field>
           <Field><Label htmlFor="rc-b2">Photos ≤50 MP (IDR)</Label><Input id="rc-b2" required value={b2} onChange={(e) => setB2(e.target.value)} /></Field>
           <Field><Label htmlFor="rc-b3">Photos &gt;50 MP (IDR)</Label><Input id="rc-b3" required value={b3} onChange={(e) => setB3(e.target.value)} /></Field>
           <Field><Label htmlFor="rc-vmin">Video per minute (IDR)</Label><Input id="rc-vmin" required value={vmin} onChange={(e) => setVmin(e.target.value)} /></Field>
+          <Field><Label htmlFor="rc-ceiling">Video ceiling (IDR/GB, 0 = uncapped)</Label><Input id="rc-ceiling" required value={ceiling} onChange={(e) => setCeiling(e.target.value)} /></Field>
+          <Field><Label htmlFor="rc-freegb">Free bytes band (GB)</Label><Input id="rc-freegb" required value={freeGb} onChange={(e) => setFreeGb(e.target.value)} /></Field>
         </div>
+        <div className="grid grid-cols-2 gap-3">
+          <Field><Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, 30] GB</Label><Input id="rc-r1" required value={r1} onChange={(e) => setR1(e.target.value)} /></Field>
+          <Field><Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (30, 100] GB</Label><Input id="rc-r2" required value={r2} onChange={(e) => setR2(e.target.value)} /></Field>
+          <Field><Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (100, 400] GB</Label><Input id="rc-r3" required value={r3} onChange={(e) => setR3(e.target.value)} /></Field>
+          <Field><Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (400, ∞) GB</Label><Input id="rc-r4" required value={r4} onChange={(e) => setR4(e.target.value)} /></Field>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Fixed by spec (not editable): bytes brackets {BYTES_BRACKETS} · video resolution multipliers {RESOLUTION_MULTIPLIERS}.
+        </p>
         <FieldError>{error}</FieldError>
         <div>
           <Button type="submit" isDisabled={busy}>Save as new version</Button>
@@ -506,10 +603,15 @@ export function RateCardEditor() {
             {cards.map((c) => (
               <li key={c.version} className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground">
                 <Badge>v{c.version}</Badge>
+                <span>fee {formatIdr(c.fixedJobFeeIdr)}</span>
                 <span>≤12MP {formatIdr(c.photoBucket1Idr)}</span>
                 <span>≤50MP {formatIdr(c.photoBucket2Idr)}</span>
                 <span>&gt;50MP {formatIdr(c.photoBucket3Idr)}</span>
                 <span>video/min {formatIdr(c.videoPerMinuteIdr)}</span>
+                <span>ceiling/GB {formatIdr(c.videoCeilingPerGbIdr)}</span>
+                <span>free {c.bytesFreeGb} GB</span>
+                <span>rates {formatIdr(c.bytesRate1Idr)}/{formatIdr(c.bytesRate2Idr)}/{formatIdr(c.bytesRate3Idr)}/{formatIdr(c.bytesRate4Idr)}</span>
+                {isZeroed(c) && <span className="text-amber-600 dark:text-amber-500">zeros disable fee/ceiling/bytes on this version</span>}
               </li>
             ))}
           </ul>

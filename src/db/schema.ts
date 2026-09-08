@@ -159,7 +159,16 @@ export const ledgerEntries = sqliteTable(
 /**
  * Versioned rate card (IDR integer unit prices). Edits create a new version;
  * previous versions are retained read-only and quotes pin the version used.
- * Resolution multipliers are fixed by the pricing spec (×1 / ×1.5 / ×2).
+ * Resolution multipliers are fixed by the pricing spec (×1 / ×1.5 / ×2), as are
+ * the bytes-bracket boundaries (15/30/100/400 GB) — neither is a column.
+ *
+ * Pricing v2 knobs (add-byte-based-pricing) — all default 0:
+ *  - fixed_job_fee_idr: 0 = no fixed fee (per-job handling charge).
+ *  - video_ceiling_per_gb_idr: 0 = uncapped duration charge (per-video
+ *    byte ceiling rate, Rp per GB).
+ *  - bytes_free_gb: free band before the bytes brackets start (GB).
+ *  - bytes_rate_1..4_idr: per-GB rates for the (free,30] / (30,100] /
+ *    (100,400] / (400,∞) GB brackets; a 0 rate makes the bracket free.
  */
 export const rateCards = sqliteTable("rate_cards", {
   version: integer("version").primaryKey({ autoIncrement: true }),
@@ -167,6 +176,13 @@ export const rateCards = sqliteTable("rate_cards", {
   photoBucket2Idr: integer("photo_bucket_2_idr").notNull(), // photos (12,50] MP
   photoBucket3Idr: integer("photo_bucket_3_idr").notNull(), // photos (50,∞) MP
   videoPerMinuteIdr: integer("video_per_minute_idr").notNull(),
+  fixedJobFeeIdr: integer("fixed_job_fee_idr").notNull().default(0),
+  videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),
+  bytesFreeGb: integer("bytes_free_gb").notNull().default(0),
+  bytesRate1Idr: integer("bytes_rate_1_idr").notNull().default(0),
+  bytesRate2Idr: integer("bytes_rate_2_idr").notNull().default(0),
+  bytesRate3Idr: integer("bytes_rate_3_idr").notNull().default(0),
+  bytesRate4Idr: integer("bytes_rate_4_idr").notNull().default(0),
   createdBy: integer("created_by").references(() => users.id),
   createdAt: text("created_at")
     .notNull()
@@ -196,6 +212,15 @@ export const quotes = sqliteTable(
     videoCount: integer("video_count").notNull(),
     bytes: integer("bytes").notNull(),
     amountIdr: integer("amount_idr").notNull(),
+    // Component breakdown (add-byte-based-pricing): amount_idr = fixed +
+    // items + bytes, frozen at issue. amount_idr remains authoritative for
+    // payment matching (exact-amount); the components are stored so issued
+    // quotes are self-contained and auditable, and the panel can show the
+    // split. Existing (v1-era) rows default to 0/0/0 — their amount_idr is
+    // never recomputed.
+    fixedFeeIdr: integer("fixed_fee_idr").notNull().default(0),
+    itemsIdr: integer("items_idr").notNull().default(0),
+    bytesIdr: integer("bytes_idr").notNull().default(0),
     status: text("status", { enum: QUOTE_STATUSES }).notNull(),
     createdAt: text("created_at")
       .notNull()
@@ -208,10 +233,7 @@ export const quotes = sqliteTable(
     overrides: text("overrides"),
   },
   (t) => [
-    check(
-      "quotes_status_check",
-      sql`${t.status} IN ('draft', 'issued', 'paid', 'void', 'stale')`,
-    ),
+    check("quotes_status_check", sql`${t.status} IN ('draft', 'issued', 'paid', 'void', 'stale')`),
     // Single active quote per source (draft or issued).
     uniqueIndex("quotes_one_active_per_source")
       .on(t.sourceLinkId)

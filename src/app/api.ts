@@ -88,6 +88,20 @@ export interface RateCard {
   photoBucket2Idr: number;
   photoBucket3Idr: number;
   videoPerMinuteIdr: number;
+  /** Fixed job fee per quote; 0 = disabled. */
+  fixedJobFeeIdr: number;
+  /** Per-video byte ceiling rate (IDR/GB); 0 = uncapped. */
+  videoCeilingPerGbIdr: number;
+  /** Free bytes band (GB) before the brackets start. */
+  bytesFreeGb: number;
+  /** Per-GB rate, (free,30] GB bracket. */
+  bytesRate1Idr: number;
+  /** Per-GB rate, (30,100] GB bracket. */
+  bytesRate2Idr: number;
+  /** Per-GB rate, (100,400] GB bracket. */
+  bytesRate3Idr: number;
+  /** Per-GB rate, (400,∞) GB bracket. */
+  bytesRate4Idr: number;
   createdAt: string;
 }
 
@@ -101,6 +115,10 @@ export interface QuoteRow {
   videoCount: number;
   bytes: number;
   amountIdr: number;
+  /** Component breakdown frozen on the quote (amount = fixed + items + bytes). */
+  fixedFeeIdr: number;
+  itemsIdr: number;
+  bytesIdr: number;
   status: QuoteStatus;
   createdAt: string;
   issuedAt: string | null;
@@ -114,6 +132,24 @@ export interface PaymentRow {
   note: string | null;
   recordedBy: number;
   recordedAt: string;
+}
+
+/** Display-only Google One tiered reference (never part of the charged amount). */
+export interface GoogleReference {
+  /** Which inputs resolved the reference: quote (frozen bytes/amount) or live ledger. */
+  sourceKind: "quote" | "ledger";
+  /** Billable bytes the reference covers (frozen quote bytes or live ledger sum). */
+  bytes: number;
+  /** Service amount when quote-derived; null for live-ledger references. */
+  amountIdr: number | null;
+  /** Cheapest covering Google One tier's monthly price. */
+  monthlyIdr: number;
+  /** Tier label, e.g. "Google One 100 GB (Lite)". */
+  tierLabel: string;
+  /** ceil(amount ÷ monthly); null when monthly is 0 (free band) or no amount exists. */
+  breakevenMonths: number | null;
+  /** The fixed label every quote view must carry. */
+  label: string;
 }
 
 export interface BillingPanel {
@@ -137,9 +173,9 @@ export interface BillingPanel {
     photos: number;
     videos: number;
     bytes: number;
-    googleCostIdr: number;
   };
   rateCard: RateCard;
+  googleReference: GoogleReference;
   quotes: QuoteRow[];
   activeQuote: QuoteRow | null;
   latestIssuedQuote: QuoteRow | null;
@@ -270,24 +306,37 @@ export const api = {
     photo_bucket_2_idr: number;
     photo_bucket_3_idr: number;
     video_per_minute_idr: number;
+    fixed_job_fee_idr: number;
+    video_ceiling_per_gb_idr: number;
+    bytes_free_gb: number;
+    bytes_rate_1_idr: number;
+    bytes_rate_2_idr: number;
+    bytes_rate_3_idr: number;
+    bytes_rate_4_idr: number;
   }) =>
     request<RateCard>("/api/billing/rate-cards", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  billingPanel: (sourceId: number) => request<BillingPanel>(`/api/billing/sources/${sourceId}/panel`),
+  billingPanel: (sourceId: number) =>
+    request<BillingPanel>(`/api/billing/sources/${sourceId}/panel`),
   reviewList: (sourceId: number) =>
     request<{ entries: ReviewEntry[] }>(`/api/billing/sources/${sourceId}/review`),
   createQuote: (sourceId: number, overrides?: string[]) =>
-    request<{ quote: QuoteRow; warnings: { needsReviewCount: number; excludedCount: number; message: string | null } }>(
-      `/api/billing/sources/${sourceId}/quotes`,
-      { method: "POST", body: JSON.stringify({ overrides }) },
-    ),
+    request<{
+      quote: QuoteRow;
+      warnings: { needsReviewCount: number; excludedCount: number; message: string | null };
+    }>(`/api/billing/sources/${sourceId}/quotes`, {
+      method: "POST",
+      body: JSON.stringify({ overrides }),
+    }),
   issueQuote: (quoteId: number) =>
     request<QuoteRow>(`/api/billing/quotes/${quoteId}/issue`, { method: "POST" }),
   voidQuote: (quoteId: number) =>
-    request<{ id: number; status: string }>(`/api/billing/quotes/${quoteId}/void`, { method: "POST" }),
+    request<{ id: number; status: string }>(`/api/billing/quotes/${quoteId}/void`, {
+      method: "POST",
+    }),
   recordPayment: (quoteId: number, amountIdr: number, note?: string) =>
     request<{ quoteId: number; amountIdr: number; paidAt: string; sourceLinkId: number }>(
       `/api/billing/quotes/${quoteId}/payments`,
@@ -295,7 +344,12 @@ export const api = {
     ),
   resolveLedger: (
     entryId: number,
-    payload: { resolution: "exclude" | "backfill"; width?: number; height?: number; duration_ms?: number },
+    payload: {
+      resolution: "exclude" | "backfill";
+      width?: number;
+      height?: number;
+      duration_ms?: number;
+    },
   ) =>
     request<{ id: number; resolution: string }>(`/api/billing/ledger/${entryId}/resolve`, {
       method: "POST",

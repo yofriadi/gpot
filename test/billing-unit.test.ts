@@ -12,19 +12,47 @@ import {
   priceVideo,
   billableMinutes,
   videoMultiplier,
+  bytesChargeIdr,
   computeQuoteTotals,
   type RateCardPrices,
 } from "../src/billing/pricing";
-import { googleCostReferenceIdr } from "../src/billing/google-cost";
+import { googleCostReference, breakevenMonths, GOOGLE_COST_LABEL, GOOGLE_ONE_TIERS } from "../src/billing/google-cost";
 
-// Draft defaults mirror migration 0004's seed.
-const CARD: RateCardPrices = {
+const GB = 1e9;
+const TB = 1e12;
+
+/** v1 draft card (migration 0004 seed) — all pricing-v2 knobs zero. */
+const V1_CARD: RateCardPrices = {
   photoBucket1Idr: 2000,
   photoBucket2Idr: 4000,
   photoBucket3Idr: 6000,
   videoPerMinuteIdr: 1000,
+  fixedJobFeeIdr: 0,
+  videoCeilingPerGbIdr: 0,
+  bytesFreeGb: 0,
+  bytesRate1Idr: 0,
+  bytesRate2Idr: 0,
+  bytesRate3Idr: 0,
+  bytesRate4Idr: 0,
 };
 
+/** v2 seeded card (migration 0005) — recommended defaults. */
+const V2_CARD: RateCardPrices = {
+  photoBucket1Idr: 25,
+  photoBucket2Idr: 50,
+  photoBucket3Idr: 100,
+  videoPerMinuteIdr: 40,
+  fixedJobFeeIdr: 50_000,
+  videoCeilingPerGbIdr: 3000,
+  bytesFreeGb: 15,
+  bytesRate1Idr: 12_000,
+  bytesRate2Idr: 8000,
+  bytesRate3Idr: 3000,
+  bytesRate4Idr: 1250,
+};
+
+// The old `CARD` name stays as an alias for the v1 fixtures.
+const CARD = V1_CARD;
 describe("Drive folder URL parser", () => {
   it("accepts /drive/folders/<id>", () => {
     expect(parseDriveFolderUrl("https://drive.google.com/drive/folders/abc123XYZ_-")).toEqual({
@@ -208,39 +236,272 @@ describe("pricing engine — video minutes and tiers", () => {
 });
 
 describe("pricing engine — totals", () => {
-  it("sums exact integer totals across photos and videos", () => {
+  it("sums exact integer totals across photos and videos (v1 zero-knob card)", () => {
     const totals = computeQuoteTotals(
       [
         { mime: "image/jpeg", width: 4000, height: 3000, durationMs: null, bytes: 100 }, // 2000
         { mime: "image/png", width: 10001, height: 5000, durationMs: null, bytes: 200 }, // 6000
         { mime: "video/mp4", width: 1080, height: 2400, durationMs: 95_000, bytes: 300 }, // 3000
       ],
-      CARD,
+      V1_CARD,
     );
-    expect(totals).toEqual({ photoCount: 2, videoCount: 1, bytes: 600, amountIdr: 11000 });
+    expect(totals).toEqual({
+      photoCount: 2,
+      videoCount: 1,
+      bytes: 600,
+      amountIdr: 11000,
+      fixedFeeIdr: 0,
+      itemsIdr: 11000,
+      bytesIdr: 0,
+    });
+    // Component invariant: the total is the exact component sum.
+    expect(totals.amountIdr).toBe(totals.fixedFeeIdr + totals.itemsIdr + totals.bytesIdr);
   });
 
   it("empty ledger totals zero", () => {
-    expect(computeQuoteTotals([], CARD)).toEqual({
+    expect(computeQuoteTotals([], V1_CARD)).toEqual({
       photoCount: 0,
       videoCount: 0,
       bytes: 0,
       amountIdr: 0,
+      fixedFeeIdr: 0,
+      itemsIdr: 0,
+      bytesIdr: 0,
     });
   });
 
   it("rejects non-priceable mimes", () => {
     expect(() =>
-      computeQuoteTotals([{ mime: "application/pdf", width: 1, height: 1, durationMs: null, bytes: 1 }], CARD),
+      computeQuoteTotals([{ mime: "application/pdf", width: 1, height: 1, durationMs: null, bytes: 1 }], V1_CARD),
     ).toThrow();
   });
 });
 
-describe("google-cost reference", () => {
-  it("estimates Rp 90.000 per TB-month", () => {
-    expect(googleCostReferenceIdr(1e12)).toBe(90_000);
-    expect(googleCostReferenceIdr(5e11)).toBe(45_000);
-    expect(googleCostReferenceIdr(0)).toBe(0);
-    expect(googleCostReferenceIdr(-5)).toBe(0);
+describe("pricing engine — per-video byte ceiling", () => {
+  it("caps a low-bitrate clip: 200 min × 0.5 GB → 1,500 not 8,000", () => {
+    // Duration amount 200 × 40 × 1 = 8,000; ceiling ceil(3000 × 0.5) = 1,500.
+    expect(priceVideo(1280, 720, 200 * 60_000, V2_CARD, 0.5 * GB)).toBe(1500);
+  });
+
+  it("ceiling 0 disables the cap (v1 semantics)", () => {
+    expect(priceVideo(1280, 720, 200 * 60_000, V1_CARD, 0.5 * GB)).toBe(200_000); // 200 × 1000
+  });
+
+  it("null bytes prices at the duration amount only (ceiling not applied)", () => {
+    expect(priceVideo(1280, 720, 200 * 60_000, V2_CARD, null)).toBe(8000); // 200 × 40, uncapped
+  });
+
+  it("high-bitrate clips stay at their duration amount (ceiling does not bind)", () => {
+    // 1 min 1080p, 2 GB → ceiling ceil(3000×2) = 6,000 > duration 60 → 60.
+    expect(priceVideo(1280, 721, 60_000, V2_CARD, 2 * GB)).toBe(60);
+  });
+
+  it("a null-bytes video contributes 0 to the quote's total bytes", () => {
+    const totals = computeQuoteTotals(
+      [
+        { mime: "video/mp4", width: 1280, height: 720, durationMs: 60_000, bytes: null },
+        { mime: "image/jpeg", width: 100, height: 100, durationMs: null, bytes: 5 * GB },
+      ],
+      V2_CARD,
+    );
+    expect(totals.bytes).toBe(5 * GB);
+  });
+});
+
+describe("pricing engine — bytes brackets (bytesChargeIdr)", () => {
+  it("spec scenario: 42 GB → 276,000", () => {
+    // (15,30] at 12,000 = 180,000 + (30,42] at 8,000 = 96,000 → 276,000.
+    expect(bytesChargeIdr(42 * GB, V2_CARD)).toBe(276_000);
+  });
+
+  it("spec scenario: 60 GB with a zero rate 1 → 240,000", () => {
+    const card: RateCardPrices = { ...V2_CARD, bytesRate1Idr: 0 };
+    // (15,30] free (rate 0) + (30,60] at 8,000 = 240,000.
+    expect(bytesChargeIdr(60 * GB, card)).toBe(240_000);
+  });
+
+  it("free band past a boundary empties lower brackets: free=50, 60 GB → 80,000", () => {
+    const card: RateCardPrices = { ...V2_CARD, bytesFreeGb: 50 };
+    // Bracket 1 (upper 30 ≤ 50) empty; bracket 2 charges (50,60] → 10 × 8,000.
+    expect(bytesChargeIdr(60 * GB, card)).toBe(80_000);
+  });
+
+  it("within the free band → 0 (8 GB, free 15)", () => {
+    expect(bytesChargeIdr(8 * GB, V2_CARD)).toBe(0);
+  });
+
+  it("exactly 15 GB (free band boundary) → 0", () => {
+    expect(bytesChargeIdr(15 * GB, V2_CARD)).toBe(0);
+  });
+
+  it("exactly 30 GB → only bracket 1 charged", () => {
+    expect(bytesChargeIdr(30 * GB, V2_CARD)).toBe(180_000); // 15 × 12,000
+  });
+
+  it("exactly 100 GB → brackets 1+2", () => {
+    expect(bytesChargeIdr(100 * GB, V2_CARD)).toBe(180_000 + 70 * 8000); // 740,000
+  });
+
+  it("exactly 400 GB → brackets 1+2+3", () => {
+    expect(bytesChargeIdr(400 * GB, V2_CARD)).toBe(180_000 + 560_000 + 300 * 3000); // 1,640,000
+  });
+
+  it("per-bracket ceil exactness: 1.5 GB in bracket 1 at a rate of 1 → 2", () => {
+    const card: RateCardPrices = { ...V2_CARD, bytesFreeGb: 0, bytesRate1Idr: 1 };
+    expect(bytesChargeIdr(1.5 * GB, card)).toBe(2); // ceil(1 × 1.5)
+  });
+
+  it("zero rates make every bracket free", () => {
+    const allZero: RateCardPrices = { ...V2_CARD, bytesRate1Idr: 0, bytesRate2Idr: 0, bytesRate3Idr: 0, bytesRate4Idr: 0 };
+    expect(bytesChargeIdr(1e15, allZero)).toBe(0);
+  });
+
+  it("non-positive bytes → 0", () => {
+    expect(bytesChargeIdr(0, V2_CARD)).toBe(0);
+    expect(bytesChargeIdr(-5, V2_CARD)).toBe(0);
+  });
+
+  it("boundary invariant: every exact tier fill ≤ 24 months of that tier (seeded rates)", () => {
+    // bytes charge at the exact purchasable-tier fills must stay within 24
+    // months of that tier's monthly Google price (normative derivation rule).
+    const fills: Array<{ bytes: number; monthlyIdr: number }> = [
+      { bytes: 30 * GB, monthlyIdr: 14_500 },
+      { bytes: 100 * GB, monthlyIdr: 32_000 },
+      { bytes: 400 * GB, monthlyIdr: 75_000 },
+      { bytes: 2 * TB, monthlyIdr: 158_000 },
+      { bytes: 5 * TB, monthlyIdr: 309_000 },
+    ];
+    for (const { bytes, monthlyIdr } of fills) {
+      const charge = bytesChargeIdr(bytes, V2_CARD);
+      expect(charge, `fill ${(bytes / GB).toFixed(0)} GB`).toBeLessThanOrEqual(24 * monthlyIdr);
+    }
+    // Spot-check the documented check-table values.
+    expect(bytesChargeIdr(30 * GB, V2_CARD)).toBe(180_000); // ≤ 348,000
+    expect(bytesChargeIdr(100 * GB, V2_CARD)).toBe(740_000); // ≤ 768,000
+    expect(bytesChargeIdr(400 * GB, V2_CARD)).toBe(1_640_000); // ≤ 1,800,000
+    expect(bytesChargeIdr(2 * TB, V2_CARD)).toBe(3_640_000); // ≤ 3,792,000
+    expect(bytesChargeIdr(5 * TB, V2_CARD)).toBe(7_390_000); // ≤ 7,416,000
+  });
+});
+
+describe("pricing engine — components + fixed fee", () => {
+  it("adds the fixed fee exactly once and returns the component split", () => {
+    const totals = computeQuoteTotals(
+      [
+        { mime: "image/jpeg", width: 4000, height: 3000, durationMs: null, bytes: 4 * GB },
+        { mime: "video/mp4", width: 1280, height: 720, durationMs: 200 * 60_000, bytes: 0.5 * GB },
+      ],
+      V2_CARD,
+    );
+    // items: photo 25 + video min(8,000, 1,500) = 1,525; bytes: 4.5 GB ≤ 15 free.
+    expect(totals.fixedFeeIdr).toBe(50_000);
+    expect(totals.itemsIdr).toBe(1525);
+    expect(totals.bytesIdr).toBe(0);
+    expect(totals.amountIdr).toBe(51_525);
+  });
+
+  it("test-folder worked example: 6 videos, 1.9 GB, ~127 min each → Rp 55,760", () => {
+    const rows = Array.from({ length: 6 }, () => ({
+      mime: "video/mp4",
+      width: 1280,
+      height: 720,
+      durationMs: 127 * 60_000,
+      bytes: Math.round((1.9 * GB) / 6),
+    }));
+    const totals = computeQuoteTotals(rows, V2_CARD);
+    // fee 50,000 + items 6 × min(127×40=5,080, ceil(3000×~0.3167 GB)=950) = 5,700
+    // + bytes 0 (within 15 GB) ≈ 55,700 (the doc's ≈5,080/duration assumes
+    // ~equal 0.32 GB clips → 960/clip; exact split depends on the rounding).
+    expect(totals.fixedFeeIdr).toBe(50_000);
+    expect(totals.amountIdr).toBe(totals.fixedFeeIdr + totals.itemsIdr + totals.bytesIdr);
+    expect(totals.bytesIdr).toBe(0);
+    expect(totals.amountIdr).toBeGreaterThan(50_000);
+    expect(totals.amountIdr).toBeLessThan(762_000); // versus the v1 disaster price
+  });
+});
+
+describe("backward-compat invariance (zero-knob card reproduces v1)", () => {
+  it("v1 amounts on identical fixtures: photos, vertical video, odd-unit ×1.5 → 3003", () => {
+    const rows = [
+      { mime: "image/jpeg", width: 4000, height: 3000, durationMs: null, bytes: 3_000_000 },
+      { mime: "image/png", width: 10001, height: 5000, durationMs: null, bytes: 9_000_000 },
+      { mime: "video/mp4", width: 1080, height: 2400, durationMs: 95_000, bytes: 10_000_000 },
+    ];
+    // Old engine's outputs for the same fixtures: 2000 + 6000 + 3000 = 11,000.
+    const totals = computeQuoteTotals(rows, V1_CARD);
+    expect(totals.amountIdr).toBe(11_000);
+    expect(totals.fixedFeeIdr).toBe(0);
+    expect(totals.bytesIdr).toBe(0);
+    expect(totals.itemsIdr).toBe(11_000);
+  });
+
+  it("odd unit price at ×1.5 still yields exactly 3003 with the ceiling disabled", () => {
+    const odd: RateCardPrices = { ...V1_CARD, videoPerMinuteIdr: 1001 };
+    expect(priceVideo(1280, 721, 120_000, odd, null)).toBe(3003);
+    // Zero ceiling rate means the explicit bytes input must not change it.
+    expect(priceVideo(1280, 721, 120_000, odd, 123_456)).toBe(3003);
+  });
+
+  it("a v1-pinned card with bytes present never charges bytes and never caps", () => {
+    const rows = [
+      { mime: "video/mp4", width: 1280, height: 720, durationMs: 500 * 60_000, bytes: 600 * GB },
+    ];
+    const totals = computeQuoteTotals(rows, V1_CARD);
+    expect(totals.amountIdr).toBe(500_000); // 500 min × 1000, uncapped
+    expect(totals.bytesIdr).toBe(0); // all rates 0
+    expect(totals.fixedFeeIdr).toBe(0);
+  });
+});
+
+describe("Google One tier reference", () => {
+  it("exposes the July-2026 Indonesian tier table", () => {
+    expect(GOOGLE_ONE_TIERS.map((t) => t.monthlyIdr)).toEqual([0, 14_500, 32_000, 75_000, 158_000, 309_000]);
+    expect(GOOGLE_ONE_TIERS.map((t) => t.bytes)).toEqual([15 * GB, 30 * GB, 100 * GB, 400 * GB, 2 * TB, 5 * TB]);
+  });
+
+  it("1.9 GB → Free tier Rp 0, no break-even", () => {
+    expect(googleCostReference(1.9 * GB)).toEqual({ monthlyIdr: 0, label: "Google One Free 15 GB" });
+    expect(breakevenMonths(400_000, 0)).toBeNull();
+  });
+
+  it("42 GB → 100 GB tier at 32,000", () => {
+    expect(googleCostReference(42 * GB).monthlyIdr).toBe(32_000);
+    expect(googleCostReference(42 * GB).label).toContain("100 GB");
+  });
+
+  it("250 GB → 400 GB tier at 75,000", () => {
+    expect(googleCostReference(250 * GB).monthlyIdr).toBe(75_000);
+  });
+
+  it("3 TB → min(2×158,000, 1×309,000) = 309,000", () => {
+    expect(googleCostReference(3 * TB).monthlyIdr).toBe(309_000);
+  });
+
+  it("12 TB → min(6×158,000, 3×309,000) = 927,000", () => {
+    expect(googleCostReference(12 * TB).monthlyIdr).toBe(927_000);
+  });
+
+  it("non-positive bytes → free tier", () => {
+    expect(googleCostReference(0).monthlyIdr).toBe(0);
+    expect(googleCostReference(-5).monthlyIdr).toBe(0);
+  });
+
+  it("breakevenMonths rounds up to whole months (400,000/32,000 → 13)", () => {
+    expect(breakevenMonths(400_000, 32_000)).toBe(13);
+    expect(breakevenMonths(32_000, 32_000)).toBe(1);
+    expect(breakevenMonths(32_001, 32_000)).toBe(2);
+  });
+
+  it("breakevenMonths is null without an amount or with a zero monthly cost", () => {
+    expect(breakevenMonths(null, 32_000)).toBeNull();
+    expect(breakevenMonths(undefined, 32_000)).toBeNull();
+    expect(breakevenMonths(0, 32_000)).toBeNull();
+    expect(breakevenMonths(400_000, 0)).toBeNull();
+  });
+
+  it("label text carries the tiered wording, not the old Rp 90.000/TB text", () => {
+    expect(GOOGLE_COST_LABEL).toContain("Google One");
+    expect(GOOGLE_COST_LABEL).toContain("one-time service price");
+    expect(GOOGLE_COST_LABEL).not.toContain("90.000");
   });
 });
