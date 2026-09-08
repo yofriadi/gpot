@@ -81,9 +81,9 @@ migrations/            D1 SQL migrations (drizzle-kit generated)
 
 ## Notes
 
-- Login is email-only by deliberate decision (see `openspec/changes/add-photo-backup-portal/design.md`):
-  knowing a user's email grants their session until the email+code auth rework.
-  Keep the admin email private.
+- Login is a two-step email-code flow (openspec `add-email-code-login`): a one-time
+  6-digit code is emailed via Resend and verified before any session is created.
+  Setup: `docs/email-code-setup.md`.
 - No signup endpoints exist; all accounts are admin-created except the seeded admin.
 - Accounts are never deactivated or deleted; emails are immutable.
 - Links are append-only: sources are retired by cancelling them, and a wrong

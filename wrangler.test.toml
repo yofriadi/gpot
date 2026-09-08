@@ -14,3 +14,8 @@ database_id = "REPLACE_WITH_D1_DATABASE_ID"
 [[kv_namespaces]]
 binding = "SESSIONS"
 id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# Email-code login test transport: no external provider call; codes are
+# recorded into the login_code_sends D1 table for the suite to read.
+[vars]
+EMAIL_TRANSPORT = "test"

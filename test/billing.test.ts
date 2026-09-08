@@ -41,6 +41,8 @@ import {
   firstRow,
   allRows,
 } from "./billing-helpers";
+import { SELF } from "./env";
+import { loginViaApi } from "./login-helper";
 
 let drive: FakeDrive;
 let admin: { id: number; email: string };
@@ -766,13 +768,7 @@ describe("Quotes, payments, and the billing gate", () => {
     await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
     await recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0 + 7200_000);
 
-    const { SELF } = await import("./env");
-    const login = await SELF.fetch("http://localhost/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost" },
-      body: JSON.stringify({ email: admin.email }),
-    });
-    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const cookie = await loginViaApi(admin.email);
     const cancel = await SELF.fetch(`http://localhost/api/links/${paidSource}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json", Origin: "http://localhost", cookie },
@@ -981,13 +977,7 @@ describe("customer billing visibility", () => {
 
 describe("source URL edit policy", () => {
   it("rejects URL edits once any quote exists; allows them before (resetting inspection)", async () => {
-    const { SELF } = await import("./env");
-    const login = await SELF.fetch("http://localhost/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Origin: "http://localhost" },
-      body: JSON.stringify({ email: admin.email }),
-    });
-    const cookie = login.headers.get("set-cookie")!.split(";")[0];
+    const cookie = await loginViaApi(admin.email);
 
     fixtureTree("uA");
     const customer = await createCustomer();

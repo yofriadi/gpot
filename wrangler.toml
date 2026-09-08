@@ -44,3 +44,11 @@ crons = ["*/5 * * * *"]
 #   wrangler secret put GOOGLE_CLIENT_SECRET
 #   wrangler secret put GOOGLE_REFRESH_TOKEN
 # Capture procedure + rotation: docs/billing-runbook.md
+#
+# Email-code login (openspec add-email-code-login): the Worker dispatches
+# login codes via the Resend API. In production leave EMAIL_TRANSPORT unset
+# (or "resend") — the default — and store the key as a Worker secret:
+#   wrangler secret put RESEND_API_KEY
+# "test" never goes to production: it skips the provider and records sends
+# in the login_code_sends D1 table for the automated suite only.
+# Setup: domain verification (SPF/DKIM) + smoke test: docs/email-code-setup.md

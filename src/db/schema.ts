@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   check,
+  index,
   integer,
   sqliteTable,
   text,
@@ -261,3 +262,42 @@ export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
 export type RateCardRow = typeof rateCards.$inferSelect;
 export type QuoteRow = typeof quotes.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
+
+/**
+ * Login codes (add-email-code-login): one active code per email — `email` is
+ * the PK, so a new request atomically replaces the row (the prior code stops
+ * verifying). Timestamps are epoch-ms integers, not the text datetimes used
+ * elsewhere: every comparison here (throttle windows, expiry, attempt guard)
+ * is integer arithmetic inside a single atomic statement, and SQLite's
+ * second-granularity datetime('now') would blur the 60s resend boundary.
+ * code_hash = SHA-256(salt || code) — the plaintext is never stored
+ * (spec: code storage and secrecy).
+ */
+export const loginCodes = sqliteTable("login_codes", {
+  email: text("email").primaryKey(),
+  codeHash: text("code_hash").notNull(),
+  salt: text("salt").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at").notNull(),
+  sentAt: integer("sent_at").notNull(),
+  windowStartedAt: integer("window_started_at").notNull(),
+  windowCount: integer("window_count").notNull().default(0),
+  dailyStartedAt: integer("daily_started_at").notNull(),
+  dailyCount: integer("daily_count").notNull().default(0),
+});
+
+/**
+ * TEST-transport send record (add-email-code-login): written only by the
+ * test email transport (EMAIL_TRANSPORT=test) so the suite can read what the
+ * user would have received from the shared D1. Empty forever in production.
+ */
+export const loginCodeSends = sqliteTable(
+  "login_code_sends",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    email: text("email").notNull(),
+    code: text("code").notNull(),
+    sentAt: integer("sent_at").notNull(),
+  },
+  (t) => [index("login_code_sends_email_idx").on(t.email)],
+);

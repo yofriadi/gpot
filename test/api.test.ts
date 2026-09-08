@@ -13,6 +13,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { SELF } from "./env";
 import { env } from "cloudflare:test";
+import { loginViaApi, requestLoginCode, latestLoginCode } from "./login-helper";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -20,16 +21,12 @@ function withOrigin(origin: string, extra: Record<string, string> = {}) {
   return { "Content-Type": "application/json", Origin: origin, ...extra };
 }
 
+/** Two-step login: request-code → read the test transport's recorded code → verify. */
 async function login(email: string) {
-  const res = await SELF.fetch("http://localhost/api/auth/login", {
-    method: "POST",
-    headers: withOrigin("http://localhost"),
-    body: JSON.stringify({ email }),
-  });
-  expect(res.status).toBe(200);
-  const cookie = res.headers.get("set-cookie")?.split(";")[0];
-  const me = (await res.json()) as { role: string; email: string; name: string; id: number };
-  return { cookie: cookie!, role: me.role, email: me.email, id: me.id };
+  const cookie = await loginViaApi(email);
+  const me = await SELF.fetch("http://localhost/api/auth/me", { headers: { cookie } });
+  const body = (await me.json()) as { role: string; email: string; id: number };
+  return { cookie, role: body.role, email: body.email, id: body.id };
 }
 
 async function json(res: Response) {
@@ -41,18 +38,9 @@ let customer: { cookie: string; role: string; email: string; id: number };
 let otherCustomer: { cookie: string; role: string; email: string; id: number };
 
 beforeEach(async () => {
-  // Fresh per-test data setup: two customers.
-  const a = await SELF.fetch("http://localhost/api/auth/login", {
-    method: "POST",
-    headers: withOrigin("http://localhost"),
-    body: JSON.stringify({ email: "admin@gpot.test" }),
-  });
-  admin = {
-    cookie: a.headers.get("set-cookie")!.split(";")[0],
-    role: "admin",
-    email: "admin@gpot.test",
-    id: -1,
-  };
+  // Fresh per-test data setup: admin + two customers (all two-step logins).
+  const cookie = await loginViaApi("admin@gpot.test");
+  admin = { cookie, role: "admin", email: "admin@gpot.test", id: -1 };
 
   const mk = async (email: string, name: string) => {
     const res = await SELF.fetch("http://localhost/api/users", {
@@ -68,9 +56,9 @@ beforeEach(async () => {
 });
 
 describe("auth", () => {
-  it("returns the same generic error for unknown and malformed emails", async () => {
-    for (const email of ["unknown@x.test", "not-an-email", ""]) {
-      const res = await SELF.fetch("http://localhost/api/auth/login", {
+  it("request-code: malformed email → generic 401, no code stored", async () => {
+    for (const email of ["not-an-email", ""]) {
+      const res = await SELF.fetch("http://localhost/api/auth/login/request-code", {
         method: "POST",
         headers: withOrigin("http://localhost"),
         body: JSON.stringify({ email }),
@@ -78,6 +66,191 @@ describe("auth", () => {
       expect(res.status).toBe(401);
       expect(await json(res)).toEqual({ error: "Login failed" });
     }
+    const codes = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_codes").first<{
+      n: number;
+    }>();
+    expect(codes!.n).toBe(0);
+  });
+
+  // --- Email-code login (openspec add-email-code-login task 4.4) --------
+  it("request-code: existing vs unknown email are indistinguishable", async () => {
+    const unknownEmail = `nope-${crypto.randomUUID()}@x.test`;
+    const existing = await SELF.fetch("http://localhost/api/auth/login/request-code", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: admin.email }),
+    });
+    const unknown = await SELF.fetch("http://localhost/api/auth/login/request-code", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: unknownEmail }),
+    });
+    expect(existing.status).toBe(200);
+    expect(unknown.status).toBe(200);
+    expect(await json(existing)).toEqual({ ok: true });
+    expect(await json(unknown)).toEqual({ ok: true });
+    // …and the unknown email stored/sent nothing.
+    const codes = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_codes WHERE email = ?")
+      .bind(unknownEmail)
+      .first<{ n: number }>();
+    expect(codes!.n).toBe(0);
+    const sends = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?")
+      .bind(unknownEmail)
+      .first<{ n: number }>();
+    expect(sends!.n).toBe(0);
+  });
+  it("verify: wrong code → generic 401; correct code still works after a wrong one", async () => {
+    await requestLoginCode(admin.email);
+    const code = await latestLoginCode(admin.email);
+    const wrong = code === "000000" ? "999999" : "000000";
+
+    const bad = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: admin.email, code: wrong }),
+    });
+    expect(bad.status).toBe(401);
+    expect(await json(bad)).toEqual({ error: "Login failed" });
+
+    const good = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: admin.email, code }),
+    });
+    expect(good.status).toBe(200);
+    expect(await json(good)).toMatchObject({ email: admin.email, role: "admin" });
+  });
+
+  it("verify: exhausted attempts → the correct code no longer verifies", async () => {
+    const email = `exhaust-${crypto.randomUUID()}@x.test`;
+    const res = await SELF.fetch("http://localhost/api/users", {
+      method: "POST",
+      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
+      body: JSON.stringify({ email, name: "E" }),
+    });
+    expect(res.status).toBe(201);
+
+    await requestLoginCode(email);
+    const code = await latestLoginCode(email);
+    const wrong = code === "000000" ? "999999" : "000000";
+    for (let i = 0; i < 5; i++) {
+      const r = await SELF.fetch("http://localhost/api/auth/login/verify", {
+        method: "POST",
+        headers: withOrigin("http://localhost"),
+        body: JSON.stringify({ email, code: wrong }),
+      });
+      expect(r.status).toBe(401);
+    }
+    const dead = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email, code }),
+    });
+    expect(dead.status).toBe(401);
+    expect(await json(dead)).toEqual({ error: "Login failed" });
+  });
+
+  it("verify: expired code → generic 401", async () => {
+    await requestLoginCode(admin.email);
+    const code = await latestLoginCode(admin.email);
+    // Push the stored row past its 10-minute TTL.
+    await env.DB.prepare("UPDATE login_codes SET expires_at = ? WHERE email = ?")
+      .bind(Date.now() - 1, admin.email)
+      .run();
+    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: admin.email, code }),
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it("verify: unknown email → same generic 401, no session", async () => {
+    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: `ghost-${crypto.randomUUID()}@x.test`, code: "123456" }),
+    });
+    expect(res.status).toBe(401);
+    expect(await json(res)).toEqual({ error: "Login failed" });
+  });
+
+  it("verify creates a session identical to the previous login shape (cookie + me parity)", async () => {
+    await requestLoginCode(customer.email);
+    const code = await latestLoginCode(customer.email);
+    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: customer.email, code }),
+    });
+    expect(res.status).toBe(200);
+    const body = await json(res);
+    expect(body).toEqual({ id: customer.id, email: customer.email, name: "C", role: "customer" });
+    const cookie = res.headers.get("set-cookie")!.split(";")[0];
+    const me = await SELF.fetch("http://localhost/api/auth/me", { headers: { cookie } });
+    expect(me.status).toBe(200);
+  });
+
+  it("request-code throttle: a second request within 60s sends nothing new", async () => {
+    await requestLoginCode(admin.email);
+    const before = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?",
+    )
+      .bind(admin.email)
+      .first<{ n: number }>();
+    await requestLoginCode(admin.email); // within 60s — suppressed
+    const after = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?")
+      .bind(admin.email)
+      .first<{ n: number }>();
+    expect(after!.n).toBe(before!.n);
+  });
+
+  it("dispatch failure fails closed: {ok:true}, no verifiable code row", async () => {
+    // Make the test transport's send-record write fail — the D1 insert into
+    // login_code_sends is the test transport's only action, so dropping the
+    // table makes dispatch throw exactly like a provider outage.
+    const email = `fail-${crypto.randomUUID()}@x.test`;
+    const created = await env.DB.prepare(
+      "INSERT INTO users (email, name, role) VALUES (?, 'F', 'customer') RETURNING id",
+    )
+      .bind(email)
+      .first<{ id: number }>();
+    expect(created).toBeTruthy();
+
+    await env.DB.prepare("DROP TABLE login_code_sends").run();
+    try {
+      const res = await SELF.fetch("http://localhost/api/auth/login/request-code", {
+        method: "POST",
+        headers: withOrigin("http://localhost"),
+        body: JSON.stringify({ email }),
+      });
+      // Enumeration safety outranks operability signals: still ok.
+      expect(res.status).toBe(200);
+      expect(await json(res)).toEqual({ ok: true });
+
+      // Fail-closed: the undeliverable code row was deleted — the recorded
+      // code (which we cannot read without the table) is unverifiable.
+      const row = await env.DB.prepare(
+        "SELECT COUNT(*) AS n FROM login_codes WHERE email = ?",
+      )
+        .bind(email)
+        .first<{ n: number }>();
+      expect(row!.n).toBe(0);
+    } finally {
+      // Restore the send-record table for the rest of the suite.
+      await env.DB.prepare(
+        "CREATE TABLE IF NOT EXISTS login_code_sends (id integer PRIMARY KEY AUTOINCREMENT, email text NOT NULL, code text NOT NULL, sent_at integer NOT NULL)",
+      ).run();
+    }
+  });
+
+  it("the old one-step POST /api/auth/login is gone (404)", async () => {
+    const res = await SELF.fetch("http://localhost/api/auth/login", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: JSON.stringify({ email: admin.email }),
+    });
+    expect(res.status).toBe(404);
   });
 
   it("rejects mutating requests without origin headers", async () => {

@@ -7,17 +7,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { SELF } from "./env";
 import { env } from "cloudflare:test";
+import { loginViaApi } from "./login-helper";
 
 const ORIGIN = { "Content-Type": "application/json", Origin: "http://localhost" };
 
+/** Two-step login (test transport records the code; see login-helper.ts). */
 async function login(email: string) {
-  const res = await SELF.fetch("http://localhost/api/auth/login", {
-    method: "POST",
-    headers: ORIGIN,
-    body: JSON.stringify({ email }),
-  });
-  expect(res.status).toBe(200);
-  return res.headers.get("set-cookie")!.split(";")[0];
+  return loginViaApi(email);
 }
 
 let adminCookie: string;

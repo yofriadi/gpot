@@ -18,24 +18,29 @@ The system SHALL NOT provide self-signup. All accounts (including customers) MUS
 - **WHEN** the operator runs the seed script against a fresh database
 - **THEN** an admin account with role `admin` exists and can log in
 
-### Requirement: Email-only login
+### Requirement: Email code login
 
-The system SHALL authenticate a login request by email alone: when the submitted email matches an existing user, a session is created. The system MUST NOT verify that the requester owns the email (recorded accepted risk until the auth rework). Login responses MUST NOT reveal whether the email exists.
+The system SHALL authenticate a login by email plus proof that the requester controls that email: a one-time 6-digit code delivered to the address. Login requests MUST NOT create a session from an email alone. Login responses MUST NOT reveal whether the email exists.
 
-#### Scenario: Existing email logs in
+#### Scenario: Existing email requests a code
 
-- **WHEN** an email matching an existing user is submitted
-- **THEN** the system creates a session and directs the user to the dashboard matching their role
+- **WHEN** an email matching an existing user is submitted to the login form
+- **THEN** the system sends a 6-digit code to that email and no session is created yet
 
 #### Scenario: Unknown email
 
-- **WHEN** an unknown email is submitted
-- **THEN** the system returns the same generic error as any other failed login and creates no session
+- **WHEN** an unknown email is submitted to the login form
+- **THEN** the system returns the same generic success as any other email and creates no session
 
-#### Scenario: No second factor
+#### Scenario: Email ownership is the factor
 
 - **WHEN** a user logs in with just an email
-- **THEN** no password, code, or other verification is requested or required
+- **THEN** a session is created only after the emailed code is submitted and matches
+
+#### Scenario: Post-login routing by role
+
+- **WHEN** verification succeeds and the session is created
+- **THEN** the user is directed to the dashboard matching their role (admin or customer), as with the previous one-step login
 
 ### Requirement: Session management
 

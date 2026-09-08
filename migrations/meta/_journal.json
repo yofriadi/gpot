@@ -43,6 +43,13 @@
       "when": 1788759823451,
       "tag": "0005_byte_based_pricing",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1788770494535,
+      "tag": "0006_login_codes",
+      "breakpoints": true
     }
   ]
 }

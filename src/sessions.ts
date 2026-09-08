@@ -21,8 +21,9 @@ export function generateSessionToken(): string {
 }
 
 /**
- * Email-only login is a recorded, accepted risk (see design D3): knowing a
- * user's email is enough to open their session until the email+code rework.
+ * Creates the KV entry + cookie token backing a session. Email-code login
+ * (openspec add-email-code-login) closed the former accepted risk D3: a
+ * session now requires the emailed one-time code, not the email alone.
  */
 export async function createSession(
   sessions: KVNamespace,

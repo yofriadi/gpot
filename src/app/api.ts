@@ -256,8 +256,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   me: () => request<Me>("/api/auth/me"),
-  login: (email: string) =>
-    request<Me>("/api/auth/login", { method: "POST", body: JSON.stringify({ email }) }),
+  // Two-step email-code login (openspec add-email-code-login):
+  requestLoginCode: (email: string) =>
+    request<{ ok: boolean }>("/api/auth/login/request-code", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  verifyLoginCode: (email: string, code: string) =>
+    request<Me>("/api/auth/login/verify", {
+      method: "POST",
+      body: JSON.stringify({ email, code }),
+    }),
   logout: () => request<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
 
   users: () => request<{ users: UserRow[] }>("/api/users"),

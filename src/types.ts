@@ -21,4 +21,9 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Long-lived refresh token captured via the runbook consent flow. */
   GOOGLE_REFRESH_TOKEN?: string;
+  // --- Email-code login (openspec add-email-code-login) ---------------------
+  /** Resend API key (Worker secret; NEVER in wrangler.toml or D1). */
+  RESEND_API_KEY?: string;
+  /** Email transport selector: "resend" (production default) | "test". */
+  EMAIL_TRANSPORT?: "resend" | "test";
 }
