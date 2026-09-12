@@ -1,6 +1,6 @@
 # Email-Code Login — Setup & Operations Runbook
 
-Operational guide for the two-step email login (OpenSpec change `add-email-code-login`): a one-time 6-digit code is emailed via **Resend** and verified before any session is created. Covers domain verification (SPF/DKIM), the API key secret, sender choice, smoke testing, and the break-glass admin path.
+Operational guide for the two-step email login (OpenSpec change `add-email-code-login`): a one-time 6-digit code is emailed via **Resend** and verified before any session is created. Covers domain verification (SPF/DKIM/DMARC), the API key secret, sender choice, smoke testing, and the break-glass admin path.
 
 **Flow:** `POST /api/auth/login/request-code` (email → generic `{ok:true}`; code emailed if the account exists) → `POST /api/auth/login/verify` (email + code → session + cookie, same response shape as the previous one-step login).
 
@@ -12,13 +12,14 @@ Login codes are sent through the Resend API from the Worker (`src/email-transpor
 
 1. Create a Resend account (free tier: 100 emails/day, 3,000/month — ~30× expected volume).
 2. In the Resend dashboard, add a **domain**: `gpot.web.id`.
-3. Resend shows the DNS records to add — put them in the existing Cloudflare DNS zone for `gpot.web.id`:
-   - **SPF** TXT record (Resend provides the exact value, e.g. `v=spf1 include:_spf.resend.com ~all` — if an SPF TXT already exists, merge includes rather than adding a second TXT record).
-   - **DKIM** TXT/CNAME records (Resend-provided per-domain values).
-   - (Optional but recommended) a **DMARC** TXT record at `_dmarc.gpot.web.id`, e.g. `v=DMARC1; p=none; rua=mailto:you@example` — start in monitor mode.
-4. Wait for Resend's **Verified** state (usually minutes; DNS propagation can take up to a few hours).
+3. Resend shows the DNS records to add — put them in the existing Cloudflare DNS zone for `gpot.web.id`, copying each value **verbatim from the dashboard** (Resend sends through AWS SES, so values differ from older Resend guides):
+   - **DKIM** — TXT record at `resend._domainkey` (dashboard: *Domain Verification*): the `p=…` public-key value. Status must show **verified** before the domain can send.
+   - **SPF + bounce MX** — on the `send` **subdomain**, not the apex (dashboard: *Enable Sending*): TXT `send` = `v=spf1 include:amazonses.com ~all`, MX `send` = the dashboard's `feedback-smtp.<region>.amazonses.com` (priority 10). Do **not** use `include:_spf.resend.com` — that value belongs to a different setup and will never verify. If an SPF TXT already exists on a host, merge includes rather than adding a second TXT record.
+   - **DMARC** — TXT record at `_dmarc`: `v=DMARC1; p=none; rua=mailto:<operator inbox>`. Resend labels it optional, but publish it anyway: Gmail weighs a missing DMARC policy as a spam signal, and on 2026-09-12 — with DKIM and SPF verified but no DMARC — every login code to Gmail landed in the spam folder.
+4. Wait for Resend's **Verified** state (usually minutes; DNS propagation can take up to a few hours). In the dashboard, *Domain Verification* (DKIM) and *Enable Sending* (SPF/MX) must both show verified; Resend shows no DMARC status — confirm it yourself: `dig TXT _dmarc.gpot.web.id`.
 
 > Why a verified apex domain: Resend's shared `onresend.com` subdomain works instantly but mails from a domain you don't control reputation-wise; codes are more likely to land in spam. The verified `gpot.web.id` sender maximizes inbox placement.
+> **If codes land in Gmail spam anyway** (SPF/DKIM/DMARC can all pass and Gmail may still junk the first sends — a brand-new domain has zero reputation history): have the recipient mark the message **Report not spam**, a direct per-sender training signal, stronger than any DNS change. For this admin-provisioned portal a Gmail filter `from:gpot.web.id` → *Never send to spam* is a legitimate belt-and-braces measure. Placement typically stabilizes after the first few legitimate sends; the `rua` DMARC address receives weekly aggregate reports to confirm SPF/DKIM keep passing.
 
 ## 2. Store the API key (Worker secret — never in wrangler.toml or D1)
 
@@ -54,7 +55,7 @@ The code sends from `login@gpot.web.id` (`RESEND_SENDER` in `src/email-transport
    ```
 3. Smoke test with a real inbox:
    - Open `https://gpot.web.id/login`, enter the admin email → **Send code**.
-   - Expect the email within a minute; check spam if not (if it lands in spam persistently, revisit DMARC in §1).
+   - Expect the email within a minute; if it lands in spam, follow the remediation note in §1 (Report not spam + Gmail filter) — DMARC is already covered by §1's required record.
    - Enter the 6-digit code → expect a redirect to the admin dashboard.
    - Log out, log in again (resend throttle: the resend button disables for 60s, matching the server).
 4. Watch the first sends: `wrangler tail` — dispatch failures appear at `error` severity.

@@ -51,4 +51,4 @@ crons = ["*/5 * * * *"]
 #   wrangler secret put RESEND_API_KEY
 # "test" never goes to production: it skips the provider and records sends
 # in the login_code_sends D1 table for the automated suite only.
-# Setup: domain verification (SPF/DKIM) + smoke test: docs/email-code-setup.md
+# Setup: DNS records (SPF/DKIM/DMARC per docs/email-code-setup.md §1) + smoke test
