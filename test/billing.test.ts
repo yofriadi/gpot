@@ -7,6 +7,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { DriveApiError } from "../src/billing/drive";
+import { BYTES_PER_GB } from "../src/billing/units";
 import {
   advanceInspection,
   pickCronCandidate,
@@ -1056,7 +1057,7 @@ describe("subrequest budget", () => {
 });
 
 describe("sourceBillingPanel — Google reference resolution + breakdown", () => {
-  const GB = 1e9;
+  const GB = BYTES_PER_GB;
 
   /** Inspected source whose ledger sums EXACTLY to `bytes` via few large photos. */
   async function inspectedBytesSource(root: string, bytes: number, fileBytes = 5 * GB) {

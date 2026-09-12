@@ -22,9 +22,10 @@ import {
   GOOGLE_COST_LABEL,
   GOOGLE_ONE_TIERS,
 } from "../src/billing/google-cost";
+import { BYTES_PER_GB, BYTES_PER_TB } from "../src/billing/units";
 
-const GB = 1e9;
-const TB = 1e12;
+const GB = BYTES_PER_GB;
+const TB = BYTES_PER_TB;
 
 /** v1 draft card (migration 0004 seed) — all pricing-v2 knobs zero. */
 const V1_CARD: RateCardPrices = {
@@ -35,6 +36,9 @@ const V1_CARD: RateCardPrices = {
   fixedJobFeeIdr: 0,
   videoCeilingPerGbIdr: 0,
   bytesFreeGb: 0,
+  bytesBracket1Gb: 30,
+  bytesBracket2Gb: 100,
+  bytesBracket3Gb: 400,
   bytesRate1Idr: 0,
   bytesRate2Idr: 0,
   bytesRate3Idr: 0,
@@ -50,6 +54,9 @@ const V2_CARD: RateCardPrices = {
   fixedJobFeeIdr: 50_000,
   videoCeilingPerGbIdr: 3000,
   bytesFreeGb: 15,
+  bytesBracket1Gb: 30,
+  bytesBracket2Gb: 100,
+  bytesBracket3Gb: 400,
   bytesRate1Idr: 12_000,
   bytesRate2Idr: 8000,
   bytesRate3Idr: 3000,
@@ -65,6 +72,9 @@ const V3_CARD: RateCardPrices = {
   fixedJobFeeIdr: 0,
   videoCeilingPerGbIdr: 3000,
   bytesFreeGb: 0,
+  bytesBracket1Gb: 30,
+  bytesBracket2Gb: 100,
+  bytesBracket3Gb: 400,
   bytesRate1Idr: 12_000,
   bytesRate2Idr: 6_000,
   bytesRate3Idr: 4_000,
@@ -422,6 +432,18 @@ describe("pricing engine — bytes brackets (bytesChargeIdr)", () => {
     expect(bytesChargeIdr(1.9 * GB, V3_CARD)).toBe(22_800); // ceil(1.9 × 12,000)
     expect(bytesChargeIdr(8 * GB, V3_CARD)).toBe(96_000);
     expect(bytesChargeIdr(15 * GB, V3_CARD)).toBe(180_000); // was 0 on the v2 seed
+  });
+
+  it("bracket upper bounds are rate-card data (custom bounds)", () => {
+    // Move the bounds to 20 / 50 / 400 GB; the four rates are unchanged.
+    const card: RateCardPrices = {
+      ...V2_CARD,
+      bytesBracket1Gb: 20,
+      bytesBracket2Gb: 50,
+      bytesBracket3Gb: 400,
+    };
+    // (15,20] = 5 GB × 12,000 = 60,000; (20,40] = 20 GB × 8,000 = 160,000.
+    expect(bytesChargeIdr(40 * GB, card)).toBe(60_000 + 160_000);
   });
 });
 

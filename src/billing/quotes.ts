@@ -170,6 +170,9 @@ export async function currentRateCard(d1: D1Database) {
       fixed_job_fee_idr: number;
       video_ceiling_per_gb_idr: number;
       bytes_free_gb: number;
+      bytes_bracket_1_gb: number;
+      bytes_bracket_2_gb: number;
+      bytes_bracket_3_gb: number;
       bytes_rate_1_idr: number;
       bytes_rate_2_idr: number;
       bytes_rate_3_idr: number;
@@ -188,6 +191,9 @@ function cardPrices(card: {
   fixed_job_fee_idr: number;
   video_ceiling_per_gb_idr: number;
   bytes_free_gb: number;
+  bytes_bracket_1_gb: number;
+  bytes_bracket_2_gb: number;
+  bytes_bracket_3_gb: number;
   bytes_rate_1_idr: number;
   bytes_rate_2_idr: number;
   bytes_rate_3_idr: number;
@@ -201,6 +207,9 @@ function cardPrices(card: {
     fixedJobFeeIdr: card.fixed_job_fee_idr,
     videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
     bytesFreeGb: card.bytes_free_gb,
+    bytesBracket1Gb: card.bytes_bracket_1_gb,
+    bytesBracket2Gb: card.bytes_bracket_2_gb,
+    bytesBracket3Gb: card.bytes_bracket_3_gb,
     bytesRate1Idr: card.bytes_rate_1_idr,
     bytesRate2Idr: card.bytes_rate_2_idr,
     bytesRate3Idr: card.bytes_rate_3_idr,
@@ -423,6 +432,9 @@ export async function issueQuote(
       fixed_job_fee_idr: number;
       video_ceiling_per_gb_idr: number;
       bytes_free_gb: number;
+      bytes_bracket_1_gb: number;
+      bytes_bracket_2_gb: number;
+      bytes_bracket_3_gb: number;
       bytes_rate_1_idr: number;
       bytes_rate_2_idr: number;
       bytes_rate_3_idr: number;
@@ -637,6 +649,9 @@ export async function createRateCardVersion(
     fixed_job_fee_idr: unknown;
     video_ceiling_per_gb_idr: unknown;
     bytes_free_gb: unknown;
+    bytes_bracket_1_gb?: unknown;
+    bytes_bracket_2_gb?: unknown;
+    bytes_bracket_3_gb?: unknown;
     bytes_rate_1_idr: unknown;
     bytes_rate_2_idr: unknown;
     bytes_rate_3_idr: unknown;
@@ -665,6 +680,24 @@ export async function createRateCardVersion(
     }
     parsed[key] = v;
   }
+  // Bracket upper bounds are rate-card data too. Absent → seeded 30/100/400.
+  for (const key of ["bytes_bracket_1_gb", "bytes_bracket_2_gb", "bytes_bracket_3_gb"] as const) {
+    const v = values[key];
+    if (v === undefined || v === null) continue;
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
+      throw badRequest(`${key} must be a non-negative integer`);
+    }
+    parsed[key] = v;
+  }
+  const bracket1 = parsed.bytes_bracket_1_gb ?? 30;
+  const bracket2 = parsed.bytes_bracket_2_gb ?? 100;
+  const bracket3 = parsed.bytes_bracket_3_gb ?? 400;
+  if (bracket1 > bracket2 || bracket2 > bracket3) {
+    throw badRequest("bytes bracket bounds must be non-decreasing");
+  }
+  parsed.bytes_bracket_1_gb = bracket1;
+  parsed.bytes_bracket_2_gb = bracket2;
+  parsed.bytes_bracket_3_gb = bracket3;
   const results = await runBatch(d, [
     d.insert(rateCards).values({
       photoBucket1Idr: parsed.photo_bucket_1_idr,
@@ -674,6 +707,9 @@ export async function createRateCardVersion(
       fixedJobFeeIdr: parsed.fixed_job_fee_idr,
       videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,
       bytesFreeGb: parsed.bytes_free_gb,
+      bytesBracket1Gb: parsed.bytes_bracket_1_gb,
+      bytesBracket2Gb: parsed.bytes_bracket_2_gb,
+      bytesBracket3Gb: parsed.bytes_bracket_3_gb,
       bytesRate1Idr: parsed.bytes_rate_1_idr,
       bytesRate2Idr: parsed.bytes_rate_2_idr,
       bytesRate3Idr: parsed.bytes_rate_3_idr,
@@ -858,6 +894,9 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       fixedJobFeeIdr: card.fixed_job_fee_idr,
       videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
       bytesFreeGb: card.bytes_free_gb,
+      bytesBracket1Gb: card.bytes_bracket_1_gb,
+      bytesBracket2Gb: card.bytes_bracket_2_gb,
+      bytesBracket3Gb: card.bytes_bracket_3_gb,
       bytesRate1Idr: card.bytes_rate_1_idr,
       bytesRate2Idr: card.bytes_rate_2_idr,
       bytesRate3Idr: card.bytes_rate_3_idr,

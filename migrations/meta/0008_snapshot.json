@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "6989480a-03a9-4fd8-b9db-0cb998542410",
-  "prevId": "ec9c6eb4-8c9e-464b-8829-8ea86ce43de6",
+  "id": "374dc24f-9f88-4983-a22c-46fb77affdbe",
+  "prevId": "d54c9424-f851-4fd3-8d7b-e92d4d5de4c6",
   "tables": {
     "audit_log": {
       "name": "audit_log",
@@ -868,6 +868,30 @@
           "notNull": true,
           "autoincrement": false,
           "default": 0
+        },
+        "bytes_bracket_1_gb": {
+          "name": "bytes_bracket_1_gb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 30
+        },
+        "bytes_bracket_2_gb": {
+          "name": "bytes_bracket_2_gb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 100
+        },
+        "bytes_bracket_3_gb": {
+          "name": "bytes_bracket_3_gb",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 400
         },
         "bytes_rate_1_idr": {
           "name": "bytes_rate_1_idr",

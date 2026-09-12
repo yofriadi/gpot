@@ -38,7 +38,7 @@ Rules that are **spec constants, not columns** (changing them is a spec change):
 - Photo megapixel buckets: (0,12] / (12,50] / (50,∞) MP.
 - Video resolution multipliers: **×1** (short side ≤720), **×1.5** (721–2159), **×2** (≥2160).
 
-The bytes-bracket upper bounds (30 / 100 / 400 GB, decimal GB; 1 GB = 10⁹ bytes) are **spec constants**, not columns — they mirror Google One's purchasable capacities; changing them is a spec change.
+The bytes-bracket upper bounds are **rate-card columns** (`bytes_bracket_1..3_gb`), not constants: the v3 seed keeps 30 / 100 / 400 GB (decimal GB; 1 GB = 10⁹ bytes), mirroring Google One's purchasable capacities, and the admin can move them from the dashboard without an engine change.
 
 ## 2. Full knob table (v3 seeded defaults and derivations)
 
@@ -140,7 +140,7 @@ Versus **Rp 762.000** under v1 (which priced the same folder ~27× too high) and
 ## 7. Adjusting prices later (no implementation work)
 
 1. Admin → **Billing** → **Rate card**.
-2. Edit any knob (fee, photo buckets, video/min, ceiling, free band, bracket rates). Zeros disable; photo megapixel buckets, video resolution multipliers, and bracket boundaries stay fixed (spec constants).
+2. Edit any knob (fee, photo buckets, video/min, ceiling, free band, bracket bounds, bracket rates). Zeros disable; only photo megapixel buckets and video resolution multipliers stay fixed (spec constants).
 3. **Save as new version** — this creates v4, v5, … ; the edit is audit-logged (`rate_card.create`).
 4. New quotes price at the new version; existing quotes keep their pinned version and frozen amounts.
 

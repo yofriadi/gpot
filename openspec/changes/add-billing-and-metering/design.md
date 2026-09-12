@@ -2,8 +2,23 @@
 
 Builds on the established baseline specs (same app, same D1/KV Worker, React 19 + TanStack Start, shadcn/ui React Aria component foundation with Tailwind v4). The owner confirmed: customers share a Drive folder link; the service reads Drive metadata only (no hosting, no downloads); pricing is computed per photo (megapixels) and per video (duration, with resolution tiers); market is Indonesia (IDR); target price point ~Rp 50.000 per TB-equivalent of Google's ~Rp 90.000/TB/mo cost — deliberately below Google cost as a customer-acquisition deal, with margin visible on every quote; payments via QRIS are deferred — v1 records payment manually by the admin; the billing gate sits on any transition **into** `backing_up`.
 
+> **Amended (2026-09-08):** the below-cost acquisition pricing and the per-item-only model described above were abandoned. See _Amendments_ above; the live pricing is cost-covering with a bytes component. **The `Rp 50.000/TB-equivalent` target no longer applies.**
+
 Drive API facts this design relies on: `files.list` with `fields=files(id,name,mimeType,size,modifiedTime,imageMediaMetadata(width,height),videoMediaMetadata(durationMillis,width,height))` returns full media metadata without downloading content; video metadata may not be populated immediately after upload (needs re-poll); pagination via `pageToken`; listing is read-only and ToS-safe for folders shared with the inspecting account.
 
+
+## Amendments
+
+### 2026-09-08 — pricing intent superseded by `add-byte-based-pricing`
+
+This change's design is the historical v1 record. Two pricing decisions below were replaced after field testing and must not be read as live policy:
+
+- **Byte-based pricing is now in scope.** The Non-Goal "No byte-based or storage-duration billing" is superseded: `add-byte-based-pricing` adds a one-time, per-quote **bytes charge** (progressive brackets over the quote's total billable bytes) and a per-video byte ceiling on duration charges. *Storage-duration* billing (recurring, time-based) remains a non-goal — the bytes component is one-time at quote time.
+- **Acquisition pricing below Google cost is abandoned; cost-covering pricing is adopted.** The original target of ~Rp 50.000 per TB-equivalent (deliberately below Google's ~Rp 90.000/TB/mo as a customer-acquisition deal) no longer holds. The shipped v2 rate card is designed to cover cost: the bytes charge is derived so a one-time quote stays within ~24 months of the customer's cheapest covering real Google One plan at every exact tier fill, and the fixed fee + item charges cover upload labor. Effective bytes-only pricing is therefore roughly Rp 0.67M–5.9M per TB-equivalent depending on library size, not Rp 50k.
+- **The Google-cost reference is tiered, not linear.** The display-only reference is now the cheapest covering real Google One Indonesia plan's monthly price (Free 15 GB … 5 TB) with a break-even line, replacing the linear ≈ Rp 90.000/TB/mo estimate.
+- **Bracket bounds are rate-card data.** The bytes-bracket upper bounds (30/100/400 GB at seed) are `rate_cards` columns (`bytes_bracket_1..3_gb`), not engine constants, so a price-card tune never touches the engine. Resolution multipliers (×1 / ×1.5 / ×2) remain spec constants.
+
+Rationale and full knob derivations: `openspec/changes/add-byte-based-pricing/design.md` and `docs/pricing-reference.md`.
 Cloudflare Workers free-plan limits that shape the design: **10 ms CPU and 50 subrequests per invocation — for HTTP and Cron invocations alike**; D1/KV calls count as subrequests; D1 has no interactive transactions (`batch()` is autocommit, all-or-nothing per batch, no read-then-branch) — every atomic decision is therefore phrased as a **single conditional UPDATE**. Because runs are advanced by BOTH admin actions and a 5-minute Cron trigger, the inspection state machine is concurrent by design and requires an explicit lease.
 
 ## Goals / Non-Goals
@@ -21,7 +36,7 @@ Cloudflare Workers free-plan limits that shape the design: **10 ms CPU and 50 su
 
 - No QRIS or any automated payment rail in v1 — admin records payments manually (QRIS is a follow-up change).
 - No per-customer wallets, balances, credits, refunds, or invoices beyond a per-source payment record.
-- No byte-based or storage-duration billing — ledger stores bytes, but pricing is per-item, one-time at backup time.
+- ~~No byte-based or storage-duration billing — ledger stores bytes, but pricing is per-item, one-time at backup time.~~ **Superseded (2026-09-08):** one-time byte-based pricing is now in scope (see _Amendments_); recurring storage-duration billing remains out of scope.
 - No upload execution in this change — the gate unblocks the existing manual upload workflow.
 - No deletion of sources with billing history (financial records are retained; matches the owner's non-destructive philosophy).
 
@@ -114,7 +129,7 @@ Links remain append-only: no delete path exists at all. A source with billing hi
 All new admin and customer billing UI surfaces (inspection controls, rate card editor, quote panel, payment dialog, customer billing entries) SHALL consume the shared shadcn/ui React Aria components under `src/app/components/ui/` (`Button`, `Dialog`, `Input`, `Label`, `Badge`, `NativeSelect`, `Field`, `FieldError`) styled with preset `b1Hxdo0a80` theme tokens and Tabler icons. Badges use `default`, `secondary`, or `outline` variants (no `destructive` badge variant exists). As established in `migrate-to-shadcn-ui`, the admin link list continues to display `cancelled` sources by default (retiring in-place), with billing-gate and unsettled indicator flags; this change formally reconciles the `link-management` spec to match this behavior.
 ## Risks / Trade-offs
 
-- [Pricing below Google cost (Rp 50k vs ~Rp 90k/TB/mo)] → Deliberate owner decision; per-item pricing partially decouples revenue from bytes; quote screen shows both numbers, labeled one-time vs monthly.
+- ~~[Pricing below Google cost (Rp 50k vs ~Rp 90k/TB/mo)] → Deliberate owner decision; per-item pricing partially decouples revenue from bytes; quote screen shows both numbers, labeled one-time vs monthly.~~ **Superseded (2026-09-08):** below-cost acquisition pricing was abandoned; the cost-covering byte-based model is described in _Amendments_ and `add-byte-based-pricing`.
 - [Admin's OAuth token is a god-credential] → Worker secret, never in D1; `drive.readonly`; runs audit-logged; rotation + pause-clear procedure in the runbook.
 - [Drive video metadata lag → underquoting] → Videos with incomplete metadata are `pending_metadata` and **block quoting** until Drive populates them (re-polled automatically) or the admin backfills/excludes (audit-logged override). Chosen strictness: quote later rather than under-bill.
 - [Concurrent advancement (cron + admin)] → Lease with conditional claim; checkpoint writes are lease-scoped; expired leases reclaimable; one source per cron tick bounds fan-out.
@@ -127,6 +142,6 @@ All new admin and customer billing UI surfaces (inspection controls, rate card e
 
 ## Open Questions
 
-- Final unit prices for the rate card (draft defaults ship in seed; owner revises).
+- ~~Final unit prices for the rate card (draft defaults ship in seed; owner revises).~~ **Resolved (2026-09-08):** the v2 seed ships reviewed defaults; every price knob is dashboard-editable (see `docs/pricing-reference.md`).
 - Whether customers eventually see the Google-cost reference line or only the service price (admin-only for now).
 - Cron auto-advance cadence (5 min default; tunable if quota pressure appears).

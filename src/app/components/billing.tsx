@@ -18,6 +18,7 @@ import {
   type ReviewEntry,
 } from "../api";
 import { isDriveFolderUrl } from "../../billing/drive-url";
+import { BYTES_PER_GB } from "../../billing/units";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -38,7 +39,7 @@ export function formatIdr(amount: number | null): string {
 
 /** Billable bytes as a human GB value (decimal, one decimal place). */
 function formatBytesGb(bytes: number): string {
-  const gb = bytes / 1e9;
+  const gb = bytes / BYTES_PER_GB;
   return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
 }
 
@@ -62,7 +63,6 @@ function msg(err: unknown): string {
 }
 
 /** Spec constants rendered read-only in the editor (never editable knobs). */
-const BYTES_BRACKETS = "(free, 30] / (30, 100] / (100, 400] / (400, ∞) GB";
 const RESOLUTION_MULTIPLIERS = "×1 (≤720) / ×1.5 (721–2159) / ×2 (≥2160)";
 
 const QUOTE_BADGE: Record<
@@ -552,9 +552,8 @@ function PaymentDialog({
           {hasBreakdown(quote) ? (
             <>
               {" "}
-              — {quote.fixedFeeIdr > 0 && (
-                <>fixed fee {formatIdr(quote.fixedFeeIdr)} + </>
-              )}items {formatIdr(quote.itemsIdr)} + bytes {formatIdr(quote.bytesIdr)}
+              — fixed fee {formatIdr(quote.fixedFeeIdr)} + items {formatIdr(quote.itemsIdr)} + bytes{" "}
+              {formatIdr(quote.bytesIdr)}
             </>
           ) : null}{" "}
           (QRIS manual payment, v1)
@@ -690,6 +689,9 @@ export function RateCardEditor() {
   const [fee, setFee] = useState("");
   const [ceiling, setCeiling] = useState("");
   const [freeGb, setFreeGb] = useState("");
+  const [br1, setBr1] = useState("");
+  const [br2, setBr2] = useState("");
+  const [br3, setBr3] = useState("");
   const [r1, setR1] = useState("");
   const [r2, setR2] = useState("");
   const [r3, setR3] = useState("");
@@ -704,6 +706,9 @@ export function RateCardEditor() {
     setFee(String(c.fixedJobFeeIdr));
     setCeiling(String(c.videoCeilingPerGbIdr));
     setFreeGb(String(c.bytesFreeGb));
+    setBr1(String(c.bytesBracket1Gb));
+    setBr2(String(c.bytesBracket2Gb));
+    setBr3(String(c.bytesBracket3Gb));
     setR1(String(c.bytesRate1Idr));
     setR2(String(c.bytesRate2Idr));
     setR3(String(c.bytesRate3Idr));
@@ -735,6 +740,9 @@ export function RateCardEditor() {
         fixed_job_fee_idr: Number(fee),
         video_ceiling_per_gb_idr: Number(ceiling),
         bytes_free_gb: Number(freeGb),
+        bytes_bracket_1_gb: Number(br1),
+        bytes_bracket_2_gb: Number(br2),
+        bytes_bracket_3_gb: Number(br3),
         bytes_rate_1_idr: Number(r1),
         bytes_rate_2_idr: Number(r2),
         bytes_rate_3_idr: Number(r3),
@@ -829,28 +837,40 @@ export function RateCardEditor() {
               onChange={(e) => setFreeGb(e.target.value)}
             />
           </Field>
+          <Field>
+            <Label htmlFor="rc-br1">Bracket 1 upper bound (GB)</Label>
+            <Input id="rc-br1" required value={br1} onChange={(e) => setBr1(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-br2">Bracket 2 upper bound (GB)</Label>
+            <Input id="rc-br2" required value={br2} onChange={(e) => setBr2(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-br3">Bracket 3 upper bound (GB)</Label>
+            <Input id="rc-br3" required value={br3} onChange={(e) => setBr3(e.target.value)} />
+          </Field>
         </div>
         <div className="grid grid-cols-2 gap-3">
           <Field>
-            <Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, 30] GB</Label>
+            <Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, b1] GB</Label>
             <Input id="rc-r1" required value={r1} onChange={(e) => setR1(e.target.value)} />
           </Field>
           <Field>
-            <Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (30, 100] GB</Label>
+            <Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (b1, b2] GB</Label>
             <Input id="rc-r2" required value={r2} onChange={(e) => setR2(e.target.value)} />
           </Field>
           <Field>
-            <Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (100, 400] GB</Label>
+            <Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (b2, b3] GB</Label>
             <Input id="rc-r3" required value={r3} onChange={(e) => setR3(e.target.value)} />
           </Field>
           <Field>
-            <Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (400, ∞) GB</Label>
+            <Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (b3, ∞) GB</Label>
             <Input id="rc-r4" required value={r4} onChange={(e) => setR4(e.target.value)} />
           </Field>
         </div>
         <p className="text-xs text-muted-foreground">
-          Fixed by spec (not editable): bytes brackets {BYTES_BRACKETS} · video resolution
-          multipliers {RESOLUTION_MULTIPLIERS}.
+          Bracket upper bounds and rates are editable above; only the video resolution multipliers
+          are fixed by spec: {RESOLUTION_MULTIPLIERS}.
         </p>
         <FieldError>{error}</FieldError>
         <div>
@@ -877,7 +897,10 @@ export function RateCardEditor() {
                 <span>&gt;50MP {formatIdr(c.photoBucket3Idr)}</span>
                 <span>video/min {formatIdr(c.videoPerMinuteIdr)}</span>
                 <span>ceiling/GB {formatIdr(c.videoCeilingPerGbIdr)}</span>
-                <span>free {c.bytesFreeGb} GB</span>
+                <span>
+                  free {c.bytesFreeGb} GB · b {c.bytesBracket1Gb}/{c.bytesBracket2Gb}/
+                  {c.bytesBracket3Gb}
+                </span>
                 <span>
                   rates {formatIdr(c.bytesRate1Idr)}/{formatIdr(c.bytesRate2Idr)}/
                   {formatIdr(c.bytesRate3Idr)}/{formatIdr(c.bytesRate4Idr)}

@@ -13,7 +13,7 @@ Real Google One Indonesia prices anchoring the design (monthly, decimal GB/TB as
 - Quote price = fixed job fee + item charges (with a byte ceiling per video) + progressive bytes charge — all exact integer IDR, all computable from ledger columns by a pure function.
 - Bytes charge mirrors Google One's real tiers so a one-time quote roughly equals ≤ 24 months of the customer's cheapest covering plan at every tier fill and is free thereafter ("lifetime" positioning).
 - Replace the linear Google reference with the real tier table (cheapest covering plan; >2 TB referenced as the cheaper of stacking 2 TB or 5 TB plans) and surface break-even months, deterministically resolved from the active quote, else latest non-void quote, else the live ledger (no break-even in that last case).
-- Every new price knob lives in the rate card (fee, ceiling, free band, four bracket rates, plus the existing four) — admin-adjustable, versioned, audit-logged; bracket boundaries (15/30/100/400 GB) and resolution multipliers remain spec constants.
+- Every new price knob lives in the rate card (fee, ceiling, free band, three bracket bounds, four bracket rates, plus the existing four) — admin-adjustable, versioned, audit-logged; only the resolution multipliers (×1 / ×1.5 / ×2) remain spec constants.
 - Full backward compatibility: v1-pinned quotes recompute identically; existing issued/paid amounts untouched.
 - Component breakdown (fee / items / bytes) stored per quote and shown in the panel.
 
@@ -23,7 +23,7 @@ Real Google One Indonesia prices anchoring the design (monthly, decimal GB/TB as
 - No recurring billing or storage-duration billing — the bytes charge is a one-time, per-quote component.
 - No QRIS or automated payment rails (unchanged deferral).
 - No per-GB linear Google reference anywhere (the old formula is fully replaced).
-- No admin-configurable bracket boundaries — fixed at 15/30/100/400 GB (spec constants); if the market shifts, that's a spec change.
+- No admin-configurable resolution multipliers — ×1 / ×1.5 / ×2 are spec constants (resolution classes, not a pricing-strategy knob); the bytes-bracket boundaries ARE configurable rate-card columns.
 
 ## Decisions
 
@@ -32,7 +32,7 @@ Real Google One Indonesia prices anchoring the design (monthly, decimal GB/TB as
 `QUOTE = fixed_job_fee_idr + items_idr + bytes_idr`, where:
 
 - **items_idr** = Σ photo prices (unchanged bucket logic) + Σ min(duration amount, byte ceiling) per video. The ceiling uses `bytes` (already a ledger column): `ceil(video_ceiling_per_gb_idr × bytes / 10⁹)`; a ceiling of 0 disables the cap; a null `bytes` row prices at its duration amount and contributes 0 to the bytes total. This binds only for low-bitrate videos (~⅓ of normal bitrate or less), which is precisely the failure mode of duration-only pricing.
-- **bytes_idr** = progressive brackets over the quote's total billable bytes: free band `bytes_free_gb` GB, then rates `bytes_rate_1..4_idr` per GB for the (free, 30] / (30, 100] / (100, 400] / (400, ∞) brackets — boundaries mirror Google One's purchasable capacities (30 GB / 100 GB / 400 GB / 2 TB+). Each bracket's charged range is `(max(lower boundary, free), upper]`, so a free band reaching past a boundary empties the lower brackets (no double-charging; validation still allows any non-negative free band, and the clamp handles free > 30 by construction). Computed as `ceil(rate × bytes_in_bracket / 10⁹)` per bracket with integer byte counts — one ceil per bracket, no float accumulation. A zero rate makes the bracket free.
+- **bytes_idr** = progressive brackets over the quote's total billable bytes: free band `bytes_free_gb` GB, then rates `bytes_rate_1..4_idr` per GB for the (free, b1] / (b1, b2] / (b2, b3] / (b3, ∞) brackets, where the upper bounds b1/b2/b3 are the rate-card columns `bytes_bracket_1..3_gb` (seed 30 / 100 / 400 — mirroring Google One's purchasable capacities). Each bracket's charged range is `(max(lower boundary, free), upper]`, so a free band reaching past a boundary empties the lower brackets (no double-charging; validation still allows any non-negative free band, and the clamp handles free > b1 by construction). Computed as `ceil(rate × bytes_in_bracket / 10⁹)` per bracket with integer byte counts — one ceil per bracket, no float accumulation. A zero rate makes the bracket free.
 - All work stays in the integer domain (num/den rational for the ×1.5 multiplier as today); fractional IDR cannot appear at any level.
 
 Alternative considered: a pure linear per-GB price — rejected because it can't approximate tiered Google pricing across sizes (the whole point of the brackets) and would overprice the 30–100 GB band that anchors most real customers.
@@ -46,10 +46,11 @@ Recommended seed defaults (documented with derivations in `docs/pricing-referenc
 | videoPerMinuteIdr | 40 | normal 1080p ≈ 17 min/GB → items ≈ Rp 1.000/GB |
 | video_ceiling_per_gb_idr | 3,000 | ~3× normal per-GB item value |
 | bytes_free_gb | 15 | mirrors Google's free tier |
-| bytes_rate_1_idr ((15,30] GB) | 12,000 | full-utilization 24-mo rate of the 30 GB tier is 24 × 14.500/30 = 11.600; rounded up to a clean 12.000 (the free band keeps a 30 GB fill at 180.000 ≤ 348.000 = 24 mo of the tier) |
-| bytes_rate_2_idr ((30,100] GB) | 8,000 | 24 × 32.000/100 = 7.680 → 8.000; 100 GB fill totals 740.000 ≤ 768.000 |
-| bytes_rate_3_idr ((100,400] GB) | 3,000 | budget rule, not full-utilization (lower brackets already charged above-tier rates): remaining budget at a 400 GB fill is 24 × 75.000 − 740.000 = 1.060.000 over 300 GB → ≤ 3.533/GB; 3.000 keeps the fill at 1.640.000 ≤ 1.800.000 |
-| bytes_rate_4_idr ((400,∞) GB) | 1,250 | must fit both the 2 TB and 5 TB fills: min((3.792.000 − 1.640.000)/1.600, (7.416.000 − 1.640.000)/4.600) = min(1.345, 1.256) → 1.250 |
+| bytes_bracket_1..3_gb | 30 / 100 / 400 | upper bounds mirroring Google's purchasable 30 GB / 100 GB / 400 GB tiers (rate-card columns, non-decreasing) |
+| bytes_rate_1_idr ((free,b1] GB) | 12,000 | full-utilization 24-mo rate of the 30 GB tier is 24 × 14.500/30 = 11.600; rounded up to a clean 12.000 (the free band keeps a 30 GB fill at 180.000 ≤ 348.000 = 24 mo of the tier) |
+| bytes_rate_2_idr ((b1,b2] GB) | 8,000 | 24 × 32.000/100 = 7.680 → 8.000; 100 GB fill totals 740.000 ≤ 768.000 |
+| bytes_rate_3_idr ((b2,b3] GB) | 3,000 | budget rule, not full-utilization (lower brackets already charged above-tier rates): remaining budget at a 400 GB fill is 24 × 75.000 − 740.000 = 1.060.000 over 300 GB → ≤ 3.533/GB; 3.000 keeps the fill at 1.640.000 ≤ 1.800.000 |
+| bytes_rate_4_idr ((b3,∞) GB) | 1,250 | must fit both the 2 TB and 5 TB fills: min((3.792.000 − 1.640.000)/1.600, (7.416.000 − 1.640.000)/4.600) = min(1.345, 1.256) → 1.250 |
 
 **Boundary-invariant (normative): the bytes charge at every exact purchasable-tier fill stays within 24 months of that tier's monthly price** — 30 GB → 180.000 ≤ 348.000 ✓; 100 GB → 740.000 ≤ 768.000 ✓; 400 GB → 1.640.000 ≤ 1.800.000 ✓; 2 TB → 3.640.000 ≤ 3.792.000 ✓; 5 TB → 7.390.000 ≤ 7.416.000 ✓. Under-full libraries pay proportionally less than their lumpy covering tier (e.g. a 250 GB library pays 1.190.000 = 66 % of the 400 GB tier's 24-mo cost). This invariant — not a per-tier full-utilization rate — is the derivation rule for every bracket rate, because nested brackets at a tier fill have already consumed part of the tier's 24-month budget. It is unit-tested (task 6.1).
 
@@ -57,9 +58,9 @@ Worked example (the test folder: 6 videos, 1.9 GB, 762 duration-minutes — assu
 
 ### D2. Rate card schema: extend columns on the versioned table
 
-New NOT NULL columns with defaults 0 on `rate_cards`: `fixed_job_fee_idr`, `video_ceiling_per_gb_idr`, `bytes_free_gb`, `bytes_rate_1_idr`, `bytes_rate_2_idr`, `bytes_rate_3_idr`, `bytes_rate_4_idr`. The migration then inserts a v2 seed row with the recommended defaults. The pre-existing v1 row keeps zero defaults — fee 0, ceiling 0 (uncapped), all byte rates 0 (bytes free) — so any draft quote still pinned to v1 recomputes to byte-identical amounts under the new engine (verified by an invariance test). Editing via the dashboard creates v3, v4, … as today; quotes pin versions; previous versions stay read-only.
+New NOT NULL columns on `rate_cards`: `fixed_job_fee_idr`, `video_ceiling_per_gb_idr`, `bytes_free_gb`, `bytes_bracket_1_gb`, `bytes_bracket_2_gb`, `bytes_bracket_3_gb` (seed 30 / 100 / 400, non-decreasing), and `bytes_rate_1_idr` … `bytes_rate_4_idr` (monetary knobs default 0; bounds default 30/100/400). The migration then inserts a v2 seed row with the recommended defaults. The pre-existing v1 row keeps zero monetary defaults — fee 0, ceiling 0 (uncapped), all byte rates 0 (bytes free) — so any draft quote still pinned to v1 recomputes to byte-identical amounts under the new engine (verified by an invariance test). Editing via the dashboard creates v3, v4, … as today; quotes pin versions; previous versions stay read-only.
 
-Alternatives: a JSON rates blob column (rejected — unvalidatable, unindexable, worse DX in SQL and forms); a normalized price-rules table (rejected — overkill for 11 scalar knobs, complicates the single-row "current card" read).
+Alternatives: a JSON rates blob column (rejected — unvalidatable, unindexable, worse DX in SQL and forms); a normalized price-rules table (rejected — overkill for 14 scalar knobs, complicates the single-row "current card" read).
 
 ### D3. Quote rows store the component breakdown
 
@@ -81,7 +82,7 @@ Alternative: keep the linear formula and drop the pretense of real pricing — r
 
 ### D5. Admin editor: extend the existing RateCardEditor form
 
-Add fields: Fixed fee, Video ceiling/GB, Free GB band, and Bracket rates 1–4 (the bracket boundaries 15/30/100/400 GB shown as read-only labels since they are spec constants). The existing "save creates a new version, version history read-only, quote pins version" flow is untouched. This satisfies "configure pricing for later adjustment with no implementation work": after this change ships, every price change is a dashboard edit.
+Add fields: Fixed fee, Video ceiling/GB, Free GB band, Bracket bounds 1–3 (GB, non-decreasing), and Bracket rates 1–4. Bounds and rates are editable; only the resolution multipliers (×1 / ×1.5 / ×2) are shown as read-only labels. The existing "save creates a new version, version history read-only, quote pins version" flow is untouched. This satisfies "configure pricing for later adjustment with no implementation work": after this change ships, every price change is a dashboard edit.
 
 ### D6. Backward compatibility & migration
 
@@ -95,7 +96,7 @@ Migration order: (1) `ALTER TABLE rate_cards ADD` the seven new columns with DEF
 
 - [Recommended defaults may not fit the owner's market] → Every knob is rate-card data; the doc records derivations; the owner can ship different numbers by editing before first real quote. The engine enforces only structure (brackets, ceiling semantics), never the amounts.
 - [The 100 GB fill consumes 96 % of its 24-mo budget (740.000/768.000)] → Deliberate: near-boundary fills use the budget; under-full libraries pay proportionally less. If more headroom is wanted, lower `bytes_rate_2_idr` — a dashboard edit, no code change; the boundary-invariant test then verifies the new rates still fit.
-- [Google may reprice again or reshuffle tiers (it did in April 2025 and 2025–2026: 200 GB retired, 400 GB added, 5 TB added)] → Tier constants are one edit away; the runbook documents where; provenance and as-of date live in the doc; the label says "estimate". Bracket boundaries mirror the current lineup and are spec constants — a reshuffle is a small spec change.
+- [Google may reprice again or reshuffle tiers (it did in April 2025 and 2025–2026: 200 GB retired, 400 GB added, 5 TB added)] → Tier constants are one edit away; the runbook documents where; provenance and as-of date live in the doc; the label says "estimate". Bracket bounds default to the current lineup and are editable rate-card columns — a reshuffle is a dashboard edit.
 - [Admin sets bytes_free_gb past a boundary (e.g. 50)] → The bracket clamp rule `(max(lower, free), upper]` is defined in the spec, empties lower brackets, and is unit-tested; no validation cap needed, though one could be added later if misconfiguration is observed.
 - [Zeroed v1 knobs could surprise someone reading an old card] → Editor displays v1 with zeros and a hint that zeros disable fee/ceiling/bytes on that version; invariance tests pin the recomputation.
 - [Bytes charge makes quotes visibly larger for big libraries vs v1] → That is the intent (v1 was ~10–19× under sustainable pricing at mid sizes); the break-even line frames it as ~2 years of Google cost, one-time.

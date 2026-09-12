@@ -6,8 +6,7 @@
 --     reference only; the pricing no longer mirrors its free 15 GB band.
 --   * bracket rates retuned to round, speakable values:
 --       (0,30] 12,000 · (30,100] 6,000 · (100,400] 4,000 · (400,∞) 1,500
---     (v2 seed carried 12,000 / 8,000 / 3,000 / 1,250; bracket boundaries
---     30 / 100 / 400 GB stay spec constants, mirroring purchasable tiers).
+--     (bounds unchanged: 30/100/400 mirror purchasable Google One tiers).
 --   * items unchanged: photos 25/50/100, video 40/min, ceiling 3,000/GB.
 --
 -- Boundary invariant relaxed from ≤ 24 to ≤ 30 months of the covering tier's
@@ -26,5 +25,6 @@
 INSERT INTO `rate_cards` (
   `photo_bucket_1_idr`, `photo_bucket_2_idr`, `photo_bucket_3_idr`, `video_per_minute_idr`,
   `fixed_job_fee_idr`, `video_ceiling_per_gb_idr`, `bytes_free_gb`,
+  `bytes_bracket_1_gb`, `bytes_bracket_2_gb`, `bytes_bracket_3_gb`,
   `bytes_rate_1_idr`, `bytes_rate_2_idr`, `bytes_rate_3_idr`, `bytes_rate_4_idr`
-) VALUES (25, 50, 100, 40, 0, 3000, 0, 12000, 6000, 4000, 1500);
+) VALUES (25, 50, 100, 40, 0, 3000, 0, 30, 100, 400, 12000, 6000, 4000, 1500);

@@ -16,6 +16,8 @@
  * 5 TB plans: min(ceil(bytes/2 TB) × 158.000, ceil(bytes/5 TB) × 309.000).
  */
 
+import { BYTES_PER_GB, BYTES_PER_TB } from "./units";
+
 /** One purchasable Google One tier: capacity in bytes, monthly IDR, label. */
 export interface GoogleOneTier {
   /** Capacity in bytes (decimal GB/TB, as Google One markets them). */
@@ -26,8 +28,6 @@ export interface GoogleOneTier {
   label: string;
 }
 
-const BYTES_PER_GB = 1e9;
-const BYTES_PER_TB = 1e12;
 
 /** The real Google One Indonesia monthly tier table (constants; see header). */
 export const GOOGLE_ONE_TIERS: readonly GoogleOneTier[] = [

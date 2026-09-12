@@ -94,13 +94,19 @@ export interface RateCard {
   videoCeilingPerGbIdr: number;
   /** Free bytes band (GB) before the brackets start. */
   bytesFreeGb: number;
-  /** Per-GB rate, (free,30] GB bracket. */
+  /** Upper bound of bracket 1, in GB. */
+  bytesBracket1Gb: number;
+  /** Upper bound of bracket 2, in GB. */
+  bytesBracket2Gb: number;
+  /** Upper bound of bracket 3, in GB. */
+  bytesBracket3Gb: number;
+  /** Per-GB rate, (free,b1] GB bracket. */
   bytesRate1Idr: number;
-  /** Per-GB rate, (30,100] GB bracket. */
+  /** Per-GB rate, (b1,b2] GB bracket. */
   bytesRate2Idr: number;
-  /** Per-GB rate, (100,400] GB bracket. */
+  /** Per-GB rate, (b2,b3] GB bracket. */
   bytesRate3Idr: number;
-  /** Per-GB rate, (400,∞) GB bracket. */
+  /** Per-GB rate, (b3,∞) GB bracket. */
   bytesRate4Idr: number;
   createdAt: string;
 }
@@ -318,6 +324,9 @@ export const api = {
     fixed_job_fee_idr: number;
     video_ceiling_per_gb_idr: number;
     bytes_free_gb: number;
+    bytes_bracket_1_gb?: number;
+    bytes_bracket_2_gb?: number;
+    bytes_bracket_3_gb?: number;
     bytes_rate_1_idr: number;
     bytes_rate_2_idr: number;
     bytes_rate_3_idr: number;

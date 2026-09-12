@@ -160,16 +160,19 @@ export const ledgerEntries = sqliteTable(
 /**
  * Versioned rate card (IDR integer unit prices). Edits create a new version;
  * previous versions are retained read-only and quotes pin the version used.
- * Resolution multipliers are fixed by the pricing spec (×1 / ×1.5 / ×2), as are
- * the bytes-bracket boundaries (15/30/100/400 GB) — neither is a column.
+ * Resolution multipliers are fixed by the pricing spec (×1 / ×1.5 / ×2) and are
+ * not a column; every price knob, including the bytes-bracket upper bounds, is a
+ * rate-card column so a price-card tune never requires an engine change.
  *
- * Pricing v2 knobs (add-byte-based-pricing) — all default 0:
+ * Pricing v2 knobs (add-byte-based-pricing) — monetary knobs default 0:
  *  - fixed_job_fee_idr: 0 = no fixed fee (per-job handling charge).
  *  - video_ceiling_per_gb_idr: 0 = uncapped duration charge (per-video
  *    byte ceiling rate, Rp per GB).
  *  - bytes_free_gb: free band before the bytes brackets start (GB).
- *  - bytes_rate_1..4_idr: per-GB rates for the (free,30] / (30,100] /
- *    (100,400] / (400,∞) GB brackets; a 0 rate makes the bracket free.
+ *  - bytes_bracket_1..3_gb: upper bounds (GB) of the first three bytes
+ *    brackets; the fourth is unbounded. Default 30 / 100 / 400.
+ *  - bytes_rate_1..4_idr: per-GB rates for (free,b1] / (b1,b2] /
+ *    (b2,b3] / (b3,∞) GB; a 0 rate makes the bracket free.
  */
 export const rateCards = sqliteTable("rate_cards", {
   version: integer("version").primaryKey({ autoIncrement: true }),
@@ -180,6 +183,9 @@ export const rateCards = sqliteTable("rate_cards", {
   fixedJobFeeIdr: integer("fixed_job_fee_idr").notNull().default(0),
   videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),
   bytesFreeGb: integer("bytes_free_gb").notNull().default(0),
+  bytesBracket1Gb: integer("bytes_bracket_1_gb").notNull().default(30),
+  bytesBracket2Gb: integer("bytes_bracket_2_gb").notNull().default(100),
+  bytesBracket3Gb: integer("bytes_bracket_3_gb").notNull().default(400),
   bytesRate1Idr: integer("bytes_rate_1_idr").notNull().default(0),
   bytesRate2Idr: integer("bytes_rate_2_idr").notNull().default(0),
   bytesRate3Idr: integer("bytes_rate_3_idr").notNull().default(0),

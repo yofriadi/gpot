@@ -17,14 +17,16 @@
  *    ceil(video_ceiling_per_gb_idr × bytes / 10⁹) — 0 disables the cap;
  *    a null-bytes row prices at its duration amount only.
  *  - Bytes: progressive brackets over the quote's total billable bytes —
- *    (0, bytes_free_gb] free, then (max(free, 0), 30] / (max(30, free), 100] /
- *    (100,400] / (400,∞) GB at bytes_rate_1..4_idr per GB, each as
- *    ceil(rate × bytes / 10⁹) with integer byte counts. Bracket boundaries
- *    are spec constants.
+ *    (0, bytes_free_gb] free, then (max(free, 0), b1] / (max(b1, free), b2] /
+ *    (max(b2, free), b3] / (b3, ∞) GB at bytes_rate_1..4_idr per GB, each as
+ *    ceil(rate × bytes / 10⁹) with integer byte counts. The bracket upper
+ *    bounds b1/b2/b3 are rate-card columns (bytes_bracket_1..3_gb).
  *  - Fixed job fee: added once per quote.
  *  - Quote total = exact integer sum of fixed fee + items + bytes. No
  *    fractional IDR anywhere.
  */
+
+import { BYTES_PER_GB } from "./units";
 
 export interface RateCardPrices {
   /** Photos (0,12] MP. */
@@ -41,13 +43,19 @@ export interface RateCardPrices {
   videoCeilingPerGbIdr: number;
   /** Free bytes band in GB before the brackets start. */
   bytesFreeGb: number;
-  /** Per-GB rate for the (free,30] GB bracket; 0 = free bracket. */
+  /** Upper bound of bytes bracket 1, in GB (the (free, b1] bracket). */
+  bytesBracket1Gb: number;
+  /** Upper bound of bytes bracket 2, in GB (the (b1, b2] bracket). */
+  bytesBracket2Gb: number;
+  /** Upper bound of bytes bracket 3, in GB (the (b2, b3] bracket). */
+  bytesBracket3Gb: number;
+  /** Per-GB rate for the (free,b1] GB bracket; 0 = free bracket. */
   bytesRate1Idr: number;
-  /** Per-GB rate for the (30,100] GB bracket; 0 = free bracket. */
+  /** Per-GB rate for the (b1,b2] GB bracket; 0 = free bracket. */
   bytesRate2Idr: number;
-  /** Per-GB rate for the (100,400] GB bracket; 0 = free bracket. */
+  /** Per-GB rate for the (b2,b3] GB bracket; 0 = free bracket. */
   bytesRate3Idr: number;
-  /** Per-GB rate for the (400,∞) GB bracket; 0 = free bracket. */
+  /** Per-GB rate for the (b3,∞) GB bracket; 0 = free bracket. */
   bytesRate4Idr: number;
 }
 
@@ -123,7 +131,7 @@ export function billableMinutes(durationMs: number): number {
  */
 export function videoByteCeiling(bytes: number | null, card: RateCardPrices): number | null {
   if (card.videoCeilingPerGbIdr === 0 || bytes === null) return null;
-  return Math.trunc((card.videoCeilingPerGbIdr * bytes + 1e9 - 1) / 1e9);
+  return Math.trunc((card.videoCeilingPerGbIdr * bytes + BYTES_PER_GB - 1) / BYTES_PER_GB);
 }
 
 export function priceVideo(
@@ -147,10 +155,10 @@ export function priceVideo(
 
 /**
  * Progressive bytes charge (billing spec: "Pricing calculation"), exact
- * integers only. Free band `bytes_free_gb` GB, then four fixed brackets
- * (boundaries are spec constants, decimal GB):
- *   rate 1 → (max(free, 0), 30]  GB   rate 2 → (max(30, free), 100] GB
- *   rate 3 → (max(100, free), 400] GB rate 4 → (max(400, free), ∞)  GB
+ * integers only. Free band `bytes_free_gb` GB, then four brackets whose
+ * upper bounds are the rate-card columns `bytes_bracket_1..3_gb` (decimal GB):
+ *   rate 1 → (max(free, 0), b1]  GB   rate 2 → (max(b1, free), b2] GB
+ *   rate 3 → (max(b2, free), b3] GB   rate 4 → (max(b3, free), ∞)  GB
  * A bracket whose upper boundary is ≤ the free band is EMPTY (charges 0).
  * Per bracket: ceil(rate × bytes_in_bracket / 10⁹) with integer byte
  * counts — one ceil per bracket, no float accumulation. A zero rate makes
@@ -158,13 +166,16 @@ export function priceVideo(
  */
 export function bytesChargeIdr(bytes: number, card: RateCardPrices): number {
   if (!Number.isFinite(bytes) || bytes <= 0) return 0;
-  const free = Math.max(card.bytesFreeGb, 0) * 1e9;
+  const free = Math.max(card.bytesFreeGb, 0) * BYTES_PER_GB;
   if (bytes <= free) return 0;
+  const bounds = [card.bytesBracket1Gb, card.bytesBracket2Gb, card.bytesBracket3Gb].map(
+    (gb) => Math.max(gb, 0) * BYTES_PER_GB,
+  );
   const brackets: Array<{ lower: number; upper: number; rate: number }> = [
-    { lower: 0, upper: 30e9, rate: card.bytesRate1Idr },
-    { lower: 30e9, upper: 100e9, rate: card.bytesRate2Idr },
-    { lower: 100e9, upper: 400e9, rate: card.bytesRate3Idr },
-    { lower: 400e9, upper: Number.POSITIVE_INFINITY, rate: card.bytesRate4Idr },
+    { lower: 0, upper: bounds[0], rate: card.bytesRate1Idr },
+    { lower: bounds[0], upper: bounds[1], rate: card.bytesRate2Idr },
+    { lower: bounds[1], upper: bounds[2], rate: card.bytesRate3Idr },
+    { lower: bounds[2], upper: Number.POSITIVE_INFINITY, rate: card.bytesRate4Idr },
   ];
   let total = 0;
   for (const { lower, upper, rate } of brackets) {
@@ -174,7 +185,7 @@ export function bytesChargeIdr(bytes: number, card: RateCardPrices): number {
     if (bytes <= lo) continue; // bracket starts beyond the billable bytes
     const inBracket = Math.min(bytes, upper) - lo;
     if (inBracket <= 0 || rate === 0) continue;
-    total += Math.trunc((rate * inBracket + 1e9 - 1) / 1e9);
+    total += Math.trunc((rate * inBracket + BYTES_PER_GB - 1) / BYTES_PER_GB);
   }
   return total;
 }

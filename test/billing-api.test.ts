@@ -76,6 +76,9 @@ describe("rate card API", () => {
     fixed_job_fee_idr: 60_000,
     video_ceiling_per_gb_idr: 3500,
     bytes_free_gb: 15,
+    bytes_bracket_1_gb: 30,
+    bytes_bracket_2_gb: 100,
+    bytes_bracket_3_gb: 400,
     bytes_rate_1_idr: 12_500,
     bytes_rate_2_idr: 8000,
     bytes_rate_3_idr: 3000,
@@ -115,10 +118,12 @@ describe("rate card API", () => {
       version: number;
       fixedJobFeeIdr: number;
       bytesFreeGb: number;
+      bytesBracket1Gb: number;
     };
     expect(created.version).toBe(before[0].version + 1);
     expect(created.fixedJobFeeIdr).toBe(60_000);
     expect(created.bytesFreeGb).toBe(15);
+    expect(created.bytesBracket1Gb).toBe(30);
 
     const list2 = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       headers: { cookie: adminCookie },
@@ -183,6 +188,30 @@ describe("rate card API", () => {
       });
       expect(res.status, `${key}=${String(bad)}`).toBe(400);
     }
+  });
+
+  it("rejects inverted bracket bounds with 400", async () => {
+    const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
+      method: "POST",
+      headers: { ...ORIGIN, cookie: adminCookie },
+      body: JSON.stringify({
+        photo_bucket_1_idr: 25,
+        photo_bucket_2_idr: 50,
+        photo_bucket_3_idr: 100,
+        video_per_minute_idr: 40,
+        fixed_job_fee_idr: 50_000,
+        video_ceiling_per_gb_idr: 3000,
+        bytes_free_gb: 15,
+        bytes_rate_1_idr: 12_000,
+        bytes_rate_2_idr: 8000,
+        bytes_rate_3_idr: 3000,
+        bytes_rate_4_idr: 1250,
+        bytes_bracket_1_gb: 200,
+        bytes_bracket_2_gb: 100,
+        bytes_bracket_3_gb: 400,
+      }),
+    });
+    expect(res.status).toBe(400);
   });
 });
 
