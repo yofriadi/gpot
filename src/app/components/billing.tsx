@@ -48,7 +48,12 @@ function formatBytesGb(bytes: number): string {
  * non-zero amount — their breakdown would read "Fee Rp 0 + Items Rp 0 +
  * Bytes Rp 0" against the real total, so the UI hides it for those rows.
  */
-function hasBreakdown(q: { amountIdr: number; fixedFeeIdr: number; itemsIdr: number; bytesIdr: number }): boolean {
+function hasBreakdown(q: {
+  amountIdr: number;
+  fixedFeeIdr: number;
+  itemsIdr: number;
+  bytesIdr: number;
+}): boolean {
   return q.fixedFeeIdr + q.itemsIdr + q.bytesIdr === q.amountIdr;
 }
 
@@ -60,7 +65,10 @@ function msg(err: unknown): string {
 const BYTES_BRACKETS = "(free, 30] / (30, 100] / (100, 400] / (400, ∞) GB";
 const RESOLUTION_MULTIPLIERS = "×1 (≤720) / ×1.5 (721–2159) / ×2 (≥2160)";
 
-const QUOTE_BADGE: Record<string, { variant: "default" | "secondary" | "outline" | "ghost"; label: string }> = {
+const QUOTE_BADGE: Record<
+  string,
+  { variant: "default" | "secondary" | "outline" | "ghost"; label: string }
+> = {
   draft: { variant: "outline", label: "Draft" },
   issued: { variant: "secondary", label: "Issued (unpaid)" },
   paid: { variant: "default", label: "Paid" },
@@ -77,13 +85,24 @@ const QUOTE_BADGE: Record<string, { variant: "default" | "secondary" | "outline"
  * rendered for source links whose URL parses as a Drive folder (hidden for
  * non-Drive URLs per spec).
  */
-export function InspectionControls({ sourceId, url, onChanged }: { sourceId: number; url: string; onChanged: () => void }) {
+export function InspectionControls({
+  sourceId,
+  url,
+  onChanged,
+}: {
+  sourceId: number;
+  url: string;
+  onChanged: () => void;
+}) {
   const [status, setStatus] = useState<InspectionStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    api.inspectionStatus(sourceId).then(setStatus).catch(() => {});
+    api
+      .inspectionStatus(sourceId)
+      .then(setStatus)
+      .catch(() => {});
   }, [sourceId]);
 
   useEffect(load, [load]);
@@ -111,21 +130,43 @@ export function InspectionControls({ sourceId, url, onChanged }: { sourceId: num
     <div className="mt-1 space-y-1" data-testid="inspection-controls">
       <div className="flex flex-wrap items-center gap-1">
         {state === "running" ? (
-          <Button variant="outline" size="xs" isDisabled={busy} onPress={() => advance(() => api.continueInspection(sourceId))}>
+          <Button
+            variant="outline"
+            size="xs"
+            isDisabled={busy}
+            onPress={() => advance(() => api.continueInspection(sourceId))}
+          >
             <IconRefresh data-icon="inline-start" /> Continue
           </Button>
         ) : state === "failed" ? (
-          <Button variant="outline" size="xs" isDisabled={busy} onPress={() => advance(() => api.retryInspection(sourceId))}>
+          <Button
+            variant="outline"
+            size="xs"
+            isDisabled={busy}
+            onPress={() => advance(() => api.retryInspection(sourceId))}
+          >
             <IconPlayerPlay data-icon="inline-start" /> Retry
           </Button>
         ) : (
-          <Button variant="outline" size="xs" isDisabled={busy} onPress={() => advance(() => api.inspectSource(sourceId))}>
+          <Button
+            variant="outline"
+            size="xs"
+            isDisabled={busy}
+            onPress={() => advance(() => api.inspectSource(sourceId))}
+          >
             <IconPlayerPlay data-icon="inline-start" /> Inspect
           </Button>
         )}
         {status && state && (
-          <Badge variant={state === "failed" ? "outline" : "secondary"} className={state === "failed" ? "text-destructive border-destructive/40" : undefined}>
-            {state === "failed" ? "Inspection failed" : state === "running" ? "Inspecting…" : "Inspected"}
+          <Badge
+            variant={state === "failed" ? "outline" : "secondary"}
+            className={state === "failed" ? "text-destructive border-destructive/40" : undefined}
+          >
+            {state === "failed"
+              ? "Inspection failed"
+              : state === "running"
+                ? "Inspecting…"
+                : "Inspected"}
           </Badge>
         )}
       </div>
@@ -146,19 +187,31 @@ export function InspectionControls({ sourceId, url, onChanged }: { sourceId: num
 
 /** Global pause banner (KV flag). Dismissible by clearing the pause. */
 export function InspectionPauseBanner() {
-  const [paused, setPaused] = useState<{ paused: boolean; reason: string | null }>({ paused: false, reason: null });
+  const [paused, setPaused] = useState<{ paused: boolean; reason: string | null }>({
+    paused: false,
+    reason: null,
+  });
   const [busy, setBusy] = useState(false);
-  const load = () => { void api.inspectionPause().then(setPaused).catch(() => {}); };
+  const load = () => {
+    void api
+      .inspectionPause()
+      .then(setPaused)
+      .catch(() => {});
+  };
   useEffect(load, []);
   if (!paused.paused) return null;
   return (
-    <div className="flex items-start justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4" role="alert">
+    <div
+      className="flex items-start justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4"
+      role="alert"
+    >
       <div className="flex items-start gap-2">
         <IconPlayerPause className="mt-0.5 size-4 shrink-0 text-destructive" />
         <div>
           <p className="text-sm font-medium text-destructive">Inspection paused</p>
           <p className="text-xs text-destructive/80">
-            {paused.reason ?? "The admin OAuth token was rejected. Rotate the refresh token, then clear the pause flag."}
+            {paused.reason ??
+              "The admin OAuth token was rejected. Rotate the refresh token, then clear the pause flag."}
           </p>
         </div>
       </div>
@@ -186,7 +239,15 @@ export function InspectionPauseBanner() {
 // Per-source billing panel: quote lifecycle + payment + review (tasks 3.6, 1.8)
 // ---------------------------------------------------------------------------
 
-export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: number; title: string; onClose: () => void }) {
+export function BillingPanelDialog({
+  sourceId,
+  title,
+  onClose,
+}: {
+  sourceId: number;
+  title: string;
+  onClose: () => void;
+}) {
   const [panel, setPanel] = useState<BillingPanel | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -195,12 +256,19 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
   const [showReview, setShowReview] = useState(false);
 
   const load = useCallback(() => {
-    api.billingPanel(sourceId).then(setPanel).catch((e) => setError(msg(e)));
+    api
+      .billingPanel(sourceId)
+      .then(setPanel)
+      .catch((e) => setError(msg(e)));
   }, [sourceId]);
   useEffect(load, [load]);
 
   useEffect(() => {
-    if (showReview) api.reviewList(sourceId).then((r) => setReview(r.entries)).catch((e) => setError(msg(e)));
+    if (showReview)
+      api
+        .reviewList(sourceId)
+        .then((r) => setReview(r.entries))
+        .catch((e) => setError(msg(e)));
   }, [showReview, sourceId]);
 
   async function act(fn: () => Promise<unknown>) {
@@ -219,7 +287,12 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
 
   const quote = panel?.activeQuote;
   return (
-    <Dialog isOpen onOpenChange={(o) => !o && onClose()} className="sm:max-w-xl" aria-describedby={undefined}>
+    <Dialog
+      isOpen
+      onOpenChange={(o) => !o && onClose()}
+      className="sm:max-w-xl"
+      aria-describedby={undefined}
+    >
       <DialogHeader>
         <DialogTitle>Billing — {title}</DialogTitle>
       </DialogHeader>
@@ -229,19 +302,33 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
         <div className="space-y-4">
           {/* Metering summary + Google One tiered reference */}
           <div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 p-3 text-center text-xs">
-            <div><p className="text-base font-semibold text-foreground">{panel.ledger.photos}</p><p className="text-muted-foreground">photos</p></div>
-            <div><p className="text-base font-semibold text-foreground">{panel.ledger.videos}</p><p className="text-muted-foreground">videos</p></div>
-            <div><p className="text-base font-semibold text-foreground">{formatBytesGb(panel.ledger.bytes)}</p><p className="text-muted-foreground">billable bytes</p></div>
+            <div>
+              <p className="text-base font-semibold text-foreground">{panel.ledger.photos}</p>
+              <p className="text-muted-foreground">photos</p>
+            </div>
+            <div>
+              <p className="text-base font-semibold text-foreground">{panel.ledger.videos}</p>
+              <p className="text-muted-foreground">videos</p>
+            </div>
+            <div>
+              <p className="text-base font-semibold text-foreground">
+                {formatBytesGb(panel.ledger.bytes)}
+              </p>
+              <p className="text-muted-foreground">billable bytes</p>
+            </div>
           </div>
           <div className="rounded-lg bg-muted/40 p-3 text-xs">
             <p className="text-foreground">
               <span className="font-semibold">{panel.googleReference.tierLabel}</span>
-              {panel.googleReference.monthlyIdr > 0
-                ? <> ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)</>
-                : <> — Rp 0/mo (monthly, Google)</>}
-              {panel.googleReference.sourceKind === "quote" && panel.googleReference.amountIdr !== null && (
-                <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
+              {panel.googleReference.monthlyIdr > 0 ? (
+                <> ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)</>
+              ) : (
+                <> — Rp 0/mo (monthly, Google)</>
               )}
+              {panel.googleReference.sourceKind === "quote" &&
+                panel.googleReference.amountIdr !== null && (
+                  <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
+                )}
             </p>
             {panel.googleReference.breakevenMonths !== null && (
               <p className="mt-0.5 text-muted-foreground">
@@ -253,11 +340,14 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
           {panel.warnings.needsReview + panel.warnings.excluded > 0 && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
               <IconAlertTriangle className="size-3.5" />
-              {panel.warnings.needsReview + panel.warnings.excluded} needs_review/excluded entries are excluded from the quote
+              {panel.warnings.needsReview + panel.warnings.excluded} needs_review/excluded entries
+              are excluded from the quote
             </p>
           )}
           {panel.warnings.pending > 0 && (
-            <p className="text-xs text-muted-foreground">{panel.warnings.pending} entries are pending metadata (re-inspect to fill them).</p>
+            <p className="text-xs text-muted-foreground">
+              {panel.warnings.pending} entries are pending metadata (re-inspect to fill them).
+            </p>
           )}
 
           {/* Active quote + lifecycle actions */}
@@ -265,57 +355,90 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
             <div className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <p className="text-sm font-medium text-foreground">{formatIdr(quote.amountIdr)}</p>
+                  <p className="text-sm font-medium text-foreground">
+                    {formatIdr(quote.amountIdr)}
+                  </p>
                   <p className="text-xs text-muted-foreground">
-                    {hasBreakdown(quote)
-                      ? <>Fee {formatIdr(quote.fixedFeeIdr)} + Items {formatIdr(quote.itemsIdr)} + Bytes {formatIdr(quote.bytesIdr)} · </>
-                      : null}
-                    {quote.photoCount} photos · {quote.videoCount} videos · rate card v{quote.rateCardVersion}
+                    {hasBreakdown(quote) && (
+                      <>
+                        {quote.fixedFeeIdr > 0 && <>Fee {formatIdr(quote.fixedFeeIdr)} + </>}
+                        Items {formatIdr(quote.itemsIdr)} + Bytes {formatIdr(quote.bytesIdr)} ·
+                      </>
+                    )}
+                    {quote.photoCount} photos · {quote.videoCount} videos · rate card v
+                    {quote.rateCardVersion}
                   </p>
                 </div>
-                <Badge variant={QUOTE_BADGE[quote.status]?.variant}>{QUOTE_BADGE[quote.status]?.label ?? quote.status}</Badge>
+                <Badge variant={QUOTE_BADGE[quote.status]?.variant}>
+                  {QUOTE_BADGE[quote.status]?.label ?? quote.status}
+                </Badge>
               </div>
               <div className="mt-2 flex flex-wrap gap-1">
                 {quote.status === "draft" && (
-                  <Button size="xs" isDisabled={busy} onPress={() => act(() => api.issueQuote(quote.id))}>
+                  <Button
+                    size="xs"
+                    isDisabled={busy}
+                    onPress={() => act(() => api.issueQuote(quote.id))}
+                  >
                     Issue
                   </Button>
                 )}
                 {(quote.status === "draft" || quote.status === "issued") && (
-                  <Button size="xs" variant="outline" isDisabled={busy} onPress={() => act(() => api.voidQuote(quote.id))}>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    isDisabled={busy}
+                    onPress={() => act(() => api.voidQuote(quote.id))}
+                  >
                     Void
                   </Button>
                 )}
                 {quote.status === "issued" && (
-                  <Button size="xs" variant="secondary" isDisabled={busy} onPress={() => setPaying(true)}>
+                  <Button
+                    size="xs"
+                    variant="secondary"
+                    isDisabled={busy}
+                    onPress={() => setPaying(true)}
+                  >
                     Record payment
                   </Button>
                 )}
               </div>
             </div>
           ) : (
-            <Button size="sm" isDisabled={busy || panel.source.billingOk} onPress={() => act(() => api.createQuote(sourceId, undefined))}>
+            <Button
+              size="sm"
+              isDisabled={busy || panel.source.billingOk}
+              onPress={() => act(() => api.createQuote(sourceId, undefined))}
+            >
               {panel.source.billingOk ? "Billing OK — paid & current" : "Create quote"}
             </Button>
           )}
           {panel.source.billingUnsettled && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
-              <IconAlertTriangle className="size-3.5" /> Billing unsettled — a new quote/payment is required.
+              <IconAlertTriangle className="size-3.5" /> Billing unsettled — a new quote/payment is
+              required.
             </p>
           )}
 
           {/* Quote history */}
           {panel.quotes.length > 0 && (
             <div>
-              <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Quote history</p>
+              <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                Quote history
+              </p>
               <ul className="space-y-1">
                 {panel.quotes.map((q) => (
-                  <li key={q.id} className="flex items-center justify-between rounded border border-border/60 px-2 py-1 text-xs">
+                  <li
+                    key={q.id}
+                    className="flex items-center justify-between rounded border border-border/60 px-2 py-1 text-xs"
+                  >
                     <span className="text-foreground">
                       {formatIdr(q.amountIdr)}{" "}
                       {hasBreakdown(q) && (
                         <span className="text-muted-foreground">
-                          (fee {formatIdr(q.fixedFeeIdr)} · items {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
+                          ({q.fixedFeeIdr > 0 && <>fee {formatIdr(q.fixedFeeIdr)} · </>}items{" "}
+                          {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
                         </span>
                       )}
                       <span className="text-muted-foreground">v{q.rateCardVersion}</span>
@@ -331,14 +454,25 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
           {panel.ledger.needsReview > 0 && (
             <div>
               <Button variant="ghost" size="sm" onPress={() => setShowReview((s) => !s)}>
-                {showReview ? "Hide" : "Review"} {panel.ledger.needsReview} needs-review {panel.ledger.needsReview === 1 ? "entry" : "entries"}
+                {showReview ? "Hide" : "Review"} {panel.ledger.needsReview} needs-review{" "}
+                {panel.ledger.needsReview === 1 ? "entry" : "entries"}
               </Button>
               {showReview && review && (
                 <ul className="mt-1 space-y-1">
                   {review.map((e) => (
-                    <ReviewRow key={e.id} entry={e} onDone={() => { setReview((prev) => (prev ?? []).filter((x) => x.id !== e.id)); load(); }} onError={setError} />
+                    <ReviewRow
+                      key={e.id}
+                      entry={e}
+                      onDone={() => {
+                        setReview((prev) => (prev ?? []).filter((x) => x.id !== e.id));
+                        load();
+                      }}
+                      onError={setError}
+                    />
                   ))}
-                  {review.length === 0 && <li className="text-xs text-muted-foreground">All resolved.</li>}
+                  {review.length === 0 && (
+                    <li className="text-xs text-muted-foreground">All resolved.</li>
+                  )}
                 </ul>
               )}
             </div>
@@ -346,14 +480,29 @@ export function BillingPanelDialog({ sourceId, title, onClose }: { sourceId: num
         </div>
       )}
       {paying && quote && (
-        <PaymentDialog quote={quote} onClose={() => setPaying(false)} onDone={() => { setPaying(false); load(); }} />
+        <PaymentDialog
+          quote={quote}
+          onClose={() => setPaying(false)}
+          onDone={() => {
+            setPaying(false);
+            load();
+          }}
+        />
       )}
     </Dialog>
   );
 }
 
 /** Payment dialog: amount is validated to equal the quote (React Aria Dialog). */
-function PaymentDialog({ quote, onClose, onDone }: { quote: QuoteRow; onClose: () => void; onDone: () => void }) {
+function PaymentDialog({
+  quote,
+  onClose,
+  onDone,
+}: {
+  quote: QuoteRow;
+  onClose: () => void;
+  onDone: () => void;
+}) {
   const [amount, setAmount] = useState(String(quote.amountIdr));
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -380,30 +529,53 @@ function PaymentDialog({ quote, onClose, onDone }: { quote: QuoteRow; onClose: (
   }
 
   return (
-    <Dialog isOpen onOpenChange={(o) => !o && onClose()} aria-describedby={error ? "pay-error" : undefined}>
+    <Dialog
+      isOpen
+      onOpenChange={(o) => !o && onClose()}
+      aria-describedby={error ? "pay-error" : undefined}
+    >
       <DialogHeader>
         <DialogTitle>Record payment</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <Field describedById={error ? "pay-error" : undefined} invalid={Boolean(error)}>
           <Label htmlFor="pay-amount">Amount (IDR) — must equal the quote</Label>
-          <Input id="pay-amount" required value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <Input
+            id="pay-amount"
+            required
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
         </Field>
         <p className="text-xs text-muted-foreground">
           Quote total: <span className="text-foreground">{formatIdr(quote.amountIdr)}</span>
-          {hasBreakdown(quote)
-            ? <> — fixed fee {formatIdr(quote.fixedFeeIdr)} + items {formatIdr(quote.itemsIdr)} + bytes {formatIdr(quote.bytesIdr)}</>
-            : null}{" "}
+          {hasBreakdown(quote) ? (
+            <>
+              {" "}
+              — {quote.fixedFeeIdr > 0 && (
+                <>fixed fee {formatIdr(quote.fixedFeeIdr)} + </>
+              )}items {formatIdr(quote.itemsIdr)} + bytes {formatIdr(quote.bytesIdr)}
+            </>
+          ) : null}{" "}
           (QRIS manual payment, v1)
         </p>
         <Field>
           <Label htmlFor="pay-note">Note (optional)</Label>
-          <Input id="pay-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="QRIS transfer reference" />
+          <Input
+            id="pay-note"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="QRIS transfer reference"
+          />
         </Field>
         <FieldError id="pay-error">{error}</FieldError>
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onPress={onClose}>Cancel</Button>
-          <Button type="submit" isDisabled={busy}>Record payment</Button>
+          <Button type="button" variant="outline" onPress={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" isDisabled={busy}>
+            Record payment
+          </Button>
         </div>
       </form>
     </Dialog>
@@ -411,7 +583,15 @@ function PaymentDialog({ quote, onClose, onDone }: { quote: QuoteRow; onClose: (
 }
 
 /** One needs_review entry with the two enumerated resolutions. */
-function ReviewRow({ entry, onDone, onError }: { entry: ReviewEntry; onDone: () => void; onError: (m: string) => void }) {
+function ReviewRow({
+  entry,
+  onDone,
+  onError,
+}: {
+  entry: ReviewEntry;
+  onDone: () => void;
+  onError: (m: string) => void;
+}) {
   const isMedia = entry.mime.startsWith("image/") || entry.mime.startsWith("video/");
   const [mode, setMode] = useState<"" | "backfill">("");
   const [width, setWidth] = useState("");
@@ -435,11 +615,27 @@ function ReviewRow({ entry, onDone, onError }: { entry: ReviewEntry; onDone: () 
   return (
     <li className="space-y-1 rounded border border-border/60 p-2 text-xs">
       <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-foreground">{entry.file_name} <span className="text-muted-foreground">({entry.mime})</span></span>
+        <span className="min-w-0 truncate text-foreground">
+          {entry.file_name} <span className="text-muted-foreground">({entry.mime})</span>
+        </span>
         <div className="flex shrink-0 gap-1">
-          <Button size="xs" variant="outline" isDisabled={busy} onPress={() => resolve({ resolution: "exclude" })}>Exclude</Button>
+          <Button
+            size="xs"
+            variant="outline"
+            isDisabled={busy}
+            onPress={() => resolve({ resolution: "exclude" })}
+          >
+            Exclude
+          </Button>
           {isMedia && (
-            <Button size="xs" variant="outline" isDisabled={busy} onPress={() => setMode((m) => (m === "backfill" ? "" : "backfill"))}>Backfill</Button>
+            <Button
+              size="xs"
+              variant="outline"
+              isDisabled={busy}
+              onPress={() => setMode((m) => (m === "backfill" ? "" : "backfill"))}
+            >
+              Backfill
+            </Button>
           )}
         </div>
       </div>
@@ -456,12 +652,23 @@ function ReviewRow({ entry, onDone, onError }: { entry: ReviewEntry; onDone: () 
             });
           }}
         >
-          <Field className="w-20"><Label>Width</Label><Input required value={width} onChange={(e) => setWidth(e.target.value)} /></Field>
-          <Field className="w-20"><Label>Height</Label><Input required value={height} onChange={(e) => setHeight(e.target.value)} /></Field>
+          <Field className="w-20">
+            <Label>Width</Label>
+            <Input required value={width} onChange={(e) => setWidth(e.target.value)} />
+          </Field>
+          <Field className="w-20">
+            <Label>Height</Label>
+            <Input required value={height} onChange={(e) => setHeight(e.target.value)} />
+          </Field>
           {entry.mime.startsWith("video/") && (
-            <Field className="w-24"><Label>ms</Label><Input required value={duration} onChange={(e) => setDuration(e.target.value)} /></Field>
+            <Field className="w-24">
+              <Label>ms</Label>
+              <Input required value={duration} onChange={(e) => setDuration(e.target.value)} />
+            </Field>
           )}
-          <Button size="xs" type="submit" isDisabled={busy}><IconCircleCheck /> Save</Button>
+          <Button size="xs" type="submit" isDisabled={busy}>
+            <IconCircleCheck /> Save
+          </Button>
         </form>
       )}
     </li>
@@ -504,11 +711,14 @@ export function RateCardEditor() {
   }, []);
 
   const load = useCallback(() => {
-    api.rateCards().then((r) => {
-      setCards(r.rateCards);
-      const cur = r.rateCards[0];
-      if (cur) applyCard(cur);
-    }).catch((e) => setError(msg(e)));
+    api
+      .rateCards()
+      .then((r) => {
+        setCards(r.rateCards);
+        const cur = r.rateCards[0];
+        if (cur) applyCard(cur);
+      })
+      .catch((e) => setError(msg(e)));
   }, [applyCard]);
   useEffect(load, [load]);
 
@@ -554,54 +764,112 @@ export function RateCardEditor() {
       <div>
         <h2 className="text-base font-semibold text-foreground">Rate card</h2>
         <p className="text-xs text-muted-foreground">
-          Unit prices in whole IDR. Editing creates a new version; previous versions stay read-only and
-          quotes pin the version used. Zero disables a knob (fee / video ceiling / bytes brackets).
+          Unit prices in whole IDR. Editing creates a new version; previous versions stay read-only
+          and quotes pin the version used. Zero disables a knob (fee / video ceiling / bytes
+          brackets).
         </p>
       </div>
       {cards && (
         <Field>
           <Label htmlFor="rc-version">Version to inspect</Label>
-          <NativeSelect id="rc-version" value={selected} onChange={(e) => {
-            setSelected(e.target.value);
-            const c = cards.find((x) => String(x.version) === e.target.value);
-            if (c) applyCard(c);
-          }}>
+          <NativeSelect
+            id="rc-version"
+            value={selected}
+            onChange={(e) => {
+              setSelected(e.target.value);
+              const c = cards.find((x) => String(x.version) === e.target.value);
+              if (c) applyCard(c);
+            }}
+          >
             {cards.map((c) => (
-              <option key={c.version} value={c.version}>v{c.version} — {c.createdAt}</option>
+              <option key={c.version} value={c.version}>
+                v{c.version} — {c.createdAt}
+              </option>
             ))}
           </NativeSelect>
         </Field>
       )}
       <form onSubmit={submit} className="grid gap-3 rounded-xl border border-border bg-card p-4">
         <div className="grid grid-cols-2 gap-3">
-          <Field><Label htmlFor="rc-fee">Fixed job fee (IDR)</Label><Input id="rc-fee" required value={fee} onChange={(e) => setFee(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-b1">Photos ≤12 MP (IDR)</Label><Input id="rc-b1" required value={b1} onChange={(e) => setB1(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-b2">Photos ≤50 MP (IDR)</Label><Input id="rc-b2" required value={b2} onChange={(e) => setB2(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-b3">Photos &gt;50 MP (IDR)</Label><Input id="rc-b3" required value={b3} onChange={(e) => setB3(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-vmin">Video per minute (IDR)</Label><Input id="rc-vmin" required value={vmin} onChange={(e) => setVmin(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-ceiling">Video ceiling (IDR/GB, 0 = uncapped)</Label><Input id="rc-ceiling" required value={ceiling} onChange={(e) => setCeiling(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-freegb">Free bytes band (GB)</Label><Input id="rc-freegb" required value={freeGb} onChange={(e) => setFreeGb(e.target.value)} /></Field>
+          <Field>
+            <Label htmlFor="rc-fee">Fixed job fee (IDR)</Label>
+            <Input id="rc-fee" required value={fee} onChange={(e) => setFee(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-b1">Photos ≤12 MP (IDR)</Label>
+            <Input id="rc-b1" required value={b1} onChange={(e) => setB1(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-b2">Photos ≤50 MP (IDR)</Label>
+            <Input id="rc-b2" required value={b2} onChange={(e) => setB2(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-b3">Photos &gt;50 MP (IDR)</Label>
+            <Input id="rc-b3" required value={b3} onChange={(e) => setB3(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-vmin">Video per minute (IDR)</Label>
+            <Input id="rc-vmin" required value={vmin} onChange={(e) => setVmin(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-ceiling">Video ceiling (IDR/GB, 0 = uncapped)</Label>
+            <Input
+              id="rc-ceiling"
+              required
+              value={ceiling}
+              onChange={(e) => setCeiling(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-freegb">Free bytes band (GB)</Label>
+            <Input
+              id="rc-freegb"
+              required
+              value={freeGb}
+              onChange={(e) => setFreeGb(e.target.value)}
+            />
+          </Field>
         </div>
         <div className="grid grid-cols-2 gap-3">
-          <Field><Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, 30] GB</Label><Input id="rc-r1" required value={r1} onChange={(e) => setR1(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (30, 100] GB</Label><Input id="rc-r2" required value={r2} onChange={(e) => setR2(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (100, 400] GB</Label><Input id="rc-r3" required value={r3} onChange={(e) => setR3(e.target.value)} /></Field>
-          <Field><Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (400, ∞) GB</Label><Input id="rc-r4" required value={r4} onChange={(e) => setR4(e.target.value)} /></Field>
+          <Field>
+            <Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, 30] GB</Label>
+            <Input id="rc-r1" required value={r1} onChange={(e) => setR1(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (30, 100] GB</Label>
+            <Input id="rc-r2" required value={r2} onChange={(e) => setR2(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (100, 400] GB</Label>
+            <Input id="rc-r3" required value={r3} onChange={(e) => setR3(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (400, ∞) GB</Label>
+            <Input id="rc-r4" required value={r4} onChange={(e) => setR4(e.target.value)} />
+          </Field>
         </div>
         <p className="text-xs text-muted-foreground">
-          Fixed by spec (not editable): bytes brackets {BYTES_BRACKETS} · video resolution multipliers {RESOLUTION_MULTIPLIERS}.
+          Fixed by spec (not editable): bytes brackets {BYTES_BRACKETS} · video resolution
+          multipliers {RESOLUTION_MULTIPLIERS}.
         </p>
         <FieldError>{error}</FieldError>
         <div>
-          <Button type="submit" isDisabled={busy}>Save as new version</Button>
+          <Button type="submit" isDisabled={busy}>
+            Save as new version
+          </Button>
         </div>
       </form>
       {cards && cards.length > 1 && (
         <div>
-          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Version history (read-only)</p>
+          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            Version history (read-only)
+          </p>
           <ul className="space-y-1">
             {cards.map((c) => (
-              <li key={c.version} className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground">
+              <li
+                key={c.version}
+                className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground"
+              >
                 <Badge>v{c.version}</Badge>
                 <span>fee {formatIdr(c.fixedJobFeeIdr)}</span>
                 <span>≤12MP {formatIdr(c.photoBucket1Idr)}</span>
@@ -610,8 +878,15 @@ export function RateCardEditor() {
                 <span>video/min {formatIdr(c.videoPerMinuteIdr)}</span>
                 <span>ceiling/GB {formatIdr(c.videoCeilingPerGbIdr)}</span>
                 <span>free {c.bytesFreeGb} GB</span>
-                <span>rates {formatIdr(c.bytesRate1Idr)}/{formatIdr(c.bytesRate2Idr)}/{formatIdr(c.bytesRate3Idr)}/{formatIdr(c.bytesRate4Idr)}</span>
-                {isZeroed(c) && <span className="text-amber-600 dark:text-amber-500">zeros disable fee/ceiling/bytes on this version</span>}
+                <span>
+                  rates {formatIdr(c.bytesRate1Idr)}/{formatIdr(c.bytesRate2Idr)}/
+                  {formatIdr(c.bytesRate3Idr)}/{formatIdr(c.bytesRate4Idr)}
+                </span>
+                {isZeroed(c) && (
+                  <span className="text-amber-600 dark:text-amber-500">
+                    zeros disable fee/ceiling/bytes on this version
+                  </span>
+                )}
               </li>
             ))}
           </ul>

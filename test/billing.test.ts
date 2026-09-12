@@ -558,17 +558,18 @@ describe("Quotes, payments, and the billing gate", () => {
     expect(issued.status).toBe("issued");
   });
 
-  it("computes exact totals from the ledger + seeded v2 rate card, excluding needs_review with warning", async () => {
+  it("computes exact totals from the ledger + seeded v3 rate card, excluding needs_review with warning", async () => {
     const { source } = await inspectedSource("qC"); // p1 (12MP) + p2 (>50MP) + p3 (3MP) + v1 (2 min, ×1.5); shortcut excluded
     const { quote, warnings } = await createQuote(env.DB, source, actor(), undefined);
     expect(quote.photoCount).toBe(3);
     expect(quote.videoCount).toBe(1);
-    // v2 seeded card: fee 50,000 + items (25 + 100 + 25 + min(120, ceil(3000×0.003))=9) + bytes 0.
-    expect(quote.amountIdr).toBe(50_159);
-    expect(quote.fixedFeeIdr).toBe(50_000);
+    // v3 seeded card: fee 0 + items (25 + 100 + 25 + min(120, ceil(3000×0.007))=9) = 159
+    // + bytes ceil(12000 × 7,000,000 / 10⁹) = 84 (the (0,30] bracket, no free band).
+    expect(quote.amountIdr).toBe(243);
+    expect(quote.fixedFeeIdr).toBe(0);
     expect(quote.itemsIdr).toBe(159);
-    expect(quote.bytesIdr).toBe(0);
-    expect(quote.rateCardVersion).toBe(2); // the v2 seed (migration 0005)
+    expect(quote.bytesIdr).toBe(84);
+    expect(quote.rateCardVersion).toBe(3); // the v3 seed (migration 0008)
     expect(warnings.needsReviewCount).toBe(1); // the shortcut
     expect(warnings.message).toMatch(/excluded/);
   });
@@ -579,16 +580,16 @@ describe("Quotes, payments, and the billing gate", () => {
     expect(quote.fixedFeeIdr + quote.itemsIdr + quote.bytesIdr).toBe(quote.amountIdr);
 
     const issued = await issueQuote(env.DB, quote.id, actor(), T0 + 3600_000);
-    expect(issued.fixed_fee_idr).toBe(50_000);
+    expect(issued.fixed_fee_idr).toBe(0);
     expect(issued.items_idr).toBe(159);
-    expect(issued.bytes_idr).toBe(0);
-    expect(issued.amount_idr).toBe(50_159);
+    expect(issued.bytes_idr).toBe(84);
+    expect(issued.amount_idr).toBe(243);
 
     // Paid quotes are never recomputed: the frozen row stands.
     await recordPayment(env.DB, quote.id, quote.amountIdr, null, actor(), T0 + 7200_000);
     const frozen = (await quoteRows(source))[0];
-    expect(frozen.amount_idr).toBe(50_159);
-    expect(frozen.fixed_fee_idr).toBe(50_000);
+    expect(frozen.amount_idr).toBe(243);
+    expect(frozen.fixed_fee_idr).toBe(0);
   });
 
   it("a v1-pinned draft recomputes byte-identically under the new engine", async () => {
@@ -1152,26 +1153,26 @@ describe("sourceBillingPanel — Google reference resolution + breakdown", () =>
     expect(panel.googleReference.tierLabel).toContain("Free 15 GB");
   });
 
-  it("exposes the v2 rate-card knobs and the quote component amounts", async () => {
-    // 20 GB in four 5 GB photos: items 4 × 25 = 100; bytes (15,20] → 5 × 12,000.
+  it("exposes the v3 rate-card knobs and the quote component amounts", async () => {
+    // 20 GB in four 5 GB photos: items 4 × 25 = 100; bytes (0,20] → 20 × 12,000 (no free band).
     const source = await inspectedBytesSource("panelF", 20 * GB);
     const { quote } = await createQuote(env.DB, source, actor(), undefined);
     const panel = await sourceBillingPanel(env.DB, source);
-    expect(panel.rateCard.version).toBe(2);
-    expect(panel.rateCard.fixedJobFeeIdr).toBe(50_000);
+    expect(panel.rateCard.version).toBe(3);
+    expect(panel.rateCard.fixedJobFeeIdr).toBe(0);
     expect(panel.rateCard.videoCeilingPerGbIdr).toBe(3000);
-    expect(panel.rateCard.bytesFreeGb).toBe(15);
+    expect(panel.rateCard.bytesFreeGb).toBe(0);
     expect(panel.rateCard.bytesRate1Idr).toBe(12_000);
-    expect(panel.rateCard.bytesRate2Idr).toBe(8000);
-    expect(panel.rateCard.bytesRate3Idr).toBe(3000);
-    expect(panel.rateCard.bytesRate4Idr).toBe(1250);
+    expect(panel.rateCard.bytesRate2Idr).toBe(6_000);
+    expect(panel.rateCard.bytesRate3Idr).toBe(4_000);
+    expect(panel.rateCard.bytesRate4Idr).toBe(1_500);
     expect(quote.itemsIdr).toBe(100);
-    expect(quote.fixedFeeIdr).toBe(50_000);
-    expect(quote.bytesIdr).toBe(5 * 12_000); // (15,20] at 12,000
-    expect(quote.amountIdr).toBe(50_000 + 100 + 60_000);
+    expect(quote.fixedFeeIdr).toBe(0);
+    expect(quote.bytesIdr).toBe(20 * 12_000); // (0,20] at 12,000
+    expect(quote.amountIdr).toBe(100 + 240_000);
     // Panel rows carry the breakdown for the UI.
-    expect(panel.activeQuote?.fixedFeeIdr).toBe(50_000);
+    expect(panel.activeQuote?.fixedFeeIdr).toBe(0);
     expect(panel.activeQuote?.itemsIdr).toBe(100);
-    expect(panel.activeQuote?.bytesIdr).toBe(60_000);
+    expect(panel.activeQuote?.bytesIdr).toBe(240_000);
   });
 });

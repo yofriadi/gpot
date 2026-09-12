@@ -88,12 +88,16 @@ describe("rate card API", () => {
     });
     expect(list1.status).toBe(200);
     const before = ((await list1.json()) as { rateCards: Record<string, number>[] }).rateCards;
-    expect(before.length).toBeGreaterThanOrEqual(2); // v1 zero-filled + v2 seeded
+    expect(before.length).toBeGreaterThanOrEqual(3); // v1 zero-filled + v2 + v3 seeds
     const v1 = before.find((c) => c.version === 1)!;
     const v2 = before.find((c) => c.version === 2)!;
+    const v3 = before.find((c) => c.version === 3)!;
     expect(v1.fixedJobFeeIdr).toBe(0); // zero-filled v1
     expect(v2.fixedJobFeeIdr).toBe(50_000); // seeded v2
-    expect(v2.bytesRate1Idr).toBe(12_000);
+    expect(v3.fixedJobFeeIdr).toBe(0); // seeded v3 (migration 0008): pure scaling, no fee
+    expect(v3.bytesFreeGb).toBe(0);
+    expect(v3.bytesRate1Idr).toBe(12_000);
+    expect(v3.bytesRate2Idr).toBe(6_000);
 
     const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       method: "POST",

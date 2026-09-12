@@ -50,6 +50,13 @@
       "when": 1788770494535,
       "tag": "0006_login_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1789213285681,
+      "tag": "0008_v3_rate_card",
+      "breakpoints": true
     }
   ]
 }

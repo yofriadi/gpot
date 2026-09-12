@@ -117,7 +117,7 @@ The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). I
 
 Payments are recorded **manually** by the admin against an issued quote.
 
-> **Pricing note (byte-based pricing v2):** since migration `0005_byte_based_pricing.sql`, quotes are priced with the **v2 rate card** — amount = fixed fee + items + bytes (the panel and payment dialog show this breakdown; the total is what must be paid). The quote panel also shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
+> **Pricing note (byte-based pricing v3):** since migration `0008_v3_rate_card.sql`, quotes price at the **v3 rate card** — amount = items + bytes (fixed fee removed; the panel and payment dialog show this breakdown; the total is what must be paid). The v2 card (fee 50.000, 15 GB free band, migration 0005) and the v1 zero-fill remain as pinned history. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
 
 **Normal flow:**
 
