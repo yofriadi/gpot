@@ -81,6 +81,24 @@ const V3_CARD: RateCardPrices = {
   bytesRate4Idr: 1_500,
 };
 
+/** v4 seeded card (migration 0009) — every monetary rate of v3 halved. */
+const V4_CARD: RateCardPrices = {
+  photoBucket1Idr: 12,
+  photoBucket2Idr: 25,
+  photoBucket3Idr: 50,
+  videoPerMinuteIdr: 20,
+  fixedJobFeeIdr: 0,
+  videoCeilingPerGbIdr: 1500,
+  bytesFreeGb: 0,
+  bytesBracket1Gb: 30,
+  bytesBracket2Gb: 100,
+  bytesBracket3Gb: 400,
+  bytesRate1Idr: 6_000,
+  bytesRate2Idr: 3_000,
+  bytesRate3Idr: 2_000,
+  bytesRate4Idr: 750,
+};
+
 // The old `CARD` name stays as an alias for the v1 fixtures.
 const CARD = V1_CARD;
 describe("Drive folder URL parser", () => {
@@ -432,6 +450,48 @@ describe("pricing engine — bytes brackets (bytesChargeIdr)", () => {
     expect(bytesChargeIdr(1.9 * GB, V3_CARD)).toBe(22_800); // ceil(1.9 × 12,000)
     expect(bytesChargeIdr(8 * GB, V3_CARD)).toBe(96_000);
     expect(bytesChargeIdr(15 * GB, V3_CARD)).toBe(180_000); // was 0 on the v2 seed
+  });
+
+  it("boundary invariant: every exact tier fill ≤ 30 months of that tier (seeded v4 rates)", () => {
+    // v4 (migration 0009) halves every v3 monetary rate; the guard bound is
+    // unchanged and every fill now sits far inside it.
+    const fills: Array<{ bytes: number; monthlyIdr: number }> = [
+      { bytes: 30 * GB, monthlyIdr: 14_500 },
+      { bytes: 100 * GB, monthlyIdr: 32_000 },
+      { bytes: 400 * GB, monthlyIdr: 75_000 },
+      { bytes: 2 * TB, monthlyIdr: 158_000 },
+      { bytes: 5 * TB, monthlyIdr: 309_000 },
+    ];
+    for (const { bytes, monthlyIdr } of fills) {
+      const charge = bytesChargeIdr(bytes, V4_CARD);
+      expect(charge, `fill ${(bytes / GB).toFixed(0)} GB`).toBeLessThanOrEqual(30 * monthlyIdr);
+    }
+    // Spot-check the documented v4 check-table values (migration 0009 header):
+    // 30 GB → 180,000 (12.4 mo); 100 GB → 390,000 (12.2 mo);
+    // 400 GB → 990,000 (13.2 mo); 2 TB → 2,190,000 (13.9 mo);
+    // 5 TB → 4,440,000 (14.4 mo).
+    expect(bytesChargeIdr(30 * GB, V4_CARD)).toBe(180_000);
+    expect(bytesChargeIdr(100 * GB, V4_CARD)).toBe(390_000);
+    expect(bytesChargeIdr(400 * GB, V4_CARD)).toBe(990_000);
+    expect(bytesChargeIdr(2 * TB, V4_CARD)).toBe(2_190_000);
+    expect(bytesChargeIdr(5 * TB, V4_CARD)).toBe(4_440_000);
+  });
+
+  it("v4 seed: halved items — photo-heavy folder (1,400 × 26 MP, 15 GB)", () => {
+    // 26 MP → bucket 2 (12-50]: items 1,400 × 25 = 35,000;
+    // bytes ceil(6,000 × 15) = 90,000 → 125,000.
+    const rows = Array.from({ length: 1400 }, () => ({
+      mime: "image/jpeg",
+      width: 4160,
+      height: 6240, // 25.96 MP → bucket 2
+      durationMs: null,
+      bytes: Math.floor((15 * GB) / 1400),
+    }));
+    const totals = computeQuoteTotals(rows, V4_CARD);
+    expect(totals.photoCount).toBe(1400);
+    expect(totals.itemsIdr).toBe(35_000);
+    expect(totals.bytesIdr).toBe(90_000);
+    expect(totals.amountIdr).toBe(125_000);
   });
 
   it("bracket upper bounds are rate-card data (custom bounds)", () => {

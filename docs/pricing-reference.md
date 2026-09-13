@@ -1,10 +1,22 @@
-# Pricing Reference — Byte-Based Pricing v3
+# Pricing Reference — Byte-Based Pricing v4
 
-Reference for the v3 pricing model (rate card v3, migration `0008_v3_rate_card.sql`; the v2 model and engine shipped via OpenSpec change `add-byte-based-pricing`, migration `0005_byte_based_pricing.sql`). The engine lives in `src/billing/pricing.ts` (pure, exact-integer); the Google One tier constants live in `src/billing/google-cost.ts`.
+Reference for the v4 pricing model (rate card v4, migration `0009_v4_rate_card.sql`; the v3 engine and card shipped via migration `0008_v3_rate_card.sql`, the v2 model and engine via OpenSpec change `add-byte-based-pricing`, migration `0005_byte_based_pricing.sql`). The engine lives in `src/billing/pricing.ts` (pure, exact-integer); the Google One tier constants live in `src/billing/google-cost.ts`.
 
 Every price knob below is **rate-card data** — admin-editable from the dashboard (Billing → Rate card). Adjusting any of them creates a new card version; quotes pin the version they were priced with; previous versions stay read-only. **A price change is never a code change.**
 
-## What changed from v2 → v3 (and why)
+## What changed from v3 → v4 (and why)
+
+v4 (migration `0009_v4_rate_card.sql`) **halves every monetary rate of the v3 card** — owner decision (2026) to reposition the service price. Pure data; the engine, brackets, multipliers, and bounds are untouched.
+
+|               | v3 (migration 0008)            | v4 (migration 0009)                                                                                             |
+| ------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| Photo buckets | 25 / 50 / 100                  | **12 / 25 / 50** (25/2 = 12.5 → **12**, rounded DOWN — the only non-integer halving; cheapest for the customer)  |
+| Video         | Rp 40/min, ceiling Rp 3.000/GB | **Rp 20/min**, ceiling **Rp 1.500/GB** (×1/×1.5/×2 multipliers are spec constants, unchanged)                   |
+| Fixed fee     | 0                              | 0 (unchanged)                                                                                                   |
+| Free band     | 0                              | 0 (unchanged)                                                                                                   |
+| Bracket rates | 12.000 / 6.000 / 4.000 / 1.500 | **6.000 / 3.000 / 2.000 / 750** (bounds unchanged: 30 / 100 / 400 GB)                                           |
+
+The halving scales the whole card uniformly, so the boundary invariant stays true with margin: every tier fill now breaks even in ≈ 12–14 months of its covering Google plan (bytes-only). The v2 → v3 story:
 
 |                    | v2 (migration 0005)            | v3 (migration 0008)                                                                                                                                       |
 | ------------------ | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -13,7 +25,7 @@ Every price knob below is **rate-card data** — admin-editable from the dashboa
 | Bracket rates      | 12.000 / 8.000 / 3.000 / 1.250 | **12.000 / 6.000 / 4.000 / 1.500** — retuned to round, speakable values (bounds unchanged: 30 / 100 / 400 GB mirror purchasable Google One capacities)    |
 | Boundary invariant | ≤ 24 months                    | **≤ 30 months** — the guard is a regression bound against drift, not a marketing claim; quote views compute per-quote break-even months                   |
 
-Items are unchanged: photos 25/50/100, video Rp 40/min (×1/×1.5/×2), per-video ceiling Rp 3.000/GB.
+Items are halved with the card: photos 12/25/50 (bucket 1 rounded down from 12.5 — the only non-integer halving), video Rp 20/min (×1/×1.5/×2 are spec constants), per-video ceiling Rp 1.500/GB.
 
 ---
 
@@ -22,12 +34,12 @@ Items are unchanged: photos 25/50/100, video Rp 40/min (×1/×1.5/×2), per-vide
 A quote's amount is the exact integer sum of the components:
 
 ```
-amount_idr = fixed_fee_idr + items_idr + bytes_idr   // v3 seeds fixed_fee_idr = 0
+amount_idr = fixed_fee_idr + items_idr + bytes_idr   // v4 seeds fixed_fee_idr = 0
 ```
 
 | Component       | What it covers                                                                                                | Where computed              |
 | --------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `fixed_fee_idr` | Per-job handling — **0 on v3** (zero semantics disable it)                                                    | `card.fixedJobFeeIdr`       |
+| `fixed_fee_idr` | Per-job handling — **0 on v4** (zero semantics disable it)                                                    | `card.fixedJobFeeIdr`       |
 | `items_idr`     | Photos by megapixel bucket + videos by duration × resolution multiplier, capped per video by the byte ceiling | `pricePhoto` / `priceVideo` |
 | `bytes_idr`     | Progressive storage charge over the quote's total billable bytes                                              | `bytesChargeIdr`            |
 
@@ -38,28 +50,28 @@ Rules that are **spec constants, not columns** (changing them is a spec change):
 - Photo megapixel buckets: (0,12] / (12,50] / (50,∞) MP.
 - Video resolution multipliers: **×1** (short side ≤720), **×1.5** (721–2159), **×2** (≥2160).
 
-The bytes-bracket upper bounds are **rate-card columns** (`bytes_bracket_1..3_gb`), not constants: the v3 seed keeps 30 / 100 / 400 GB (decimal GB; 1 GB = 10⁹ bytes), mirroring Google One's purchasable capacities, and the admin can move them from the dashboard without an engine change.
+The bytes-bracket upper bounds are **rate-card columns** (`bytes_bracket_1..3_gb`), not constants: the v4 seed keeps 30 / 100 / 400 GB (decimal GB; 1 GB = 10⁹ bytes), mirroring Google One's purchasable capacities, and the admin can move them from the dashboard without an engine change.
 
-## 2. Full knob table (v3 seeded defaults and derivations)
+## 2. Full knob table (v4 seeded defaults; v3 derivations kept for history)
 
-| Knob (column)                     | v3 default       | Derivation                                                                                                                            |
-| --------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `fixed_job_fee_idr`               | **0 (disabled)** | removed in v3 — pure content scaling; first-bracket rate carries per-job work                                                         |
-| `photo_bucket_1_idr` (≤12 MP)     | **Rp 25**        | marginal batch handling, ~Rp 3/MB at typical densities                                                                                |
-| `photo_bucket_2_idr` (≤50 MP)     | **Rp 50**        | 2× bucket 1                                                                                                                           |
-| `photo_bucket_3_idr` (>50 MP)     | **Rp 100**       | 4× bucket 1                                                                                                                           |
-| `video_per_minute_idr`            | **Rp 40**        | normal 1080p ≈ 17 min/GB → items ≈ Rp 1.000/GB                                                                                        |
-| `video_ceiling_per_gb_idr`        | **Rp 3.000**     | ~3× normal per-GB item value; binds only for low-bitrate clips (~⅓ of normal bitrate or less); **0 disables the cap**                 |
-| `bytes_free_gb`                   | **0 (disabled)** | removed in v3 — Google's tiers are comparison-only; every GB charges from the first byte                                              |
-| `bytes_bracket_1_gb`              | **30 GB**        | upper bound of the (0,30] bracket; mirrors Google One's 30 GB tier                                                                    |
-| `bytes_bracket_2_gb`              | **100 GB**       | upper bound of the (30,100] bracket; mirrors Google One's 100 GB tier                                                                 |
-| `bytes_bracket_3_gb`              | **400 GB**       | upper bound of the (100,400] bracket; mirrors Google One's 400 GB tier (the fourth is unbounded)                                      |
-| `bytes_rate_1_idr` — (0,30] GB    | **Rp 12.000**    | the steep entry bracket carries the per-job work the fixed fee used to cover; a 30 GB fill totals 360.000 = 24.8 mo of the 30 GB tier |
-| `bytes_rate_2_idr` — (30,100] GB  | **Rp 6.000**     | round half of the 100 GB tier's 24-month per-GB rate (24 × 32.000/100 = 7.680); 100 GB fill totals 780.000 = 24.4 mo                  |
-| `bytes_rate_3_idr` — (100,400] GB | **Rp 4.000**     | round rate below the 400 GB tier's budget per-GB; 400 GB fill totals 1.980.000 = 26.4 mo of 75.000                                    |
-| `bytes_rate_4_idr` — (400,∞) GB   | **Rp 1.500**     | round rate fitting both the 2 TB (27.7 mo) and 5 TB (28.7 mo) fills within the 30-month guard                                         |
+| Knob (column)                     | v4 default       | Note                                                                  |
+| --------------------------------- | ---------------- | --------------------------------------------------------------------- |
+| `fixed_job_fee_idr`               | **0 (disabled)** | unchanged from v3                                                      |
+| `photo_bucket_1_idr` (≤12 MP)     | **Rp 12**        | 25/2 = 12.5 → 12 (rounded down)                                        |
+| `photo_bucket_2_idr` (≤50 MP)     | **Rp 25**        | 50/2                                                                   |
+| `photo_bucket_3_idr` (>50 MP)     | **Rp 50**        | 100/2                                                                  |
+| `video_per_minute_idr`            | **Rp 20**        | 40/2; ×1/×1.5/×2 multipliers are spec constants                        |
+| `video_ceiling_per_gb_idr`        | **Rp 1.500**     | 3.000/2; binds only for long low-bitrate clips; **0 disables the cap** |
+| `bytes_free_gb`                   | **0 (disabled)** | unchanged from v3                                                      |
+| `bytes_bracket_1_gb`              | **30 GB**        | unchanged; mirrors Google One's 30 GB tier                             |
+| `bytes_bracket_2_gb`              | **100 GB**       | unchanged; mirrors the 100 GB tier                                     |
+| `bytes_bracket_3_gb`              | **400 GB**       | unchanged; mirrors the 400 GB tier (the fourth is unbounded)           |
+| `bytes_rate_1_idr` — (0,30] GB    | **Rp 6.000**     | 12.000/2; a 30 GB fill totals 180.000 = 12.4 mo of the 30 GB tier      |
+| `bytes_rate_2_idr` — (30,100] GB  | **Rp 3.000**     | 6.000/2; 100 GB fill totals 390.000 = 12.2 mo                          |
+| `bytes_rate_3_idr` — (100,400] GB | **Rp 2.000**     | 4.000/2; 400 GB fill totals 990.000 = 13.2 mo of 75.000                |
+| `bytes_rate_4_idr` — (400,∞) GB   | **Rp 750**       | 1.500/2; 2 TB fill 2.190.000 = 13.9 mo; 5 TB fill 4.440.000 = 14.4 mo  |
 
-Zero semantics: a knob of **0 disables** that component (fee 0 = no fee, ceiling 0 = uncapped videos, free 0 = no free band, rate 0 = free bracket). The migrations zero-fill the v1 card this way so v1-pinned drafts recompute byte-identically.
+The v3 seeded defaults (photos 25/50/100, video 40, ceiling 3.000, rates 12.000/6.000/4.000/1.500) and their per-knob derivations are preserved in the v3 migration (`0008_v3_rate_card.sql`) and in git history. Zero semantics: a knob of **0 disables** that component (fee 0 = no fee, ceiling 0 = uncapped videos, free 0 = no free band, rate 0 = free bracket). The migrations zero-fill the v1 card this way so v1-pinned drafts recompute byte-identically.
 
 ## 3. The boundary-invariant rule (normative)
 
@@ -67,15 +79,17 @@ Zero semantics: a knob of **0 disables** that component (fee 0 = no fee, ceiling
 
 The guard is a **regression bound against drift**, not a marketing claim — quote views compute per-quote break-even months from the live card, so no global months number appears anywhere. It keeps the one-time price honest ("a few years of Google's monthly cost, once") without forcing less-speakable rates.
 
-Check table (v3 seeded rates, unit-tested in `test/billing-unit.test.ts`):
+Check table (v4 seeded rates, unit-tested in `test/billing-unit.test.ts`):
 
-| Exact tier fill | Bytes charge | Tier monthly | 30-month budget | Fit         |
-| --------------- | ------------ | ------------ | --------------- | ----------- |
-| 30 GB           | 360.000      | Rp 14.500    | 435.000         | ✓ (24.8 mo) |
-| 100 GB          | 780.000      | Rp 32.000    | 960.000         | ✓ (24.4 mo) |
-| 400 GB          | 1.980.000    | Rp 75.000    | 2.250.000       | ✓ (26.4 mo) |
-| 2 TB            | 4.380.000    | Rp 158.000   | 4.740.000       | ✓ (27.7 mo) |
-| 5 TB            | 8.880.000    | Rp 309.000   | 9.270.000       | ✓ (28.7 mo) |
+| Exact tier fill | Bytes charge | Tier monthly | 30-month budget | Fit          |
+| --------------- | ------------ | ------------ | --------------- | ------------ |
+| 30 GB           | 180.000      | Rp 14.500    | 435.000         | ✓ (12.4 mo)  |
+| 100 GB          | 390.000      | Rp 32.000    | 960.000         | ✓ (12.2 mo)  |
+| 400 GB          | 990.000      | Rp 75.000    | 2.250.000       | ✓ (13.2 mo)  |
+| 2 TB            | 2.190.000    | Rp 158.000   | 4.740.000       | ✓ (13.9 mo)  |
+| 5 TB            | 4.440.000    | Rp 309.000   | 9.270.000       | ✓ (14.4 mo)  |
+
+(v3's check table — 360.000/780.000/1.980.000/4.380.000/8.880.000, all 24–29 mo — stays in git history and the `V3_CARD` unit-test fixture.)
 
 If you change a bracket rate, re-run the boundary-invariant unit test to verify the fills still fit the 30-month budget.
 
@@ -83,12 +97,12 @@ If you change a bracket rate, re-run the boundary-invariant unit test to verify 
 
 Brackets charge `(max(lower boundary, free), upper]` — a bracket whose upper boundary is ≤ the free band is empty. Each bracket is `ceil(rate × bytes_in_bracket / 10⁹)` with integer byte counts (bounded overshoot: ≤ 4 IDR per quote, one ceil per bracket).
 
-- **42 GB** (v3: free 0, rates 12.000/6.000): 30 × 12.000 (the (0,30] bracket) + 12 × 6.000 (the (30,42] portion) = **360.000 + 72.000 = 432.000**
-- **60 GB with rate 1 = 0**: 30 × 0 + 30 × 6.000 = **180.000**
-- **60 GB with free band 50**: bracket 1 (upper 30 ≤ 50) is empty; bracket 2 charges (50,60] → 10 × 6.000 = **60.000**
-- **8 GB** (free 0): 8 × 12.000 = **96.000** — every GB charges from the first byte on v3
+- **42 GB** (v4: free 0, rates 6.000/3.000): 30 × 6.000 (the (0,30] bracket) + 12 × 3.000 (the (30,42] portion) = **180.000 + 36.000 = 216.000**
+- **60 GB with rate 1 = 0**: 30 × 0 + 30 × 3.000 = **90.000**
+- **60 GB with free band 50**: bracket 1 (upper 30 ≤ 50) is empty; bracket 2 charges (50,60] → 10 × 3.000 = **30.000**
+- **8 GB** (free 0): 8 × 6.000 = **48.000** — every GB charges from the first byte on v3+
 
-Per-video byte ceiling: `ceil(video_ceiling_per_gb_idr × bytes / 10⁹)`, applied as `min(duration amount, ceiling)`. Example: a 200-minute 720p 0.5 GB clip has a duration amount of 200 × 40 = 8.000 but a ceiling of ceil(3.000 × 0.5) = **1.500** — the item charges 1.500. This binds only for long, low-bitrate clips (WhatsApp forwards, screen recordings), which is precisely the failure mode of duration-only pricing.
+Per-video byte ceiling: `ceil(video_ceiling_per_gb_idr × bytes / 10⁹)`, applied as `min(duration amount, ceiling)`. Example: a 200-minute 720p 0.5 GB clip has a duration amount of 200 × 20 = 4.000 but a ceiling of ceil(1.500 × 0.5) = **750** — the item charges 750. This binds only for long, low-bitrate clips (WhatsApp forwards, screen recordings), which is precisely the failure mode of duration-only pricing.
 
 ## 5. Google One tier table (provenance)
 
@@ -111,37 +125,37 @@ Reference inputs resolve deterministically: **active quote (draft or issued) →
 
 ## 6. Worked example: the test folder
 
-The folder that exposed v1's failure: 6 videos, 1.9 GB total, 762 billable minutes (~127 min and ~0.32 GB each, 720p ×1 → duration amount 127 × 40 = 5.080 ≈ 5.100 per video).
+The folder that exposed v1's failure: 6 videos, 1.9 GB total, 762 billable minutes (~127 min and ~0.32 GB each, 720p ×1 → duration amount 127 × 20 = 2.540 ≈ 2.550 per video).
 
 | Component | Math                                         | Amount          |
 | --------- | -------------------------------------------- | --------------- |
-| Fixed fee | v3: removed                                  | 0               |
-| Items     | 6 × min(5.100, ceil(3.000 × 0.32)) = 6 × 960 | 5.760           |
-| Bytes     | 1.9 GB × 12.000 (no free band)               | ≈ 22.800        |
-| **Total** |                                              | **≈ Rp 28.500** |
+| Fixed fee | v4: removed                                  | 0               |
+| Items     | 6 × min(2.550, ceil(1.500 × 0.32)) = 6 × 480 | 2.880           |
+| Bytes     | 1.9 GB × 6.000 (no free band)                | ≈ 11.400        |
+| **Total** |                                              | **≈ Rp 14.300** |
 
-Versus **Rp 762.000** under v1 (which priced the same folder ~27× too high) and Rp 55.760 under v2 (which charged a fixed fee the model no longer carries). The exact figure depends on the per-file byte rounding; the panel shows the precise split. On v3, the same folder's **Google reference is the free 15 GB tier** — no break-even line; the quote sells the service (migration work + permanent second copy).
+Versus **Rp 762.000** under v1 (which priced the same folder ~53× too high) and Rp 28.500 under v3. The exact figure depends on the per-file byte rounding; the panel shows the precise split. On v4, the same folder's **Google reference is the free 15 GB tier** — no break-even line; the quote sells the service (migration work + permanent second copy).
 
-## 6a. Break-even table across library sizes (v3 seeded rates)
+## 6a. Break-even table across library sizes (v4 seeded rates)
 
 | Library | Bytes charge | Covering tier | Tier monthly | Bytes-only break-even             |
 | ------- | ------------ | ------------- | ------------ | --------------------------------- |
-| 8 GB    | 96.000       | Free 15 GB    | Rp 0         | — (Google is free; no line shown) |
-| 42 GB   | 432.000      | 100 GB        | Rp 32.000    | 13.5 → 14 months                  |
-| 60 GB   | 504.000      | 100 GB        | Rp 32.000    | 15.75 → 16 months                 |
-| 100 GB  | 780.000      | 100 GB        | Rp 32.000    | 24.4 months                       |
-| 250 GB  | 1.380.000    | 400 GB        | Rp 75.000    | 18.4 months                       |
-| 400 GB  | 1.980.000    | 400 GB        | Rp 75.000    | 26.4 months                       |
-| 2 TB    | 4.380.000    | 2 TB          | Rp 158.000   | 27.7 months                       |
-| 5 TB    | 8.880.000    | 5 TB          | Rp 309.000   | 28.7 months                       |
+| 8 GB    | 48.000       | Free 15 GB    | Rp 0         | — (Google is free; no line shown) |
+| 42 GB   | 216.000      | 100 GB        | Rp 32.000    | 6.75 → 7 months                   |
+| 60 GB   | 270.000      | 100 GB        | Rp 32.000    | 8.4 → 9 months                    |
+| 100 GB  | 390.000      | 100 GB        | Rp 32.000    | 12.2 months                       |
+| 250 GB  | 690.000      | 400 GB        | Rp 75.000    | 9.2 months                        |
+| 400 GB  | 990.000      | 400 GB        | Rp 75.000    | 13.2 months                       |
+| 2 TB    | 2.190.000    | 2 TB          | Rp 158.000   | 13.9 months                       |
+| 5 TB    | 4.440.000    | 5 TB          | Rp 309.000   | 14.4 months                       |
 
-(Bytes-only; items add on top and are computed per quote — typical mixed libraries run ~14–30 months of their covering tier. Photo-dense libraries can exceed it; the break-even shown to the customer is always the per-quote computed value, never a global claim.)
+(Bytes-only; items add on top and are computed per quote — typical mixed libraries run ~7–15 months of their covering tier on v4. Photo-dense libraries can exceed it; the break-even shown to the customer is always the per-quote computed value, never a global claim.)
 
 ## 7. Adjusting prices later (no implementation work)
 
 1. Admin → **Billing** → **Rate card**.
 2. Edit any knob (fee, photo buckets, video/min, ceiling, free band, bracket bounds, bracket rates). Zeros disable; only photo megapixel buckets and video resolution multipliers stay fixed (spec constants).
-3. **Save as new version** — this creates v4, v5, … ; the edit is audit-logged (`rate_card.create`).
+3. **Save as new version** — v4 already exists as the seed (migration 0009); dashboard edits create v5, v6, … ; each edit is audit-logged (`rate_card.create`).
 4. New quotes price at the new version; existing quotes keep their pinned version and frozen amounts.
 
-If you change bracket rates or bounds, re-run `pnpm test` — the boundary-invariant unit test verifies every tier fill still fits its 30-month budget under the _current seeded_ values; update the test's `V3_CARD` fixture if the seed itself is being revised deliberately.
+If you change bracket rates or bounds, re-run `pnpm test` — the boundary-invariant unit test verifies every tier fill still fits its 30-month budget under the _current seeded_ values; update the test's `V4_CARD` fixture if the seed itself is being revised deliberately.

@@ -195,15 +195,15 @@ Only fully-priceable rows participate; `pending_metadata` rows are never priced 
 - **WHEN** total billable bytes are 8 GB and bytes_free_gb=15
 - **THEN** the bytes charge is 0
 
-#### Scenario: No free band on the seeded card (v3)
+#### Scenario: No free band — every GB charges from the first byte
 
-- **WHEN** total billable bytes are 8 GB and bytes_free_gb=0 (the v3 seed)
-- **THEN** the bytes charge is 8×12000 = 96,000 IDR — every GB charges from the first byte
+- **WHEN** total billable bytes are 8 GB and bytes_free_gb=0, bytes_rate_1_idr=6000
+- **THEN** the bytes charge is 8×6000 = 48,000 IDR — every GB charges from the first byte
 
 #### Scenario: Fixed fee once per quote
 
 - **WHEN** any quote is computed
-- **THEN** fixed_job_fee_idr is added exactly once, independent of item counts and bytes (the v3 seed sets it to 0 — removed; zero disables the component)
+- **THEN** fixed_job_fee_idr is added exactly once, independent of item counts and bytes (the v3+ seeds set it to 0 — removed; zero disables the component)
 
 #### Scenario: Integer totals
 
