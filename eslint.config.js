@@ -19,6 +19,10 @@ export default tseslint.config(
       globals: {
         console: "readonly",
         process: "readonly",
+        // Node 18+ globals used by scripts/capture-refresh-token.mjs.
+        URL: "readonly",
+        URLSearchParams: "readonly",
+        fetch: "readonly",
       },
     },
   },

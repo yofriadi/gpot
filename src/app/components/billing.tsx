@@ -317,26 +317,24 @@ export function BillingPanelDialog({
               <p className="text-muted-foreground">billable bytes</p>
             </div>
           </div>
-          <div className="rounded-lg bg-muted/40 p-3 text-xs">
-            <p className="text-foreground">
-              <span className="font-semibold">{panel.googleReference.tierLabel}</span>
-              {panel.googleReference.monthlyIdr > 0 ? (
-                <> ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)</>
-              ) : (
-                <> — Rp 0/mo (monthly, Google)</>
-              )}
-              {panel.googleReference.sourceKind === "quote" &&
-                panel.googleReference.amountIdr !== null && (
-                  <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
-                )}
-            </p>
-            {panel.googleReference.breakevenMonths !== null && (
-              <p className="mt-0.5 text-muted-foreground">
-                ≈ {panel.googleReference.breakevenMonths} months of Google One storage, then free
+          {panel.googleReference.monthlyIdr > 0 && (
+            <div className="rounded-lg bg-muted/40 p-3 text-xs">
+              <p className="text-foreground">
+                <span className="font-semibold">{panel.googleReference.tierLabel}</span>
+                 ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)
+                {panel.googleReference.sourceKind === "quote" &&
+                  panel.googleReference.amountIdr !== null && (
+                    <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
+                  )}
               </p>
-            )}
-            <p className="mt-0.5 text-muted-foreground/80">{panel.googleReference.label}</p>
-          </div>
+              {panel.googleReference.breakevenMonths !== null && (
+                <p className="mt-0.5 text-muted-foreground">
+                  ≈ {panel.googleReference.breakevenMonths} months of Google One storage, then free
+                </p>
+              )}
+              <p className="mt-0.5 text-muted-foreground/80">{panel.googleReference.label}</p>
+            </div>
+          )}
           {panel.warnings.needsReview + panel.warnings.excluded > 0 && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
               <IconAlertTriangle className="size-3.5" />
