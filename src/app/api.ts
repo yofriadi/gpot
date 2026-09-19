@@ -1,3 +1,9 @@
+import { normalizeBillingPanel, type BillingPanelPayload } from "./billing-panel";
+import type { QuoteItemBreakdown } from "../billing/pricing";
+import type { QuotationState } from "../billing/quotation-state";
+export type { QuoteItemBreakdown } from "../billing/pricing";
+export type { QuotationState } from "../billing/quotation-state";
+
 export interface Me {
   id: number;
   email: string;
@@ -39,6 +45,9 @@ export interface LinkRow {
   inspectionState?: "idle" | "running" | "failed";
   failedReason?: string | null;
   lastCompletedInspectionAt?: string | null;
+  /** Derived automatic-quotation state (add-automatic-quotation 6.6); null
+   * for gp_share rows and never-inspected sources. */
+  quotationState?: QuotationState | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -125,6 +134,8 @@ export interface QuoteRow {
   fixedFeeIdr: number;
   itemsIdr: number;
   bytesIdr: number;
+  /** Item-level breakdown frozen at issue time; null for pre-change rows. */
+  itemBreakdown: QuoteItemBreakdown | null;
   status: QuoteStatus;
   createdAt: string;
   issuedAt: string | null;
@@ -162,7 +173,7 @@ export interface BillingPanel {
   source: {
     id: number;
     title: string;
-    status: string;
+    status: SourceStatus;
     billingOk: boolean;
     billingUnsettled: boolean;
     inspectionState: string;
@@ -181,12 +192,22 @@ export interface BillingPanel {
     bytes: number;
   };
   rateCard: RateCard;
+  /** Version-checked fallback prices for legacy reference/history quotes. */
+  pinnedRateCards: RateCard[];
   googleReference: GoogleReference;
   quotes: QuoteRow[];
   activeQuote: QuoteRow | null;
   latestIssuedQuote: QuoteRow | null;
   payments: PaymentRow[];
   warnings: { needsReview: number; excluded: number; pending: number };
+  /** Derived state; null means unavailable from an older worker, not never inspected. */
+  quotation: {
+    state: QuotationState | null;
+    /** Cursor + 24h deadline after which the billable subset is priced as-is. */
+    holdBound: string | null;
+    /** Pending count frozen into the reference quote's issue audit, if known. */
+    unresolvedAtIssue: number | null;
+  } | null;
 }
 
 export interface ReviewEntry {
@@ -338,23 +359,9 @@ export const api = {
     }),
 
   billingPanel: (sourceId: number) =>
-    request<BillingPanel>(`/api/billing/sources/${sourceId}/panel`),
+    request<BillingPanelPayload>(`/api/billing/sources/${sourceId}/panel`).then(normalizeBillingPanel),
   reviewList: (sourceId: number) =>
     request<{ entries: ReviewEntry[] }>(`/api/billing/sources/${sourceId}/review`),
-  createQuote: (sourceId: number, overrides?: string[]) =>
-    request<{
-      quote: QuoteRow;
-      warnings: { needsReviewCount: number; excludedCount: number; message: string | null };
-    }>(`/api/billing/sources/${sourceId}/quotes`, {
-      method: "POST",
-      body: JSON.stringify({ overrides }),
-    }),
-  issueQuote: (quoteId: number) =>
-    request<QuoteRow>(`/api/billing/quotes/${quoteId}/issue`, { method: "POST" }),
-  voidQuote: (quoteId: number) =>
-    request<{ id: number; status: string }>(`/api/billing/quotes/${quoteId}/void`, {
-      method: "POST",
-    }),
   recordPayment: (quoteId: number, amountIdr: number, note?: string) =>
     request<{ quoteId: number; amountIdr: number; paidAt: string; sourceLinkId: number }>(
       `/api/billing/quotes/${quoteId}/payments`,

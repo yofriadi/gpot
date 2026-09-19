@@ -35,7 +35,7 @@ export function oauthConfigured(env: Env): boolean {
 }
 
 /** Mint (or reuse) a drive.readonly access token from the refresh token. */
-export async function getAccessToken(env: Env): Promise<string> {
+export async function getAccessToken(env: Env, onSubrequest?: () => void): Promise<string> {
   if (cache && cache.expiresAtMs > Date.now() + EXPIRY_SKEW_MS) {
     return cache.accessToken;
   }
@@ -44,6 +44,7 @@ export async function getAccessToken(env: Env): Promise<string> {
       "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN secrets are not set",
     );
   }
+  onSubrequest?.();
   const res = await fetch(TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -57,6 +58,9 @@ export async function getAccessToken(env: Env): Promise<string> {
   });
   if (!res.ok) {
     const detail = (await res.text().catch(() => "")).slice(0, 200);
+    if (res.status === 429 || res.status >= 500) {
+      throw new Error(`OAuth token endpoint temporarily unavailable (${res.status})`);
+    }
     throw new OAuthTokenRejected(`token endpoint ${res.status}: ${detail}`);
   }
   const json = (await res.json()) as { access_token?: string; expires_in?: number };

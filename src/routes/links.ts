@@ -1,9 +1,10 @@
 import { Hono } from "hono";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
-import { ledgerEntries, links, users, type LinkRow } from "../db/schema";
+import { ledgerEntries, links, quotes, users, type LinkRow } from "../db/schema";
 import { auditStatement } from "../audit";
 import { stamp } from "../billing/inspection";
+import { deriveQuotationState, type QuotationState } from "../billing/quotation-state";
 import { requireAdmin } from "../middleware/auth";
 import { ConflictError, HttpError, NotFoundError, ValidationError } from "../middleware/error";
 import type { Env, LinkType, SessionUser, SourceStatus } from "../types";
@@ -185,6 +186,71 @@ linkRoutes.get("/", async (c) => {
     sharesBySource.set(key, list);
   }
 
+  // Derived quotation state per source row, mirroring sourceBillingPanel.
+  // Count both pending and billable entries: a missing quote does not mean
+  // there is nothing to bill. Reads are chunked like the lookups above.
+  const sourceRows = page.filter((r) => r.type === "source");
+  const sourceIds = sourceRows.map((r) => r.id);
+  const quoteRows: { sourceLinkId: number; id: number; status: string }[] = [];
+  for (const part of chunk(sourceIds)) {
+    quoteRows.push(
+      ...(await db(c.env)
+        .select({ sourceLinkId: quotes.sourceLinkId, id: quotes.id, status: quotes.status })
+        .from(quotes)
+        .where(and(
+          inArray(quotes.sourceLinkId, part),
+          ne(quotes.status, "void"),
+          ne(quotes.status, "draft"),
+          sql`${quotes.issuedAt} IS NOT NULL`,
+        ))),
+    );
+  }
+  const ledgerRows: { sourceLinkId: number; pending: number; billable: number }[] = [];
+  for (const part of chunk(sourceIds)) {
+    ledgerRows.push(
+      ...(await db(c.env)
+        .select({
+          sourceLinkId: ledgerEntries.sourceLinkId,
+          pending: sql<number>`sum(case when ${ledgerEntries.pendingMetadata} = 1 then 1 else 0 end)`,
+          billable: sql<number>`sum(case when ${ledgerEntries.pendingMetadata} = 0 and ${ledgerEntries.needsReview} = 0 and ${ledgerEntries.excluded} = 0 then 1 else 0 end)`,
+        })
+        .from(ledgerEntries)
+        .where(inArray(ledgerEntries.sourceLinkId, part))
+        .groupBy(ledgerEntries.sourceLinkId)),
+    );
+  }
+  const ledgerBySource = new Map(ledgerRows.map((r) => [r.sourceLinkId, r]));
+  const activeIssuedBySource = new Set<number>();
+  const latestNonVoidBySource = new Map<number, { id: number; status: string }>();
+  for (const q of quoteRows) {
+    if (q.status === "issued") activeIssuedBySource.add(q.sourceLinkId);
+    const cur = latestNonVoidBySource.get(q.sourceLinkId);
+    if (!cur || q.id > cur.id)
+      latestNonVoidBySource.set(q.sourceLinkId, { id: q.id, status: q.status });
+  }
+  // Shared display precedence; recovery drafts are internal state.
+  const quotationBySource = new Map<number, QuotationState | null>();
+  for (const source of sourceRows) {
+    const id = source.id;
+    const summary = ledgerBySource.get(id);
+    const pending = Number(summary?.pending ?? 0);
+    const billable = Number(summary?.billable ?? 0);
+    const latest = latestNonVoidBySource.get(id) ?? null;
+    quotationBySource.set(
+      id,
+      deriveQuotationState({
+        sourceStatus: source.status ?? "backing_up",
+        billingOk: source.billingOk === 1,
+        billingUnsettled: source.billingUnsettled === 1,
+        hasCompletedInspection: source.lastCompletedInspectionAt !== null,
+        activeIssued: activeIssuedBySource.has(id),
+        latestStatus: latest?.status ?? null,
+        pending,
+        billable,
+      }),
+    );
+  }
+
   const result = page.map((row) => ({
     id: row.id,
     type: row.type,
@@ -208,6 +274,9 @@ linkRoutes.get("/", async (c) => {
     inspectionState: row.inspectionState,
     failedReason: row.failedReason,
     lastCompletedInspectionAt: row.lastCompletedInspectionAt,
+    // Derived automatic-quotation state (add-automatic-quotation, task 6.6);
+    // null for gp_share rows and never-inspected sources.
+    quotationState: row.type === "source" ? (quotationBySource.get(row.id) ?? null) : null,
     // Source rows list the gp_share links that back them up (spec: traceability).
     shareLinks: sharesBySource.get(row.id) ?? [],
     createdAt: row.createdAt,
@@ -322,10 +391,9 @@ linkRoutes.post("/", async (c) => {
  * Source URL edit protection (billing spec: "Source URL edit policy"):
  * permitted only while no quote exists for the source (any status) — a
  * swapped folder must never silently inherit a ledger, checkpoint, or
- * payment — and only while no live inspection lease is held: a mid-flight
- * run's ledger writes are not lease-scoped, so an in-progress inspection of
- * the OLD folder could otherwise land rows after the reset. The lease TTL is
- * 5 minutes, so waiting it out is bounded.
+ * payment — and only while no live inspection lease is held. These reads
+ * provide useful errors; the reset UPDATE below rechecks every condition
+ * atomically. Clearing lease ownership also fences out the old worker.
  */
 async function assertUrlEditable(env: Env, sourceId: number): Promise<void> {
   const quote = await env.DB.prepare("SELECT id FROM quotes WHERE source_link_id = ? LIMIT 1")
@@ -336,84 +404,17 @@ async function assertUrlEditable(env: Env, sourceId: number): Promise<void> {
       "URL cannot be edited once any quote exists for this source — cancel the source and create a new one",
     );
   }
-  const link = await env.DB
-    .prepare("SELECT inspection_state, lease_expires_at FROM links WHERE id = ?")
+  const link = await env.DB.prepare(
+    "SELECT inspection_state, lease_expires_at FROM links WHERE id = ?",
+  )
     .bind(sourceId)
     .first<{ inspection_state: string; lease_expires_at: string | null }>();
   if (
-    link?.inspection_state === "running" &&
-    link.lease_expires_at !== null &&
+    link?.lease_expires_at != null &&
     link.lease_expires_at > stamp(Date.now())
   ) {
     throw new ConflictError(
       "An inspection is currently running for this source — wait for it to finish (or its lease to expire) before editing the URL",
-    );
-  }
-}
-
-function resultChanges(r: unknown): number {
-  return ((r as { meta?: { changes?: number } })?.meta?.changes) ?? 0;
-}
-
-/**
- * Gated reopen cancelled → backing_up (billing spec: "Payment recording and
- * the billing gate"; link-management: "Source link status pipeline").
- *
- * Clock-independent discriminator: `cancelled_at` is stamped when a source
- * is cancelled and CLEARED by the next recorded payment (recordPayment sets
- * cancelled_at=NULL). So a reopen attempt while cancelled_at is still set
- * has no covering payment: billing_ok — if still set from a pre-cancellation
- * payment — is cleared, billing_unsettled is set, and the transition is
- * rejected until a fresh payment clears cancelled_at.
- */
-async function applyReopen(
-  c: { env: Env; get: (k: "user") => SessionUser | undefined },
-  id: number,
-  existing: LinkRow,
-): Promise<void> {
-  const actor = c.get("user")!;
-  const d = db(c.env);
-
-  if (existing.cancelledAt !== null) {
-    // No payment has been recorded since this cancellation.
-    if (existing.billingOk === 1) {
-      // billing_ok derives from a payment made BEFORE this cancellation —
-      // clear it (single conditional UPDATE) and flag billing_unsettled.
-      await d.batch([
-        d.update(links)
-          .set({ billingOk: 0, billingUnsettled: 1, updatedAt: sql`datetime('now')` })
-          .where(and(eq(links.id, id), eq(links.status, "cancelled"), eq(links.billingOk, 1))),
-        auditStatement(d, actor, {
-          action: "gate.clear",
-          entityType: "link",
-          entityId: id,
-          detail: { reason: "cancel-then-reopen" },
-          onlyWhenChanged: true,
-        }),
-      ] as unknown as Parameters<typeof d.batch>[0]);
-    }
-    throw new ConflictError(
-      "Billing gate: this source was cancelled after payment — issue a new quote and record its payment before reopening",
-    );
-  }
-
-  // cancelled_at was cleared by a post-cancellation payment: the gate
-  // UPDATE (single conditional UPDATE, billing_ok required) may proceed.
-  const results = await d.batch([
-    d.update(links)
-      .set({ status: "backing_up", updatedAt: sql`datetime('now')` })
-      .where(and(eq(links.id, id), eq(links.status, "cancelled"), eq(links.billingOk, 1))),
-    auditStatement(d, actor, {
-      action: "link.status_change",
-      entityType: "link",
-      entityId: id,
-      detail: { id, status: { from: "cancelled", to: "backing_up" }, gated: true },
-      onlyWhenChanged: true,
-    }),
-  ] as unknown as Parameters<typeof d.batch>[0]);
-  if (resultChanges(results[0]) !== 1) {
-    throw new ConflictError(
-      "Billing gate: the source is not billing_ok — record a payment for its active quote before reopening",
     );
   }
 }
@@ -479,7 +480,6 @@ linkRoutes.patch("/:id", async (c) => {
     // (spec: source-to-share traceability).
     throw new ValidationError("source_link_id cannot be changed; supersede with a new share link");
   }
-  let isReopen = false;
   let isEnterBackingUp = false;
   if (body?.status !== undefined) {
     if (existing.type !== "source")
@@ -501,12 +501,8 @@ linkRoutes.patch("/:id", async (c) => {
         // Record the cancellation time — the reopen billing discriminator.
         updates.cancelledAt = sql`datetime('now')`;
       }
-      isReopen = status === "backing_up" && existing.status === "cancelled";
-      // ANY transition into `backing_up` requires billing_ok (billing spec:
-      // "the gate is enforced at transition time only"). Reopen from
-      // `cancelled` goes through applyReopen (it may also have to clear a
-      // stale gate first); `backed_up → backing_up` is gated here — the
-      // conditional UPDATE below succeeds only when billing_ok is set.
+      // Creation is ungated; every later entry into backing_up uses the same
+      // payment and cancellation-marker predicates in the transaction below.
       isEnterBackingUp = status === "backing_up";
       updates.status = status;
       detail.status = { from: existing.status, to: status };
@@ -521,43 +517,41 @@ linkRoutes.patch("/:id", async (c) => {
   const actor = c.get("user")!;
   const d = db(c.env);
 
-  // The reopen gate: cancelled → backing_up (single conditional UPDATE
-  // inside applyReopen; zero rows changed = billing rejection).
-  if (isReopen) {
-    await applyReopen(c, id, existing);
-    delete updates.status; // handled by the gated UPDATE above
-    delete detail.status;
-  }
-
-  if (isEnterBackingUp && !isReopen) {
-    // `backed_up → backing_up`: per the billing spec, ANY transition into
-    // `backing_up` requires billing_ok — enforced as a single conditional
-    // UPDATE on the source row (zero rows changed = billing rejection).
-    const gate = await d
-      .update(links)
-      .set({ status: "backing_up", updatedAt: sql`datetime('now')` })
-      .where(and(eq(links.id, id), eq(links.billingOk, 1)))
-      .returning({ id: links.id });
-    if (gate.length === 0) {
-      throw new ConflictError(
-        "Billing gate: this source is not billing_ok — record a payment for its active quote before resuming backups",
-      );
-    }
-    // Gated UPDATE applied the transition (and its own updated_at); keep
-    // the remaining staged fields, but the status column is already set.
-    delete updates.status;
-    if (Object.keys(detail.status ?? {}).length === 0) delete detail.status;
-  }
-
-  if (Object.keys(updates).length === 0) {
-    const row = await d.select().from(links).where(eq(links.id, id)).get();
-    return c.json(row);
-  }
+  // Protect the observed source identity and prior status. URL authorization
+  // belongs on the reset itself, not just on the friendly preflight reads.
+  const editGuard = and(
+    eq(links.id, id),
+    eq(links.url, existing.url),
+    sql`${links.status} IS ${existing.status}`,
+    urlReset ? sql`NOT EXISTS (SELECT 1 FROM quotes WHERE source_link_id = ${id})` : undefined,
+    urlReset ? sql`(${links.leaseExpiresAt} IS NULL OR ${links.leaseExpiresAt} <= ${stamp(Date.now())})` : undefined,
+    updates.status === "cancelled"
+      ? sql`NOT EXISTS (SELECT 1 FROM links share WHERE share.type = 'gp_share' AND share.source_link_id = ${id})`
+      : undefined,
+  );
+  // A payment accepted since the pre-read clears cancelled_at. Recheck that
+  // marker in SQL so we never clear its new gate from an obsolete snapshot.
+  const gateStatements = isEnterBackingUp ? [
+    d.update(links)
+      .set({ billingOk: 0, billingUnsettled: 1, updatedAt: sql`datetime('now')` })
+      .where(and(editGuard, eq(links.billingOk, 1), sql`${links.cancelledAt} IS NOT NULL`)),
+    auditStatement(d, actor, {
+      action: "gate.clear",
+      entityType: "link",
+      entityId: id,
+      detail: { reason: "cancel-then-reopen" },
+      onlyWhenChanged: true,
+    }),
+  ] : [];
 
   const update = d
     .update(links)
     .set({ ...updates, updatedAt: sql`datetime('now')` })
-    .where(eq(links.id, id))
+    .where(and(
+      editGuard,
+      isEnterBackingUp ? eq(links.billingOk, 1) : undefined,
+      isEnterBackingUp ? sql`${links.cancelledAt} IS NULL` : undefined,
+    ))
     .returning();
   const statements = [
     auditStatement(d, actor, {
@@ -574,29 +568,43 @@ linkRoutes.patch("/:id", async (c) => {
         action: "link.status_change",
         entityType: "link",
         entityId: id,
-        detail: { id, status: { from: existing.status, to: updates.status } },
+        detail: { id, status: { from: existing.status, to: updates.status }, gated: isEnterBackingUp },
         onlyWhenChanged: true,
       }),
     );
   }
   if (urlReset) {
-    // Reset already staged on the row above; delete the ledger and audit the
-    // reset so a swapped folder can never inherit a metered history.
+    // Keep this audit before DELETE: an empty ledger must still record a
+    // successful reset. Every statement is chained to the guarded UPDATE.
     statements.push(
-      d.delete(ledgerEntries).where(eq(ledgerEntries.sourceLinkId, id)),
       auditStatement(d, actor, {
         action: "source.url_edit_reset",
         entityType: "link",
         entityId: id,
         detail: { id, url: detail.url },
+        onlyWhenChanged: true,
       }),
+      d.delete(ledgerEntries).where(and(eq(ledgerEntries.sourceLinkId, id), sql`changes() > 0`)),
     );
   }
 
-  const results = await d.batch([update, ...statements]);
-  const updated = results[0];
-  const row = updated[0];
-  if (!row) throw new NotFoundError("Link not found");
+  const results = await d.batch(
+    [...gateStatements, update, ...statements] as unknown as Parameters<typeof d.batch>[0],
+  );
+  const row = (results[gateStatements.length] as unknown as LinkRow[])[0];
+  if (!row) {
+    if (urlReset) {
+      throw new ConflictError(
+        "URL reset rejected — the source changed, a quote exists, an inspection is running, or the requested status is blocked by billing",
+      );
+    }
+    if (isEnterBackingUp) {
+      throw new ConflictError(
+        "Billing gate: the source changed or is not paid after its last cancellation — record payment for its current quote before resuming backups",
+      );
+    }
+    throw new ConflictError("Link changed while editing — reload and try again");
+  }
   return c.json(row);
 });
 

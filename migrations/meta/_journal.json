@@ -71,6 +71,20 @@
       "when": 1789276576563,
       "tag": "0009_v4_rate_card",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1789340000000,
+      "tag": "0010_automatic_quotation",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1789500000000,
+      "tag": "0011_quotation_consistency",
+      "breakpoints": true
     }
   ]
 }

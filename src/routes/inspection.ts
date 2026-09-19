@@ -11,10 +11,10 @@ import { HttpDriveClient } from "../billing/drive";
 import {
   advanceInspection,
   PAUSE_KEY,
-  pickCronCandidate,
   resolveAdminActor,
-  stamp,
+  pickCronCandidate,
   type AdvanceMode,
+  type CronClaimReason,
 } from "../billing/inspection";
 import { getAccessToken, oauthConfigured } from "../billing/oauth";
 import { db } from "../db";
@@ -30,12 +30,15 @@ inspectionRoutes.use("*", requireAdmin);
 
 function parseIdParam(value: string | undefined, label: string): number {
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) throw new ValidationError(`${label} must be a positive integer`);
+  if (!Number.isInteger(id) || id <= 0)
+    throw new ValidationError(`${label} must be a positive integer`);
   return id;
 }
 
 /** True when the global KV pause flag is set. */
-export async function inspectionPaused(env: Env): Promise<{ paused: boolean; reason: string | null }> {
+export async function inspectionPaused(
+  env: Env,
+): Promise<{ paused: boolean; reason: string | null }> {
   const reason = await env.SESSIONS.get(PAUSE_KEY);
   return { paused: reason !== null, reason };
 }
@@ -106,7 +109,11 @@ inspectionRoutes.get("/sources/:id", async (c) => {
 // ------------------------------------------------------------- advance calls
 
 async function runAdvance(
-  c: { env: Env; req: { param: (k: string) => string | undefined }; get: (k: "user") => SessionUser | undefined },
+  c: {
+    env: Env;
+    req: { param: (k: string) => string | undefined };
+    get: (k: "user") => SessionUser | undefined;
+  },
   mode: AdvanceMode,
 ) {
   const id = parseIdParam(c.req.param("id"), "source id");
@@ -119,15 +126,21 @@ async function runAdvance(
     );
   }
 
-  const drive = new HttpDriveClient(() => getAccessToken(c.env));
+  const drive = new HttpDriveClient((count) => getAccessToken(c.env, count));
   const result = await advanceInspection(
-    { d1: c.env.DB, kv: c.env.SESSIONS, drive, actorId: actor.id, actorEmail: actor.email },
+    // Session middleware spent one KV lookup and one D1 user lookup.
+    { d1: c.env.DB, kv: c.env.SESSIONS, drive, actorId: actor.id, actorEmail: actor.email, initialSubrequests: 2 },
     id,
     mode,
   );
   // Clear HTTP errors for states the admin must act on; successful progress
   // (including a recorded failure state) returns 200 with the outcome.
-  const status = result.outcome === "rejected" ? 400 : result.outcome === "busy" || result.outcome === "paused" ? 409 : 200;
+  const status =
+    result.outcome === "rejected"
+      ? 400
+      : result.outcome === "busy" || result.outcome === "paused"
+        ? 409
+        : 200;
   return new Response(JSON.stringify(result), {
     status,
     headers: { "Content-Type": "application/json" },
@@ -143,30 +156,42 @@ inspectionRoutes.post("/sources/:id/retry", (c) => runAdvance(c, "retry"));
 
 /**
  * Cron advancement (production scheduled handler): at most ONE source per
- * tick, oldest claimable first (expired-lease resumes, then idle sources
- * that never completed a pass).
+ * tick, claimed by (priority, updated_at ASC) — released/expired leases,
+ * then first-pass walks, then metadata polls, then database-only pricing
+ * (including a completed billable source awaiting its first quote).
  */
 export async function cronAdvanceOne(env: Env): Promise<void> {
   if (!oauthConfigured(env)) return; // nothing to do without credentials
   const admin = await resolveAdminActor(env.DB);
   if (!admin) return;
-  const candidate = await pickCronCandidate(env.DB, stamp(Date.now()));
+  const nowMs = Date.now();
+  const candidate = await pickCronCandidate(env.DB, nowMs);
   if (candidate === null) return;
-  const drive = new HttpDriveClient(() => getAccessToken(env));
+  const drive = new HttpDriveClient((count) => getAccessToken(env, count));
+  // Dispatch on the claim reason (design D5): an expired lease resumes the
+  // stalled pass; a never-completed first pass walks the tree; the held
+  // tier polls metadata; a source needing a new price re-issues without
+  // touching Drive.
+  const modes: Record<CronClaimReason, AdvanceMode> = {
+    expired_lease: "continue",
+    first_pass: "cron",
+    held: "poll",
+    needs_new_price: "reissue",
+  };
   const result = await advanceInspection(
-    { d1: env.DB, kv: env.SESSIONS, drive, actorId: admin.id, actorEmail: admin.email },
-    candidate,
-    "cron",
+    // Admin lookup + candidate selection are part of this cron's 50-call cap.
+    { d1: env.DB, kv: env.SESSIONS, drive, actorId: admin.id, actorEmail: admin.email, nowMs, initialSubrequests: 2 },
+    candidate.id,
+    modes[candidate.reason],
   );
   if (result.outcome === "rejected") {
-    // Rotation guard: the candidate order is `updated_at ASC`, and a
-    // rejected candidate (e.g. a `drive.google.com/...` URL that never parses
-    // as a folder link) writes nothing — without this bump the same source
-    // would be picked on EVERY tick and starve all other auto-advance.
+    // Rotation guard: the candidate order is (priority, updated_at ASC),
+    // Keep the rejection bump even though permanently invalid URLs are now
+    // failed. Rejections before a claim still must yield within their tier.
     await env.DB.prepare(
       "UPDATE links SET updated_at = datetime('now') WHERE id = ? AND type = 'source'",
     )
-      .bind(candidate)
+      .bind(candidate.id)
       .run();
   }
 }

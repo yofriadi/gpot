@@ -8,7 +8,12 @@ import { Field, FieldError, NativeSelect } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SignOutButton } from "../components/SignOutButton";
-import { BillingPanelDialog, InspectionControls, InspectionPauseBanner, RateCardEditor } from "../components/billing";
+import {
+  BillingPanelDialog,
+  InspectionControls,
+  InspectionPauseBanner,
+  RateCardEditor,
+} from "../components/billing";
 
 export interface AdminSearchParams {
   status?: SourceStatus;
@@ -65,7 +70,9 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
         </div>
       </header>
       <main className="mx-auto max-w-5xl px-4 py-8">
-        <div className="mb-4"><InspectionPauseBanner /></div>
+        <div className="mb-4">
+          <InspectionPauseBanner />
+        </div>
         {tab === "links" && <LinksTab urlSearch={search} onUrlSearchChange={onSearchChange} />}
         {tab === "users" && <UsersTab />}
         {tab === "ratecard" && <RateCardEditor />}
@@ -473,8 +480,38 @@ function LinksTab({
                         unsettled
                       </Badge>
                     )}
+                    {link.type === "source" && link.quotationState && (
+                      <Badge
+                        variant="outline"
+                        className={
+                          link.quotationState === "holding"
+                            ? "ml-1 border-amber-500/40 text-amber-600"
+                            : link.quotationState === "awaiting_updated_quote" ||
+                                link.quotationState === "awaiting_quote"
+                              ? "ml-1 border-sky-500/40 text-sky-600"
+                              : "ml-1"
+                        }
+                      >
+                        {link.quotationState === "holding"
+                          ? "held"
+                          : link.quotationState === "issued"
+                            ? "priced"
+                            : link.quotationState === "awaiting_updated_quote"
+                              ? "re-price due"
+                              : link.quotationState === "awaiting_quote"
+                                ? "quote pending"
+                                : link.quotationState === "settled"
+                                  ? "settled"
+                                  : link.quotationState === "cancelled"
+                                    ? "billing stopped"
+                                    : "nothing to bill"}
+                      </Badge>
+                    )}
                     {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
-                      <Badge variant="outline" className="ml-1 border-destructive/40 text-destructive">
+                      <Badge
+                        variant="outline"
+                        className="ml-1 border-destructive/40 text-destructive"
+                      >
                         gate
                       </Badge>
                     )}

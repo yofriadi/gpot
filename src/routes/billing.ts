@@ -100,7 +100,12 @@ billingRoutes.get("/sources/:id/review", async (c) => {
 
 // ------------------------------------------------------------------- quotes
 
-/** Create the source's draft quote (preconditions + re-quote guard). */
+/**
+ * RECOVERY-ONLY (add-automatic-quotation): pass completion now issues
+ * automatically; this manual create is the admin escape hatch for
+ * precondition overrides the automatic path can never grant.
+ * Create the source's draft quote (preconditions + re-quote guard).
+ */
 billingRoutes.post("/sources/:id/quotes", async (c) => {
   const id = parseIdParam(c.req.param("id"), "source id");
   const body = await c.req.json().catch(() => null);
@@ -112,7 +117,7 @@ billingRoutes.post("/sources/:id/quotes", async (c) => {
   }
 });
 
-/** draft → issued. */
+/** RECOVERY-ONLY: draft → issued (automatic issuing made this manual). */
 billingRoutes.post("/quotes/:id/issue", async (c) => {
   const id = parseIdParam(c.req.param("id"), "quote id");
   const body = await c.req.json().catch(() => null);
@@ -123,7 +128,7 @@ billingRoutes.post("/quotes/:id/issue", async (c) => {
   }
 });
 
-/** draft|issued|stale → void. */
+/** RECOVERY-ONLY: draft|issued|stale → void. */
 billingRoutes.post("/quotes/:id/void", async (c) => {
   const id = parseIdParam(c.req.param("id"), "quote id");
   try {

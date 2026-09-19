@@ -2,6 +2,8 @@
 
 Operational guide for the Drive-inspection billing system (OpenSpec change `add-billing-and-metering`). Covers OAuth setup, secret rotation, the global pause flag, inspection troubleshooting, and manual payment correction.
 
+**Automatic-quotation deployment is blocked pending task 11.1.** Do not apply the revision migration while the unmodified previous worker can write billing data, or roll back to that writer afterward. It creates quotes without revision snapshots and can cause payment rejection or duplicate billing on roll-forward. A drained-write/restricted-rollback plan or a revision-aware compatibility release must be approved and verified first; the inspection OAuth pause alone does not stop billing API writes.
+
 ---
 
 ## 1. Admin OAuth (Google Drive, `drive.readonly`)
@@ -73,6 +75,8 @@ When Drive **rejects the admin OAuth token**, the inspection engine sets the KV 
 
 The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). It is also clearable via `wrangler kv:key delete --binding=SESSIONS inspection:paused`.
 
+A rejected metadata-only poll releases its lease back to **idle** under this global pause. Clearing it lets cron resume polling/pricing without another tree pass or restarting the 24-hour hold. A failed real tree pass still needs **Retry**. Retry preserves the original cursor when the latest failure audit identifies metadata-only work. If folder resolution failed before a requested tree pass could claim its lease, Retry resolves the folder and performs that pass; an empty checkpoint is not treated as metadata-only evidence.
+
 ---
 
 ## 4. Inspection troubleshooting
@@ -81,7 +85,7 @@ The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). I
 
 **Symptom:** Source state `failed`, `failed_reason` names the admin email: "The Drive folder is not shared with the service account. Ask the customer to share it (viewer) with `<admin email>`."
 
-**Fix:** Have the customer share the Drive folder (Viewer) with the named admin account, then click **Retry** on the source. Nothing was metered.
+**Fix:** Have the customer share the Drive folder (Viewer) with the named admin account, then click **Retry**. Previously committed pages and their billing invalidations are retained; a failure on the initial page meters nothing.
 
 ### 4.2 Pending metadata (videos with lagging dimensions)
 
@@ -89,7 +93,7 @@ The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). I
 
 **Cause:** Drive populates video metadata (dimensions/duration) lazily.
 
-**Fix:** Re-run **Inspect** (or **Continue**). Each pass re-polls a bounded number of pending entries; once Drive fills the metadata the entry becomes billable in place. If it never fills, the admin may override the precondition when creating the quote (audit-logged) or exclude the entry via **Review**.
+**Fix:** The source is **held** during this window (§5a): automatic polls re-check a bounded number of pending entries, and once Drive fills the metadata the entry becomes billable in place. If metadata is genuinely and permanently unavailable, see §5a's remedy — the recovery endpoint's `pending_metadata` override. **Review cannot resolve a pending row** — by design it only handles `needs_review` entries (`src/billing/quotes.ts`).
 
 ### 4.3 Quota / 5xx (transient) failure
 
@@ -111,6 +115,16 @@ The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). I
 
 **Fix:** Only `https://drive.google.com/drive/folders/<id>`, `/drive/u/N/folders/<id>` (with optional `?resourcekey=`), and `https://drive.google.com/open?id=<id>` (resolving to a folder) are supported. Edit the source URL (only allowed before any quote) to a supported form.
 
+Permanently invalid URLs and `open?id=` links resolving to a non-folder are marked failed so they leave the first-pass queue. An allowed URL edit clears that failure and resets the inspection.
+
+### 4.6 Pricing validation failure
+
+**Symptom:** Inspection state `failed` with `Pricing failed: … Correct ledger metadata or the rate card, then Retry.` The lease is released; cron does not repeatedly retry invalid numeric inputs.
+
+**Fix:** Inspect the named metadata/price quantity with the operator and correct the underlying data or append a valid rate card. Do not bypass safe-integer checks or alter historical quotes/payments. Then click **Retry**. A completed tree resumes its saved completion checkpoint without listing it again; failed metadata-only pricing keeps the original cursor and does not restart the hold. Review backfills that would overflow frozen totals/detail reject before changing the row, so those entries remain reviewable.
+
+No-change inspections on issued or paid-and-current sources do not calculate a new amount at the current card. An unrelated later rate-card increase cannot make those inspections fail while their pinned quote remains in force.
+
 ---
 
 ## 5. Manual payment correction (QRIS, v1)
@@ -119,17 +133,28 @@ Payments are recorded **manually** by the admin against an issued quote.
 
 > **Pricing note (byte-based pricing v4):** since migration `0009_v4_rate_card.sql`, quotes price at the **v4 rate card** (v3's rates halved: photos 12/25/50, video Rp 20/min, ceiling Rp 1.500/GB, brackets Rp 6.000/3.000/2.000/750 per GB) — amount = items + bytes (fixed fee removed; the panel and payment dialog show this breakdown; the total is what must be paid). The v3 card (photos 25/50/100, Rp 40/min, brackets 12.000/6.000/4.000/1.500, migration 0008), the v2 card (fee 50.000, 15 GB free band, migration 0005), and the v1 zero-fill remain as pinned history. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
 
-**Normal flow:**
+**Normal flow (automatic quotation):**
 
-1. Inspect the source to completion (so the ledger is current).
-2. Open the source's **Billing** panel → **Create quote** → **Issue**.
-3. When the customer pays, click **Record payment**, enter the **exact quote amount** (whole IDR) and an optional note. The amount is validated to equal the quote; the quote flips to `paid` and the source becomes `billing_ok`.
+1. Submit the source; the first inspection pass walks the folder and meters the ledger.
+2. When a pass completes, the system prices the source **automatically** — an `issued` quote appears in the Billing panel with no admin action. (The manual create/issue endpoints still exist, **recovery-only**; see §5a.)
+3. If entries are still `pending_metadata`, the source is **held** for up to **24 hours** from the pass-start cursor (panel: "Being measured — price follows metadata fill-in", naming the unresolved count and the hold bound). Metadata polling continues; at hold expiry the billable subset is priced as-is with the unresolved count audited.
+4. At most one automatic amount per source per **24-hour cooldown**. A ledger change inside the window marks the quote `stale` (or keeps a paid source `billing_unsettled`) and the re-price follows by itself after the cooldown; no payment is accepted in between.
+5. When the customer pays, click **Record payment**, enter the **exact quote amount** (whole IDR) and an optional note. The amount is validated to equal the quote; the quote flips to `paid` and the source becomes `billing_ok`.
+
+### 5a. Automatic-quotation states and remedies
+
+- **Held past the 24h bound with pending still nonzero:** this resolves itself — the next advance prices the billable subset as-is (the hold-expiry issue), so there is usually nothing to do. Where metadata is genuinely and permanently unavailable, the tool is the **recovery endpoint's `pending_metadata` override** (`POST /api/billing/sources/:id/quotes` with `overrides: ["pending_metadata"]`) — NOT Review, which by design rejects `pending_metadata` rows (`src/billing/quotes.ts`). Do not exclude or backfill a pending row; that operation cannot succeed. **The recovery endpoint creates a `draft`; finish the recovery explicitly:** issue it (`POST /api/billing/quotes/:id/issue`) or void it (`POST /api/billing/quotes/:id/void`) once the metadata turns out to be recoverable after all. Within the 7-day poll window this is optional — the automatic path voids the draft and issues on its own — but past that window nothing claims the source while the draft is active, so the manual issue/void is the only exit from a draft-blocked source.
+- **Cooldown-suppressed (a stale quote, or paid + billing_unsettled):** temporarily not payable by design. The panel shows "ledger changed — updated price to follow" with no payment action. Once the cooldown elapses, the next eligible cron advance can price it. Pending entries use the poll tier within seven days; zero-pending sources use database-only reissue. **At and after seven days, outstanding pricing uses database-only reissue even if metadata remains pending.** The cutoff stops Drive calls, not the replacement bill. Higher-priority work can delay it. Do not bypass a normal cooldown with recovery.
+- **Growth on a settled source is NOT discovered automatically:** cron never re-walks a source that has completed a pass. The re-issue path completes a *suppressed* re-bill (late `pending_metadata` resolution inside the 7-day poll window) but does not *discover* growth. Discovering growth requires a new inspection pass — scheduled re-inspection is the deferred follow-up change.
+- **Completed billable source awaiting its first quote:** with no active quote and billing_ok unset, cron retries pricing. Pending entries use polling within seven days; a source with no pending entries or an expired polling window uses database-only pricing. A still-running tree pass must finish first. A recovery draft stays hidden in the panel and must be explicitly issued/voided when no poll or completing pass can replace it.
+- **Snapshot changed during pricing:** automatic pricing retries up to three times. Exhausted completion attempts keep the tree checkpoint for cron; historical quotes/amounts and the completion cursor are not partially changed.
 
 **Corrections:**
 
-- **Wrong amount recorded:** The system only accepts the exact quote amount, so an off-amount payment is rejected. If a payment was recorded against the wrong quote entirely, void the quote (if not yet paid) or, if already paid, the operational fix is to void is not available — instead issue a corrective quote after the next inspection (which marks the gate unsettled on growth) and record the difference against the new quote.
-- **Source grew after payment:** A completed inspection that meters a new billable entry (or refreshes one) after the payment clears `billing_ok` and sets `billing_unsettled`. Issue a fresh quote for the delta and record the new payment to re-open the gate.
-- **Stale quote:** A quote goes `stale` if the ledger grew after it was issued. Stale quotes are unpayable — issue a fresh quote instead.
+- **Wrong amount attempted:** an off-amount payment is rejected; nothing is recorded. Enter only the exact amount on the current issued quote.
+- **Payment recorded against the wrong quote:** there is **no supported reversal, refund, transfer, or difference-only payment endpoint**. Paid quotes cannot be voided, and an unchanged billing_ok source cannot be re-quoted. Stop and reconcile with the operator; preserve the payment/audit history. Do not fabricate ledger growth or record a difference against a full quote.
+- **Source changed after payment:** every billable ledger-write transaction clears outdated coverage and sets billing_unsettled, including changes discovered before a pass completes and Review backfills. The next price covers the full current billable ledger at the current card, not a difference balance; the API accepts only that exact amount. Any credit/refund arrangement requires separate operator reconciliation.
+- **Stale quote:** a billable-content change invalidates it in the same transaction as the ledger write. Same-second changes and removals from the billable subset count; excluding an already non-billable needs-review row does not. Replacement voids the old stale row without changing its frozen amount.
 
 **If Google reprices Google One:** the tier constants (capacities and monthly prices, currently the July 2026 Indonesian lineup — Free 15 GB Rp 0, 30 GB Rp 14.500, 100 GB Rp 32.000, 400 GB Rp 75.000, 2 TB Rp 158.000, 5 TB Rp 309.000) live in **`src/billing/google-cost.ts` → `GOOGLE_ONE_TIERS`**. Update them there (a constants-only code change), adjust `docs/pricing-reference.md`'s provenance/as-of date, and re-run the tests.
 
@@ -141,5 +166,8 @@ All billing events (quote create/issue/void/stale, payments, gate set/clear) are
 - **One ledger entry per file per source** — insert-only except the named update exceptions; pricing columns (`width`, `height`, `duration_ms`) are the source of truth.
 - **At most one active quote** (`draft`/`issued`) per source — enforced by a partial unique index.
 - **`billing_ok`** is set only by an accepted payment; cleared by a coverage violation or a cancel-then-reopen. **`billing_unsettled`** is set on any post-payment clear and cleared only by a payment.
-- **Cron:** every 5 minutes, at most ONE source advances (oldest claimable first) — `[triggers] crons = ["*/5 * * * *"]`.
-- **Per-invocation budget:** ≤5 Drive pages, total subrequests ≤50.
+- **Cron:** every 5 minutes, at most one source by `(priority, updated_at ASC)`: released/expired running work, first pass, metadata poll, database-only pricing. Fairness is within a tier; higher tiers may delay lower ones. No scheduled re-walk of settled sources.
+- **Per-invocation budget:** ≤5 listing pages or up to 35 pending gets; total Drive + D1 + KV subrequests ≤50, including token mint, entry-point session/selection reads, and bounded pricing retries.
+- **Consistency:** ledger revision changes and quote/paid-coverage invalidation share a transaction. Pricing and payment recheck the revision at commit. URL reset and ledger deletion are one guarded transaction; cancelled sources cannot bypass rebilling through an intermediate status.
+- **Review during inspection:** a concurrent backfill can make the current listing response obsolete. The invocation checkpoints that same page and reports "Ledger changed during listing — continue to retry the page"; cron/Continue re-fetches it. The admin's supplied dimensions are not overwritten and the completed-pass cursor does not advance on the conflict.
+- **Customer billing:** refreshes after submissions and on visible background/focus events. A failed read remains an error with Retry and does not become an empty bill list.

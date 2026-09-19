@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import type { CustomerBillingEntry, Me, MySource } from "../api";
 import { api, ApiError } from "../api";
+import { createBillingRefresh, watchBillingRefresh } from "../billing-refresh";
 
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -56,6 +57,7 @@ function BillingStateBadge({ state }: { state: CustomerBillingEntry["state"] }) 
 export function DashboardPage({ me, onLogout }: Props) {
   const [sources, setSources] = useState<MySource[] | null>(null);
   const [billing, setBilling] = useState<CustomerBillingEntry[] | null>(null);
+  const [billingError, setBillingError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [url, setUrl] = useState("");
@@ -64,21 +66,27 @@ export function DashboardPage({ me, onLogout }: Props) {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const [billingRefresh] = useState(() => createBillingRefresh(
+    () => api.myBilling(),
+    (res) => setBilling(res.entries),
+    setBillingError,
+  ));
+  const refreshBilling = billingRefresh.refresh;
+
   useEffect(() => {
     api
       .mySources()
       .then((res) => setSources(res.sources))
       .catch(() => setError("Could not load your shared folders"));
-    api
-      .myBilling()
-      .then((res) => setBilling(res.entries))
-      .catch(() => setBilling([]));
   }, []);
+
+  useEffect(() => watchBillingRefresh(refreshBilling, document, window), [refreshBilling]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
     setSubmitting(true);
+    let submitted = false;
     try {
       const created = await api.submitSource({
         url: url.trim(),
@@ -89,11 +97,13 @@ export function DashboardPage({ me, onLogout }: Props) {
       setUrl("");
       setTitle("");
       setNote("");
+      submitted = true;
     } catch (err) {
       setSubmitError(err instanceof ApiError ? err.message : "Could not submit your folder link");
     } finally {
       setSubmitting(false);
     }
+    if (submitted) void billingRefresh.afterSubmission();
   };
 
   return (
@@ -205,7 +215,13 @@ export function DashboardPage({ me, onLogout }: Props) {
 
         <section>
           <h2 className="mb-3 text-base font-semibold text-foreground">Billing</h2>
-          {billing === null && <p className="text-sm text-muted-foreground">Loading…</p>}
+          {billingError && (
+            <div className="mb-3 flex items-center gap-3">
+              <FieldError>{billingError}</FieldError>
+              <Button variant="outline" onPress={() => { void refreshBilling(); }}>Retry</Button>
+            </div>
+          )}
+          {billing === null && !billingError && <p className="text-sm text-muted-foreground">Loading…</p>}
           {billing !== null && billing.length === 0 && (
             <p className="text-sm text-muted-foreground">
               Nothing to bill yet — your shared folders will appear here once a quote is prepared.

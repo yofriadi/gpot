@@ -11,10 +11,18 @@
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
-import { quotes, rateCards } from "../db/schema";
-import { computeQuoteTotals, type RateCardPrices } from "./pricing";
+import { rateCards } from "../db/schema";
+import {
+  computeQuotePrice,
+  parseItemBreakdown,
+  PricingError,
+  type RateCardPrices,
+  type QuoteItemBreakdown,
+  type PriceableEntry,
+} from "./pricing";
 import { googleCostReference, breakevenMonths, GOOGLE_COST_LABEL } from "./google-cost";
-import { stamp } from "./inspection";
+import { stamp, stampHoursBefore } from "./time";
+import { deriveQuotationState } from "./quotation-state";
 
 export class BillingError extends Error {
   constructor(
@@ -29,6 +37,52 @@ export class BillingError extends Error {
 const conflict = (m: string) => new BillingError(409, m);
 const badRequest = (m: string) => new BillingError(400, m);
 const notFound = (m: string) => new BillingError(404, m);
+
+// ---------------------------------------------------------------------------
+// Billing policy constants (add-automatic-quotation)
+//
+// These are CODE, not rate-card columns, because they are not prices. A rate
+// card is an append-only record of what the customer was charged, and every
+// column on it is an input to an amount — `bytes_bracket_1..3_gb` look like
+// policy but ARE rate-card data, because moving a bracket bound changes what
+// a quote costs, and an issued quote must keep reproducing its own amount
+// from its own pinned version forever.
+//
+// The three constants below change no amount. They decide WHEN a price is
+// computed and how often. Re-timing them must apply to every source at once
+// (including sources already quoted), which is exactly what a version-pinned
+// column cannot do: a source pinned to v4 would keep the old timing.
+// ---------------------------------------------------------------------------
+
+/**
+ * Bounded wait for `pending_metadata` rows before pricing anyway.
+ *
+ * Anchored to the completed-pass CURSOR (`last_completed_inspection_at`,
+ * which is the pass START time), never to the completion timestamp: a large
+ * tree takes many chunked invocations, and anchoring to completion would
+ * restart the hold on every pass and let a source with one permanently
+ * pending row never get billed.
+ */
+export const QUOTATION_HOLD_HOURS = 24;
+
+/**
+ * At most one automatic amount per source per window. A source whose ledger
+ * keeps moving would otherwise be re-priced on every pass, presenting the
+ * customer a new number before they could pay the previous one.
+ */
+export const QUOTE_REISSUE_COOLDOWN_HOURS = 24;
+
+/**
+ * How long a source stays claimable by cron for metadata polling (7 days).
+ * Drive populates video metadata lazily but not indefinitely. This cutoff
+ * stops Drive calls, not outstanding pricing: a suppressed replacement or
+ * missing first quote can still issue the known subset through database-only
+ * pricing. Unchanged issued/paid quotes are never repriced at the cutoff.
+ */
+export const QUOTATION_POLL_WINDOW_HOURS = 168;
+
+/** Bound retries when the ledger or current card changes during pricing. */
+export const MAX_PRICING_ATTEMPTS = 3;
 
 export type QuoteOverride = "no_completed_pass" | "no_billable_entries" | "pending_metadata";
 const OVERRIDES: QuoteOverride[] = ["no_completed_pass", "no_billable_entries", "pending_metadata"];
@@ -59,6 +113,8 @@ interface RawQuote {
   issued_at: string | null;
   paid_at: string | null;
   overrides: string | null;
+  item_breakdown_json: string | null;
+  ledger_revision: number | null;
 }
 interface RawLedger {
   id: number;
@@ -75,6 +131,7 @@ interface RawLedger {
   needs_review: number;
   excluded: number;
   metered_at: string;
+  revision: number;
 }
 
 function esc(value: string): string {
@@ -94,13 +151,14 @@ function auditInsert(
   // `null` means "use the rowid of the immediately preceding INSERT in this
   // D1 batch" (create paths where the id does not exist yet — the audit and
   // the INSERT share one transaction, so this is race-free).
-  const entity =
-    entityId === null ? "CAST(last_insert_rowid() AS TEXT)" : esc(String(entityId));
+  const entity = entityId === null ? "CAST(last_insert_rowid() AS TEXT)" : `'${esc(String(entityId))}'`;
   const body = onlyWhenChanged
     ? `SELECT ${actorId}, '${action}', '${entityType}', ${entity}, '${detailJson}' WHERE changes() > 0`
     : `VALUES (${actorId}, '${action}', '${entityType}', ${entity}, '${detailJson}')`;
   return d.run(
-    sql.raw(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail) ${body}`),
+    sql.raw(
+      `INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail) ${body}`,
+    ),
   ) as unknown as BatchItem<"sqlite">;
 }
 
@@ -134,7 +192,16 @@ export async function ledgerSummary(d1: D1Database, sourceId: number) {
       bytes: number;
     }>();
   return (
-    row ?? { total: 0, pending: 0, needs_review: 0, excluded: 0, billable: 0, photos: 0, videos: 0, bytes: 0 }
+    row ?? {
+      total: 0,
+      pending: 0,
+      needs_review: 0,
+      excluded: 0,
+      billable: 0,
+      photos: 0,
+      videos: 0,
+      bytes: 0,
+    }
   );
 }
 
@@ -155,35 +222,13 @@ async function requireSource(d1: D1Database, sourceId: number) {
     folders_walked: number;
     lease_expires_at: string | null;
     cancelled_at: string | null;
+    ledger_revision: number;
   };
 }
 
-export async function currentRateCard(d1: D1Database) {
-  const card = await d1
-    .prepare("SELECT * FROM rate_cards ORDER BY version DESC LIMIT 1")
-    .first<{
-      version: number;
-      photo_bucket_1_idr: number;
-      photo_bucket_2_idr: number;
-      photo_bucket_3_idr: number;
-      video_per_minute_idr: number;
-      fixed_job_fee_idr: number;
-      video_ceiling_per_gb_idr: number;
-      bytes_free_gb: number;
-      bytes_bracket_1_gb: number;
-      bytes_bracket_2_gb: number;
-      bytes_bracket_3_gb: number;
-      bytes_rate_1_idr: number;
-      bytes_rate_2_idr: number;
-      bytes_rate_3_idr: number;
-      bytes_rate_4_idr: number;
-      created_at: string;
-    }>();
-  if (!card) throw new BillingError(500, "No rate card seeded");
-  return card;
-}
-
-function cardPrices(card: {
+/** Every rate-card column a price calculation needs, in D1 snake_case. */
+interface RawRateCard {
+  version: number;
   photo_bucket_1_idr: number;
   photo_bucket_2_idr: number;
   photo_bucket_3_idr: number;
@@ -198,7 +243,33 @@ function cardPrices(card: {
   bytes_rate_2_idr: number;
   bytes_rate_3_idr: number;
   bytes_rate_4_idr: number;
-}): RateCardPrices {
+  created_at: string;
+}
+
+export async function currentRateCard(d1: D1Database) {
+  const card = await d1
+    .prepare("SELECT * FROM rate_cards ORDER BY version DESC LIMIT 1")
+    .first<RawRateCard>();
+  if (!card) throw new BillingError(500, "No rate card seeded");
+  return card;
+}
+
+/**
+ * The pinned card a quote was priced at. Every read of a quote's own version
+ * goes through here (never `currentRateCard`): an issued quote must keep
+ * reproducing its own amount from its own version forever, so substituting
+ * the latest card would misexplain a frozen total.
+ */
+export async function rateCardAtVersion(d1: D1Database, version: number) {
+  const card = await d1
+    .prepare("SELECT * FROM rate_cards WHERE version = ?")
+    .bind(version)
+    .first<RawRateCard>();
+  if (!card) throw new BillingError(500, `Pinned rate card version ${version} missing`);
+  return card;
+}
+
+function cardPrices(card: Omit<RawRateCard, "version" | "created_at">): RateCardPrices {
   return {
     photoBucket1Idr: card.photo_bucket_1_idr,
     photoBucket2Idr: card.photo_bucket_2_idr,
@@ -215,6 +286,401 @@ function cardPrices(card: {
     bytesRate3Idr: card.bytes_rate_3_idr,
     bytesRate4Idr: card.bytes_rate_4_idr,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Shared freeze path
+//
+// Every path that writes an amount — manual create, manual issue (recovery),
+// and the automatic pass-completion issue — goes through these helpers, so
+// the arithmetic and the freeze semantics exist once. Only the PREDICATES
+// (who may write, and when) differ per path; the writes do not.
+// ---------------------------------------------------------------------------
+
+interface FrozenPrice {
+  ledgerRevision: number;
+  totals: ReturnType<typeof computeQuotePrice>["totals"];
+  breakdown: QuoteItemBreakdown;
+  breakdownJson: string;
+}
+
+interface PricingInputs {
+  card: RawRateCard;
+  ledgerRevision: number;
+  pendingCount: number;
+  rows: PriceableEntry[];
+  skipPricing: boolean;
+}
+
+interface PricingSnapshot extends Omit<PricingInputs, "rows" | "skipPricing"> {
+  price: FrozenPrice;
+}
+
+/** Read the revision, card, quantities, and eligibility in one D1 transaction. */
+async function pricingInputs(
+  d1: D1Database,
+  sourceId: number,
+  pinnedVersion?: number,
+  backfill?: { id: number; entry: PriceableEntry },
+  skipPricingSql = "0",
+): Promise<PricingInputs> {
+  const result = await d1.batch([
+    d1.prepare(`SELECT ledger_revision, (${skipPricingSql}) AS skipPricing FROM links l WHERE l.id = ? AND l.type = 'source'`).bind(sourceId),
+    pinnedVersion === undefined
+      ? d1.prepare("SELECT * FROM rate_cards ORDER BY version DESC LIMIT 1")
+      : d1.prepare("SELECT * FROM rate_cards WHERE version = ?").bind(pinnedVersion),
+    d1.prepare(`SELECT id, mime, width, height, duration_ms AS durationMs, bytes,
+      pending_metadata AS pendingMetadata, needs_review AS needsReview, excluded
+      FROM ledger_entries WHERE source_link_id = ?`).bind(sourceId),
+  ]);
+  const source = result[0].results[0] as { ledger_revision: number; skipPricing: number } | undefined;
+  const card = result[1].results[0] as unknown as RawRateCard | undefined;
+  if (!source) throw notFound("Source link not found");
+  if (!card) throw new BillingError(500, "Pricing rate card missing");
+  const ledger = result[2].results as unknown as {
+    id: number; mime: string; width: number | null; height: number | null;
+    durationMs: number | null; bytes: number | null;
+    pendingMetadata: number; needsReview: number; excluded: number;
+  }[];
+  const rows: PriceableEntry[] = ledger.flatMap((r) =>
+    r.id !== backfill?.id && r.pendingMetadata === 0 && r.needsReview === 0 && r.excluded === 0 &&
+    r.width !== null && r.height !== null &&
+    (r.mime.startsWith("image/") || (r.mime.startsWith("video/") && r.durationMs !== null))
+      ? [{ mime: r.mime, width: r.width, height: r.height, durationMs: r.durationMs, bytes: r.bytes }]
+      : [],
+  );
+  if (backfill) rows.push(backfill.entry);
+  return {
+    card, rows, ledgerRevision: source.ledger_revision, skipPricing: source.skipPricing === 1,
+    pendingCount: ledger.filter((r) => r.pendingMetadata === 1).length,
+  };
+}
+
+function freezeInputs(inputs: PricingInputs): PricingSnapshot {
+  const { totals, breakdown } = computeQuotePrice(inputs.rows, cardPrices(inputs.card));
+  return {
+    ...inputs,
+    price: { ledgerRevision: inputs.ledgerRevision, totals, breakdown, breakdownJson: JSON.stringify(breakdown) },
+  };
+}
+
+async function freezePrice(
+  d1: D1Database, sourceId: number, pinnedVersion?: number,
+  backfill?: { id: number; entry: PriceableEntry },
+): Promise<PricingSnapshot> {
+  return freezeInputs(await pricingInputs(d1, sourceId, pinnedVersion, backfill));
+}
+
+/** Stable across all statements of a pricing batch, until its final lease release. */
+function snapshotGuardSql(
+  sourceId: number,
+  snapshot: Pick<PricingInputs, "card" | "ledgerRevision" | "pendingCount">,
+  currentCard: boolean,
+  leaseOwner?: string,
+): string {
+  return `EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId} AND l.type='source'
+    AND l.ledger_revision=${snapshot.ledgerRevision}
+    AND (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1)=${snapshot.pendingCount}
+    ${currentCard ? `AND ${snapshot.card.version}=(SELECT MAX(version) FROM rate_cards)` : ""}
+    ${leaseOwner ? `AND l.lease_owner='${esc(leaseOwner)}'` : ""})`;
+}
+
+function recoveryGuardSql(
+  sourceId: number,
+  snapshot: PricingSnapshot,
+  granted: (name: QuoteOverride) => boolean,
+  currentCard: boolean,
+): string {
+  return `${snapshotGuardSql(sourceId, snapshot, currentCard)} AND EXISTS (
+    SELECT 1 FROM links l WHERE l.id=${sourceId} AND l.billing_ok=0
+    ${granted("no_completed_pass") ? "" : "AND l.last_completed_inspection_at IS NOT NULL"}
+    ${granted("pending_metadata") ? "" : "AND NOT EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1)"}
+    ${granted("no_billable_entries") ? "" : `AND EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE})`})`;
+}
+
+/**
+ * Capture the void set INSIDE the replacement transaction, before changing it.
+ * The audit is also the exact set the next statement updates; a concurrent
+ * recovery draft before this batch cannot make its IDs disagree with the void.
+ */
+function voidPriorQuotes(
+  d: DB, actorId: number, sourceId: number, guard: string, reason: string, operationId: string,
+): BatchItem<"sqlite">[] {
+  return [
+    d.run(sql.raw(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
+      SELECT ${actorId}, 'quote.void', 'quote', '${sourceId}',
+        json_object('sourceId', ${sourceId}, 'reason', '${esc(reason)}',
+          'operationId', '${operationId}', 'voidedIds', json_group_array(id))
+      FROM (SELECT id FROM quotes WHERE source_link_id=${sourceId}
+        AND status IN ('draft','issued','stale') AND (${guard}) ORDER BY id)
+      HAVING COUNT(*) > 0`)) as unknown as BatchItem<"sqlite">,
+    d.run(sql.raw(`UPDATE quotes SET status='void'
+      WHERE source_link_id=${sourceId} AND status IN ('draft','issued','stale') AND (${guard})
+        AND id IN (SELECT value FROM json_each(${voidedIdsSql(sourceId, operationId)}))`)) as unknown as BatchItem<"sqlite">,
+  ];
+}
+
+function voidedIdsSql(sourceId: number, operationId: string): string {
+  return `COALESCE((SELECT json_extract(detail, '$.voidedIds') FROM audit_log
+    WHERE action='quote.void' AND entity_type='quote' AND entity_id='${sourceId}'
+      AND json_extract(detail, '$.operationId')='${operationId}' ORDER BY id DESC LIMIT 1), '[]')`;
+}
+
+/** Must immediately follow the replacement INSERT (changes/last_insert_rowid). */
+function replacementAudit(
+  d: DB, actorId: number, sourceId: number, action: "quote.issue" | "quote.create",
+  detail: Record<string, unknown>, operationId: string,
+): BatchItem<"sqlite"> {
+  return d.run(sql.raw(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail)
+    SELECT ${actorId}, '${action}', 'quote', CAST(last_insert_rowid() AS TEXT),
+      json_set('${esc(JSON.stringify(detail))}', '$.voidedIds', json(${voidedIdsSql(sourceId, operationId)}))
+    WHERE changes() > 0`)) as unknown as BatchItem<"sqlite">;
+}
+
+const FROZEN_COLUMNS = `photo_count, video_count, bytes, amount_idr, fixed_fee_idr,
+  items_idr, bytes_idr, item_breakdown_json, ledger_revision`;
+
+function frozenInsertValues(price: FrozenPrice): string {
+  const t = price.totals;
+  return `${t.photoCount}, ${t.videoCount}, ${t.bytes}, ${t.amountIdr}, ${t.fixedFeeIdr},
+    ${t.itemsIdr}, ${t.bytesIdr}, '${esc(price.breakdownJson)}', ${price.ledgerRevision}`;
+}
+
+function frozenColumnsSql(price: FrozenPrice): string {
+  const t = price.totals;
+  return `photo_count=${t.photoCount}, video_count=${t.videoCount}, bytes=${t.bytes},
+    amount_idr=${t.amountIdr}, fixed_fee_idr=${t.fixedFeeIdr}, items_idr=${t.itemsIdr},
+    bytes_idr=${t.bytesIdr}, item_breakdown_json='${esc(price.breakdownJson)}',
+    ledger_revision=${price.ledgerRevision}`;
+}
+
+function frozenColumnValues(price: FrozenPrice) {
+  const t = price.totals;
+  return {
+    photoCount: t.photoCount, videoCount: t.videoCount, bytes: t.bytes,
+    amountIdr: t.amountIdr, fixedFeeIdr: t.fixedFeeIdr, itemsIdr: t.itemsIdr, bytesIdr: t.bytesIdr,
+    itemBreakdownJson: price.breakdownJson, ledgerRevision: price.ledgerRevision,
+  };
+}
+
+function frozenAuditDetail(price: FrozenPrice): Record<string, unknown> {
+  return { ...frozenColumnValues(price), itemBreakdownJson: undefined, itemBreakdown: price.breakdown };
+}
+
+/** NULL revisions are legacy baseline zero; retain their timestamp safety check. */
+function quoteCoversLedgerSql(quote: string, source: string, timestamp: string): string {
+  return `COALESCE(${quote}.ledger_revision, 0) = ${source}.ledger_revision
+    AND (${quote}.ledger_revision IS NOT NULL OR NOT EXISTS (
+      SELECT 1 FROM ledger_entries le WHERE le.source_link_id=${source}.id
+        AND le.pending_metadata=0 AND le.needs_review=0 AND le.excluded=0
+        AND le.metered_at > ${timestamp}))`;
+}
+
+/** Same-second changes and billable removals also stale an active quote. */
+export function staleOnLedgerGrowthSql(sourceId: number, guard = "1"): string {
+  return `UPDATE quotes SET status='stale'
+    WHERE source_link_id=${sourceId} AND status IN ('draft','issued') AND (${guard})
+      AND EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId} AND (
+        COALESCE(quotes.ledger_revision, 0) < l.ledger_revision OR (
+          quotes.ledger_revision IS NULL AND EXISTS (SELECT 1 FROM ledger_entries le
+            WHERE le.source_link_id=l.id AND le.pending_metadata=0 AND le.needs_review=0
+              AND le.excluded=0 AND le.metered_at > COALESCE(quotes.issued_at, quotes.created_at)))))`;
+}
+
+export function staleOnLedgerGrowthBatch(
+  d: DB, actorId: number, sourceId: number, route: string, guard = "1",
+): BatchItem<"sqlite">[] {
+  return [
+    d.run(sql.raw(staleOnLedgerGrowthSql(sourceId, guard))) as unknown as BatchItem<"sqlite">,
+    auditInsert(d, actorId, "quote.stale", "quote", sourceId,
+      { sourceId, reason: `ledger change (${route})` }, true),
+  ];
+}
+
+function paidCoverageSql(source: string): string {
+  return `EXISTS (SELECT 1 FROM quotes q WHERE q.id=(
+    SELECT qp.id FROM quotes qp WHERE qp.source_link_id=${source}.id AND qp.status='paid'
+    ORDER BY (SELECT MAX(p.id) FROM payments p WHERE p.quote_id=qp.id) DESC,
+      qp.paid_at DESC, qp.id DESC LIMIT 1
+  ) AND ${quoteCoversLedgerSql("q", source, "COALESCE(q.paid_at, q.issued_at, q.created_at)")})`;
+}
+
+/** Append to EVERY ledger-write batch, not just to pass completion. */
+export function ledgerInvalidationBatch(
+  d: DB, actorId: number, sourceId: number, route: string, guard = "1",
+): BatchItem<"sqlite">[] {
+  return [
+    ...staleOnLedgerGrowthBatch(d, actorId, sourceId, route, guard),
+    d.run(sql.raw(`UPDATE links SET billing_ok=0, billing_unsettled=1, updated_at=datetime('now')
+      WHERE id=${sourceId} AND billing_ok=1 AND (${guard})
+        AND NOT (${paidCoverageSql("links")})`)) as unknown as BatchItem<"sqlite">,
+    auditInsert(d, actorId, "gate.clear", "link", sourceId,
+      { reason: `coverage violation (${route})` }, true),
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// Automatic issuing (design D3): five predicates, one guarded SQL write
+// ---------------------------------------------------------------------------
+
+/** What caused an automatic issue attempt (the audit `trigger` detail). */
+export type AutoIssueTrigger = "auto" | "hold_expiry" | "cooldown_release" | "pending_drain";
+
+/**
+ * Discriminated outcome of an automatic issue attempt (task 2.6). Every
+ * manual *error* is an automatic *no-op*: these labels exist for diagnosis
+ * and reporting ONLY — the write decision is made entirely by the guarded
+ * SQL below, never by reading this back.
+ */
+export type AutoIssueResult =
+  | { result: "issued"; quoteId: number; amountIdr: number; unresolvedCount: number }
+  | { result: "held"; pendingCount: number; holdBound: string }
+  | { result: "suppressed:cooldown" }
+  | { result: "noop:empty" }
+  | { result: "noop:active_quote" }
+  | { result: "noop:billing_ok" }
+  | { result: "noop:not_inspected" }
+  | { result: "noop:cancelled" }
+  | { result: "retry:concurrent_change" };
+
+export interface AutoIssueOptions {
+  nowMs: number;
+  actor: BillingActor;
+  trigger: AutoIssueTrigger;
+  leaseOwner?: string;
+  /** Pass-start cursor installed by the enclosing completion transaction. */
+  completedCursor?: string;
+  /** Inspection accounts for every attempt, including retries. */
+  onSubrequests?: (count: number) => void;
+}
+
+/** Eligibility is evaluated after invalidation and cursor advancement, in SQL. */
+function autoIssueGuardSql(
+  holdBoundIso: string, cooldownBoundIso: string,
+  projection: { cursor?: string; projectInvalidation?: boolean } = {},
+): string {
+  const cursor = projection.cursor === undefined ? "l.last_completed_inspection_at" : `'${esc(projection.cursor)}'`;
+  return `l.type='source' AND (l.status IS NULL OR l.status != 'cancelled')
+    AND ${cursor} IS NOT NULL
+    AND EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE})
+    AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued'
+      ${projection.projectInvalidation ? `AND ${quoteCoversLedgerSql("q", "l", "COALESCE(q.issued_at, q.created_at)")}` : ""})
+    AND (l.billing_ok=0 ${projection.projectInvalidation ? `OR NOT (${paidCoverageSql("l")})` : ""})
+    AND (NOT EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1)
+      OR ${cursor} <= '${holdBoundIso}')
+    AND COALESCE((SELECT MAX(q.issued_at) FROM quotes q
+      WHERE q.source_link_id=l.id AND q.status != 'void'), '') <= '${cooldownBoundIso}'`;
+}
+
+function autoIssueStatements(
+  d: DB, sourceId: number, opts: AutoIssueOptions, snapshot: PricingSnapshot, guardSql: string,
+ ): BatchItem<"sqlite">[] {
+  const { card, price, pendingCount } = snapshot;
+  const operationId = crypto.randomUUID();
+  const nowIso = stamp(opts.nowMs);
+  const eligibility = autoIssueGuardSql(
+    stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS),
+    stampHoursBefore(opts.nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
+  );
+  const guard = `${guardSql} AND EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId} AND ${eligibility})`;
+  const trigger = pendingCount > 0 ? "hold_expiry"
+    : opts.trigger === "hold_expiry" ? "pending_drain" : opts.trigger;
+  return [
+    ...voidPriorQuotes(d, opts.actor.id, sourceId, guard,
+      `superseded by automatic issue (${trigger})`, operationId),
+    d.all<{ id: number; amountIdr: number }>(sql.raw(`
+      INSERT INTO quotes (source_link_id, rate_card_version, ${FROZEN_COLUMNS}, status, issued_at)
+      SELECT ${sourceId}, ${card.version}, ${frozenInsertValues(price)}, 'issued', '${nowIso}'
+      WHERE ${guard} RETURNING id, amount_idr AS amountIdr
+    `)) as unknown as BatchItem<"sqlite">,
+    replacementAudit(d, opts.actor.id, sourceId, "quote.issue", {
+      trigger, sourceId, rateCardVersion: card.version, ...frozenAuditDetail(price),
+      unresolvedCount: pendingCount,
+    }, operationId),
+  ];
+}
+
+export interface AutoIssuePlan {
+  /** Put this check first; a failed attempt must leave ALL completion writes untouched. */
+  check: BatchItem<"sqlite">;
+  guardSql: string;
+  items: BatchItem<"sqlite">[];
+  insertIndex: number;
+  label: (insertResult: unknown) => Promise<AutoIssueResult>;
+}
+
+/** One snapshot subrequest, one commit, and at most one diagnostic read. */
+export async function planAutoIssue(
+  d1: D1Database, sourceId: number, opts: AutoIssueOptions,
+ ): Promise<AutoIssuePlan> {
+  const d = drizzle(d1);
+  opts.onSubrequests?.(1);
+  // Project only the invalidation/cursor writes that precede automatic issue.
+  // A skipped calculation is safe only while the same SQL no-op predicate still
+  // holds INSIDE every completion statement; a concurrent void/payment is retried.
+  const skipSql = `NOT (${autoIssueGuardSql(
+    stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS),
+    stampHoursBefore(opts.nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
+    { cursor: opts.completedCursor, projectInvalidation: true },
+  )})`;
+  const inputs = await pricingInputs(d1, sourceId, undefined, undefined, skipSql);
+  const snapshot = inputs.skipPricing ? null : freezeInputs(inputs);
+  const guardSql = `${snapshotGuardSql(sourceId, inputs, true, opts.leaseOwner)}
+    AND EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId} AND (l.status IS NULL OR l.status != 'cancelled')
+      ${inputs.skipPricing ? `AND (${skipSql})` : ""})`;
+  const check = d.get<{ matched: number; cancelled: number }>(sql.raw(`SELECT
+    CASE WHEN ${guardSql} THEN 1 ELSE 0 END AS matched,
+    EXISTS (SELECT 1 FROM links WHERE id=${sourceId} AND status='cancelled') AS cancelled`)) as unknown as BatchItem<"sqlite">;
+  const items = snapshot ? autoIssueStatements(d, sourceId, opts, snapshot, guardSql) : [];
+  const holdBoundIso = stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS);
+  const label = async (insertResult: unknown): Promise<AutoIssueResult> => {
+    const inserted = (insertResult as { id: number; amountIdr: number }[] | undefined)?.[0];
+    if (inserted) return {
+      result: "issued", quoteId: inserted.id, amountIdr: inserted.amountIdr,
+      unresolvedCount: inputs.pendingCount,
+    };
+    const r = await d1.prepare(`SELECT l.status, l.billing_ok AS billingOk,
+      l.last_completed_inspection_at AS cursor,
+      (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE}) AS billable,
+      (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1) AS pending,
+      (SELECT COUNT(*) FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued') AS activeIssued
+      FROM links l WHERE l.id=?`).bind(sourceId).first<{
+        status: string | null; billingOk: number; cursor: string | null;
+        billable: number; pending: number; activeIssued: number;
+      }>();
+    opts.onSubrequests?.(1);
+    if (r?.status === "cancelled") return { result: "noop:cancelled" };
+    if (!r || r.billable === 0) return { result: "noop:empty" };
+    if (r.activeIssued > 0) return { result: "noop:active_quote" };
+    if (r.billingOk === 1) return { result: "noop:billing_ok" };
+    if (r.cursor === null) return { result: "noop:not_inspected" };
+    if (r.pending > 0 && r.cursor > holdBoundIso) return {
+      result: "held", pendingCount: r.pending,
+      holdBound: new Date(Date.parse(r.cursor.replace(" ", "T") + "Z") + QUOTATION_HOLD_HOURS * 3_600_000).toISOString(),
+    };
+    return { result: "suppressed:cooldown" };
+  };
+  return { check, guardSql, items, insertIndex: snapshot ? 2 : -1, label };
+}
+
+/** Snapshot conflicts retry without voiding a quote or partially committing billing changes. */
+export async function autoIssueQuote(
+  d1: D1Database, sourceId: number, opts: AutoIssueOptions,
+ ): Promise<AutoIssueResult> {
+  const d = drizzle(d1);
+  for (let attempt = 0; attempt < MAX_PRICING_ATTEMPTS; attempt += 1) {
+    const plan = await planAutoIssue(d1, sourceId, opts);
+    const batch = [plan.check, ...ledgerInvalidationBatch(d, opts.actor.id, sourceId, opts.trigger, plan.guardSql)];
+    const issueOffset = batch.length;
+    batch.push(...plan.items);
+    const results = await runBatch(d, batch);
+    opts.onSubrequests?.(1);
+    if ((results[0] as { cancelled: number }).cancelled === 1) return { result: "noop:cancelled" };
+    if ((results[0] as { matched: number }).matched === 1) {
+      return plan.label(results[issueOffset + plan.insertIndex]);
+    }
+  }
+  return { result: "retry:concurrent_change" };
 }
 
 // ---------------------------------------------------------------------------
@@ -266,69 +732,21 @@ export async function createQuote(
     throw conflict("No billable ledger entries to quote (or override)");
   }
 
-  const card = await currentRateCard(d1);
-  const rows = await d1
-    .prepare(
-      `SELECT mime, width, height, duration_ms AS durationMs, bytes FROM ledger_entries
-       WHERE source_link_id = ? AND ${BILLABLE}`,
-    )
-    .bind(sourceId)
-    .all<{
-      mime: string;
-      width: number | null;
-      height: number | null;
-      durationMs: number | null;
-      bytes: number | null;
-    }>();
-  const priceable = rows.results.filter(
-    (r): r is { mime: string; width: number; height: number; durationMs: number | null; bytes: number | null } =>
-      r.width !== null && r.height !== null && (r.mime.startsWith("image/") || r.durationMs !== null),
-  );
-  const totals = computeQuoteTotals(priceable, cardPrices(card));
-
-  // Single-active rule: a new quote voids any prior draft/issued/stale quote;
-  // the partial unique index is the race backstop.
-  const prior = await d1
-    .prepare("SELECT id FROM quotes WHERE source_link_id = ? AND status IN ('draft','issued','stale')")
-    .bind(sourceId)
-    .all<{ id: number }>();
-  const voidedIds = prior.results.map((r) => r.id);
-
+  const snapshot = await freezePrice(d1, sourceId);
+  const { card, price } = snapshot;
+  const operationId = crypto.randomUUID();
+  const guard = recoveryGuardSql(sourceId, snapshot, (name) => overrides.includes(name), true);
+  const overrideSql = overrides.length > 0 ? `'${esc(JSON.stringify(overrides))}'` : "NULL";
   const batch: BatchItem<"sqlite">[] = [
-    d.run(
-      sql.raw(
-        `UPDATE quotes SET status='void' WHERE source_link_id=${sourceId} AND status IN ('draft','issued','stale')`,
-      ),
-    ) as unknown as BatchItem<"sqlite">,
-    d.insert(quotes).values({
-      sourceLinkId: sourceId,
-      rateCardVersion: card.version,
-      photoCount: totals.photoCount,
-      videoCount: totals.videoCount,
-      bytes: totals.bytes,
-      amountIdr: totals.amountIdr,
-      // Component breakdown (amount_idr = fixed + items + bytes; the total
-      // stays authoritative for payment matching).
-      fixedFeeIdr: totals.fixedFeeIdr,
-      itemsIdr: totals.itemsIdr,
-      bytesIdr: totals.bytesIdr,
-      status: "draft",
-      overrides: overrides.length > 0 ? JSON.stringify(overrides) : null,
-    }).returning() as unknown as BatchItem<"sqlite">,
-    auditInsert(d, actor.id, "quote.create", "quote", null, {
-      sourceId,
-      rateCardVersion: card.version,
-      photoCount: totals.photoCount,
-      videoCount: totals.videoCount,
-      bytes: totals.bytes,
-      amountIdr: totals.amountIdr,
-      fixedFeeIdr: totals.fixedFeeIdr,
-      itemsIdr: totals.itemsIdr,
-      bytesIdr: totals.bytesIdr,
-      voidedIds,
-      overrides,
+    ...voidPriorQuotes(d, actor.id, sourceId, guard, "superseded by recovery draft", operationId),
+    d.all<RawQuote>(sql.raw(`INSERT INTO quotes (source_link_id, rate_card_version,
+      ${FROZEN_COLUMNS}, status, overrides)
+      SELECT ${sourceId}, ${card.version}, ${frozenInsertValues(price)}, 'draft', ${overrideSql}
+      WHERE ${guard} RETURNING *`)) as unknown as BatchItem<"sqlite">,
+    replacementAudit(d, actor.id, sourceId, "quote.create", {
+      sourceId, rateCardVersion: card.version, ...frozenAuditDetail(price), overrides,
       warnings: { needsReview: summary.needs_review, excluded: summary.excluded },
-    }),
+    }, operationId),
   ];
   let results: unknown[];
   try {
@@ -339,9 +757,13 @@ export async function createQuote(
     }
     throw err;
   }
-  const createdRows = results[1] as (typeof quotes.$inferSelect)[] | undefined;
-  const quote = createdRows?.[0];
-  if (!quote) throw new BillingError(500, "Quote insert failed");
+  const created = (results[2] as RawQuote[] | undefined)?.[0];
+  if (!created) throw conflict("Pricing inputs or source state changed — retry");
+  const quote = {
+    id: created.id, sourceLinkId: sourceId, rateCardVersion: card.version,
+    ...frozenColumnValues(price), status: "draft" as const, overrides: created.overrides,
+    createdAt: created.created_at, issuedAt: created.issued_at, paidAt: created.paid_at,
+  };
   return {
     quote,
     warnings: {
@@ -396,7 +818,8 @@ export async function issueQuote(
   if (q.overrides) {
     try {
       const parsed = JSON.parse(q.overrides) as unknown;
-      if (Array.isArray(parsed)) createdOverrides = parsed.filter((x): x is string => typeof x === "string");
+      if (Array.isArray(parsed))
+        createdOverrides = parsed.filter((x): x is string => typeof x === "string");
     } catch {
       /* ignore malformed overrides */
     }
@@ -420,45 +843,11 @@ export async function issueQuote(
     throw conflict("No billable ledger entries to quote (or override)");
   }
 
-  // Freeze totals at the pinned rate-card version.
-  const card = await d1
-    .prepare("SELECT * FROM rate_cards WHERE version = ?")
-    .bind(q.rate_card_version)
-    .first<{
-      photo_bucket_1_idr: number;
-      photo_bucket_2_idr: number;
-      photo_bucket_3_idr: number;
-      video_per_minute_idr: number;
-      fixed_job_fee_idr: number;
-      video_ceiling_per_gb_idr: number;
-      bytes_free_gb: number;
-      bytes_bracket_1_gb: number;
-      bytes_bracket_2_gb: number;
-      bytes_bracket_3_gb: number;
-      bytes_rate_1_idr: number;
-      bytes_rate_2_idr: number;
-      bytes_rate_3_idr: number;
-      bytes_rate_4_idr: number;
-    }>();
-  if (!card) throw new BillingError(500, "Pinned rate card version missing");
-  const rows = await d1
-    .prepare(
-      `SELECT mime, width, height, duration_ms AS durationMs, bytes FROM ledger_entries
-       WHERE source_link_id = ? AND ${BILLABLE}`,
-    )
-    .bind(q.source_link_id)
-    .all<{
-      mime: string;
-      width: number | null;
-      height: number | null;
-      durationMs: number | null;
-      bytes: number | null;
-    }>();
-  const priceable = rows.results.filter(
-    (r): r is { mime: string; width: number; height: number; durationMs: number | null; bytes: number | null } =>
-      r.width !== null && r.height !== null && (r.mime.startsWith("image/") || r.durationMs !== null),
-  );
-  const totals = computeQuoteTotals(priceable, cardPrices(card));
+  // Recovery keeps its draft's pinned card; quantities and revision are re-frozen.
+  const snapshot = await freezePrice(d1, q.source_link_id, q.rate_card_version);
+  const { price } = snapshot;
+  const totals = price.totals;
+  const guard = recoveryGuardSql(q.source_link_id, snapshot, granted, false);
 
   const nowIso = stamp(nowMs);
   // Atomic issue-and-audit in one batch; the audit chains to the conditional
@@ -466,10 +855,8 @@ export async function issueQuote(
   const results = await runBatch(d, [
     d.run(
       sql.raw(
-        `UPDATE quotes SET status='issued', issued_at='${nowIso}', photo_count=${totals.photoCount},
-           video_count=${totals.videoCount}, bytes=${totals.bytes}, amount_idr=${totals.amountIdr},
-           fixed_fee_idr=${totals.fixedFeeIdr}, items_idr=${totals.itemsIdr}, bytes_idr=${totals.bytesIdr}
-         WHERE id=${quoteId} AND status='draft'`,
+        `UPDATE quotes SET status='issued', issued_at='${nowIso}', ${frozenColumnsSql(price)}
+         WHERE id=${quoteId} AND status='draft' AND (${guard})`,
       ),
     ) as unknown as BatchItem<"sqlite">,
     auditInsert(
@@ -480,13 +867,7 @@ export async function issueQuote(
       quoteId,
       {
         sourceId: q.source_link_id,
-        amountIdr: totals.amountIdr,
-        photoCount: totals.photoCount,
-        videoCount: totals.videoCount,
-        bytes: totals.bytes,
-        fixedFeeIdr: totals.fixedFeeIdr,
-        itemsIdr: totals.itemsIdr,
-        bytesIdr: totals.bytesIdr,
+        ...frozenAuditDetail(price),
         // Overrides honored at issue time (explicit or persisted from the
         // draft's creation) — the spec requires every override audit-logged.
         overrides: {
@@ -512,6 +893,8 @@ export async function issueQuote(
     fixed_fee_idr: totals.fixedFeeIdr,
     items_idr: totals.itemsIdr,
     bytes_idr: totals.bytesIdr,
+    item_breakdown_json: price.breakdownJson,
+    ledger_revision: price.ledgerRevision,
   };
 }
 
@@ -553,8 +936,8 @@ export async function recordPayment(
   nowMs: number,
 ) {
   const d = drizzle(d1);
-  if (typeof amountIdr !== "number" || !Number.isInteger(amountIdr) || amountIdr < 0) {
-    throw badRequest("amount_idr must be a non-negative integer");
+  if (typeof amountIdr !== "number" || !Number.isSafeInteger(amountIdr) || amountIdr < 0) {
+    throw badRequest("amount_idr must be a non-negative safe integer");
   }
   let paymentNote: string | null = null;
   if (note !== undefined && note !== null && note !== "") {
@@ -566,13 +949,17 @@ export async function recordPayment(
   if (!quote) throw notFound("Quote not found");
   const q = quote as unknown as RawQuote;
   if (q.status === "stale") {
-    throw conflict("This quote is stale (the ledger grew after it was issued) — issue a fresh quote");
+    throw conflict(
+      "This quote is stale (the ledger grew after it was issued) — issue a fresh quote",
+    );
   }
   if (q.status !== "issued") {
     throw conflict(`Only issued quotes are payable (status: ${q.status})`);
   }
   if (q.amount_idr !== amountIdr) {
-    throw conflict(`Payment amount must equal the quote amount (Rp ${q.amount_idr.toLocaleString("id-ID")})`);
+    throw conflict(
+      `Payment amount must equal the quote amount (Rp ${q.amount_idr.toLocaleString("id-ID")})`,
+    );
   }
 
   const nowIso = stamp(nowMs);
@@ -586,7 +973,10 @@ export async function recordPayment(
     // [0] accept the payment (single conditional UPDATE).
     d.run(
       sql.raw(
-        `UPDATE quotes SET status='paid', paid_at='${nowIso}' WHERE id=${quoteId} AND status='issued' AND amount_idr=${amountIdr}`,
+        `UPDATE quotes SET status='paid', paid_at='${nowIso}'
+         WHERE id=${quoteId} AND status='issued' AND amount_idr=${amountIdr}
+           AND EXISTS (SELECT 1 FROM links l WHERE l.id=quotes.source_link_id
+             AND ${quoteCoversLedgerSql("quotes", "l", "COALESCE(quotes.issued_at, quotes.created_at)")})`,
       ),
     ) as unknown as BatchItem<"sqlite">,
     // [1] record the payment row only if the accept flipped a row.
@@ -609,7 +999,7 @@ export async function recordPayment(
       actor.id,
       "payment.record",
       "payment",
-      quoteId,
+      null,
       { quoteId, sourceId: q.source_link_id, amountIdr, note: paymentNote },
       true,
     ),
@@ -699,23 +1089,26 @@ export async function createRateCardVersion(
   parsed.bytes_bracket_2_gb = bracket2;
   parsed.bytes_bracket_3_gb = bracket3;
   const results = await runBatch(d, [
-    d.insert(rateCards).values({
-      photoBucket1Idr: parsed.photo_bucket_1_idr,
-      photoBucket2Idr: parsed.photo_bucket_2_idr,
-      photoBucket3Idr: parsed.photo_bucket_3_idr,
-      videoPerMinuteIdr: parsed.video_per_minute_idr,
-      fixedJobFeeIdr: parsed.fixed_job_fee_idr,
-      videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,
-      bytesFreeGb: parsed.bytes_free_gb,
-      bytesBracket1Gb: parsed.bytes_bracket_1_gb,
-      bytesBracket2Gb: parsed.bytes_bracket_2_gb,
-      bytesBracket3Gb: parsed.bytes_bracket_3_gb,
-      bytesRate1Idr: parsed.bytes_rate_1_idr,
-      bytesRate2Idr: parsed.bytes_rate_2_idr,
-      bytesRate3Idr: parsed.bytes_rate_3_idr,
-      bytesRate4Idr: parsed.bytes_rate_4_idr,
-      createdBy: actor.id,
-    }).returning() as unknown as BatchItem<"sqlite">,
+    d
+      .insert(rateCards)
+      .values({
+        photoBucket1Idr: parsed.photo_bucket_1_idr,
+        photoBucket2Idr: parsed.photo_bucket_2_idr,
+        photoBucket3Idr: parsed.photo_bucket_3_idr,
+        videoPerMinuteIdr: parsed.video_per_minute_idr,
+        fixedJobFeeIdr: parsed.fixed_job_fee_idr,
+        videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,
+        bytesFreeGb: parsed.bytes_free_gb,
+        bytesBracket1Gb: parsed.bytes_bracket_1_gb,
+        bytesBracket2Gb: parsed.bytes_bracket_2_gb,
+        bytesBracket3Gb: parsed.bytes_bracket_3_gb,
+        bytesRate1Idr: parsed.bytes_rate_1_idr,
+        bytesRate2Idr: parsed.bytes_rate_2_idr,
+        bytesRate3Idr: parsed.bytes_rate_3_idr,
+        bytesRate4Idr: parsed.bytes_rate_4_idr,
+        createdBy: actor.id,
+      })
+      .returning() as unknown as BatchItem<"sqlite">,
     auditInsert(d, actor.id, "rate_card.create", "rate_card", null, parsed),
   ]);
   const rows = results[0] as (typeof rateCards.$inferSelect)[] | undefined;
@@ -746,10 +1139,22 @@ export async function resolveLedgerEntry(
   if (resolution === "exclude") {
     // Mark non-billable; never billed; NEVER refreshes metered_at.
     const res = await runBatch(d, [
-      d.run(sql.raw(`UPDATE ledger_entries SET needs_review=0, excluded=1 WHERE id=${entryId} AND needs_review=1`)) as unknown as BatchItem<"sqlite">,
-      auditInsert(d, actor.id, "review.resolve", "ledger_entry", entryId, { resolution: "exclude" }, true),
+      d.all<{ id: number }>(
+        sql.raw(
+          `UPDATE ledger_entries SET needs_review=0, pending_metadata=0, excluded=1 WHERE id=${entryId} AND needs_review=1 AND revision=${e.revision} RETURNING id`,
+        ),
+      ) as unknown as BatchItem<"sqlite">,
+      auditInsert(
+        d,
+        actor.id,
+        "review.resolve",
+        "ledger_entry",
+        entryId,
+        { resolution: "exclude" },
+        true,
+      ),
     ]);
-    if (((res[0] as { meta?: { changes?: number } })?.meta?.changes ?? 0) !== 1) {
+    if ((res[0] as { id: number }[]).length !== 1) {
       throw conflict("Entry was already resolved or modified");
     }
     return { id: entryId, resolution: "exclude" };
@@ -763,33 +1168,55 @@ export async function resolveLedgerEntry(
       );
     }
     const int = (v: unknown, label: string): number => {
-      if (typeof v !== "number" || !Number.isInteger(v) || v <= 0) {
-        throw badRequest(`${label} must be a positive integer`);
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) {
+        throw badRequest(`${label} must be a positive safe integer`);
       }
       return v;
     };
     const width = int(attrs.width, "width");
     const height = int(attrs.height, "height");
     const duration = e.mime.startsWith("video/") ? int(attrs.duration_ms, "duration_ms") : null;
+    // Validate the proposed BILLABLE subset, including aggregate frozen detail,
+    // before altering this row. Fence that validation against ledger/card races.
+    let snapshot: PricingSnapshot;
+    try {
+      snapshot = await freezePrice(d1, e.source_link_id, undefined, {
+        id: entryId, entry: { mime: e.mime, bytes: e.bytes, width, height, durationMs: duration },
+      });
+    } catch (err) {
+      if (err instanceof PricingError) throw badRequest(`Backfill cannot be priced: ${err.message}`);
+      throw err;
+    }
 
     // Becomes billable → metered_at refreshes.
     const res = await runBatch(d, [
-      d.run(
+      d.all<{ id: number }>(
         sql.raw(`
           UPDATE ledger_entries SET needs_review=0, excluded=0, pending_metadata=0,
             width=${width}, height=${height}, duration_ms=${duration === null ? "NULL" : duration},
             metered_at='${nowIso}'
-          WHERE id=${entryId} AND needs_review=1
+          WHERE id=${entryId} AND needs_review=1 AND revision=${e.revision}
+            AND (${snapshotGuardSql(e.source_link_id, snapshot, true)}) RETURNING id
         `),
       ) as unknown as BatchItem<"sqlite">,
-      auditInsert(d, actor.id, "review.resolve", "ledger_entry", entryId, {
-        resolution: "backfill",
-        width,
-        height,
-        durationMs: duration,
-      }, true),
+      auditInsert(
+        d,
+        actor.id,
+        "review.resolve",
+        "ledger_entry",
+        entryId,
+        {
+          resolution: "backfill",
+          width,
+          height,
+          durationMs: duration,
+        },
+        true,
+      ),
+      // Both unpaid quotes and already-paid coverage change atomically with backfill.
+      ...ledgerInvalidationBatch(d, actor.id, e.source_link_id, "review backfill"),
     ]);
-    if (((res[0] as { meta?: { changes?: number } })?.meta?.changes ?? 0) !== 1) {
+    if ((res[0] as { id: number }[]).length !== 1) {
       throw conflict("Entry was already resolved or modified");
     }
     return { id: entryId, resolution: "backfill" };
@@ -811,8 +1238,8 @@ export function formatIdr(amount: number): string {
  * summary + quotes + rate card + payment history + the Google One tiered
  * reference with break-even months.
  *
- * Reference resolution rule (billing spec, normative): active quote (draft
- * or issued) → latest non-void quote → live ledger summary bytes. Quote-derived
+ * Reference resolution rule: active issued → latest non-void published quote
+ * → live ledger summary bytes. Never-issued recovery rows are not published.
  * references use the quote's FROZEN billable bytes and amount (stale-quote
  * views never drift when the ledger grows); a live-ledger reference (no
  * quote exists) has no service amount, so no break-even is computed.
@@ -820,9 +1247,10 @@ export function formatIdr(amount: number): string {
 export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
   const source = await requireSource(d1, sourceId);
   const summary = await ledgerSummary(d1, sourceId);
-  const card = await currentRateCard(d1);
   const quoteRows = await d1
-    .prepare("SELECT * FROM quotes WHERE source_link_id = ? ORDER BY id DESC")
+    .prepare(
+      `SELECT * FROM quotes WHERE source_link_id = ? ORDER BY id DESC`,
+    )
     .bind(sourceId)
     .all();
   const all = (quoteRows.results as unknown as RawQuote[]).map((q) => ({
@@ -840,16 +1268,35 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     createdAt: q.created_at,
     issuedAt: q.issued_at,
     paidAt: q.paid_at,
+    // Parsed + validated (null for pre-change rows) — the follow-on view
+    // renders item detail ONLY from this, never recomputed from the ledger.
+    itemBreakdown: parseItemBreakdown(q.item_breakdown_json),
   }));
-  const active = all.find((r) => r.status === "draft" || r.status === "issued") ?? null;
-  const issued = all
-    .filter((r) => r.status !== "void" && r.issuedAt !== null)
+  // Keep legacy recovery controls reachable in cached clients. The new UI filters
+  // drafts itself; quotation state, pricing cards and Google references never use them.
+  const active = all.find((r) => r.status === "issued" || r.status === "draft") ?? null;
+  const published = all.filter((r) => r.status !== "draft" && r.issuedAt !== null);
+  const issued = published.filter((r) => r.status !== "void")
     .sort((a, b) => (b.issuedAt ?? "").localeCompare(a.issuedAt ?? ""));
   const latestIssued = issued[0] ?? null;
-  // Latest non-void quote by id DESC (the query order) — the fallback
-  // reference source when no active quote exists.
-  const latestNonVoid = all.find((r) => r.status !== "void") ?? null;
-  const referenceQuote = active ?? latestNonVoid;
+  const latestNonVoid = published.find((r) => r.status !== "void") ?? null;
+  const referenceQuote = published.find((r) => r.status === "issued") ?? latestNonVoid;
+  // Task 5.1: a reference quote PINS the card version it was priced
+  // against — the panel must render THOSE unit prices (a v3-pinned quote
+  // on a v4 world reproduces its own frozen bytes_idr), falling back to
+  // the current card only when the source has never been quoted. The
+  // `rateCard.version` below is the version actually rendered.
+  const card = referenceQuote
+    ? await rateCardAtVersion(d1, referenceQuote.rateCardVersion)
+    : await currentRateCard(d1);
+  // One lookup regardless of history length, and one bound parameter (D1's
+  // parameter limit must not turn large histories into another request loop).
+  const versions = [...new Set(published.filter((q) => q.itemBreakdown?.v !== 2)
+    .map((q) => q.rateCardVersion))].filter((v) => v !== card.version);
+  const historical = versions.length === 0 ? [] : (await d1.prepare(
+    "SELECT * FROM rate_cards WHERE version IN (SELECT value FROM json_each(?))",
+  ).bind(JSON.stringify(versions)).all<RawRateCard>()).results;
+  const cards = new Map([card, ...historical].map((pinned) => [pinned.version, pinned]));
   const referenceBytes = referenceQuote ? referenceQuote.bytes : summary.bytes;
   const referenceAmount = referenceQuote ? referenceQuote.amountIdr : null;
   const reference = googleCostReference(referenceBytes);
@@ -860,9 +1307,57 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
        WHERE q.source_link_id = ? ORDER BY p.id DESC`,
     )
     .bind(sourceId)
-    .all<
-      { id: number; quote_id: number; amount_idr: number; note: string | null; recorded_by: number; recorded_at: string }
-    >();
+    .all<{
+      id: number;
+      quote_id: number;
+      amount_idr: number;
+      note: string | null;
+      recorded_by: number;
+      recorded_at: string;
+    }>();
+  // Unresolved-entry count frozen into the reference quote's `quote.issue`
+  // audit detail (the automatic path records it; recovery issues do not, so
+  // null there). Diagnosis only — never a write predicate.
+  let unresolvedAtIssue: number | null = null;
+  if (referenceQuote) {
+    const issueAudit = await d1
+      .prepare(
+        `SELECT detail FROM audit_log WHERE action='quote.issue' AND entity_type='quote' AND entity_id = ?
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .bind(String(referenceQuote.id))
+      .first<{ detail: string }>();
+    if (issueAudit) {
+      try {
+        unresolvedAtIssue =
+          (JSON.parse(issueAudit.detail) as { unresolvedCount?: number }).unresolvedCount ?? null;
+      } catch {
+        // malformed detail — leave null, render nothing rather than wrong
+      }
+    }
+  }
+  // Hold bound: the completed-pass cursor + QUOTATION_HOLD_HOURS — the
+  // deadline after which an advance prices the billable subset as-is.
+  const holdBound =
+    source.last_completed_inspection_at !== null
+      ? new Date(
+          // "YYYY-MM-DD HH:MM:SS" is not ISO 8601 — Date.parse would treat
+          // it as LOCAL time (correct only because Workers always run UTC).
+          // Normalize to an explicit UTC instant instead.
+          Date.parse(source.last_completed_inspection_at.replace(" ", "T") + "Z") +
+            QUOTATION_HOLD_HOURS * 3_600_000,
+        ).toISOString()
+      : null;
+  const quotationState = deriveQuotationState({
+    sourceStatus: source.status,
+    billingOk: source.billing_ok === 1,
+    billingUnsettled: source.billing_unsettled === 1,
+    hasCompletedInspection: source.last_completed_inspection_at !== null,
+    activeIssued: active?.status === "issued",
+    latestStatus: latestNonVoid?.status ?? null,
+    pending: summary.pending,
+    billable: summary.billable,
+  });
   return {
     source: {
       id: source.id,
@@ -885,24 +1380,22 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       videos: summary.videos,
       bytes: summary.bytes,
     },
+    // Task 5.2: the derived quotation state plus its timing context.
+    quotation: {
+      state: quotationState,
+      holdBound,
+      unresolvedAtIssue,
+    },
     rateCard: {
       version: card.version,
-      photoBucket1Idr: card.photo_bucket_1_idr,
-      photoBucket2Idr: card.photo_bucket_2_idr,
-      photoBucket3Idr: card.photo_bucket_3_idr,
-      videoPerMinuteIdr: card.video_per_minute_idr,
-      fixedJobFeeIdr: card.fixed_job_fee_idr,
-      videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
-      bytesFreeGb: card.bytes_free_gb,
-      bytesBracket1Gb: card.bytes_bracket_1_gb,
-      bytesBracket2Gb: card.bytes_bracket_2_gb,
-      bytesBracket3Gb: card.bytes_bracket_3_gb,
-      bytesRate1Idr: card.bytes_rate_1_idr,
-      bytesRate2Idr: card.bytes_rate_2_idr,
-      bytesRate3Idr: card.bytes_rate_3_idr,
-      bytesRate4Idr: card.bytes_rate_4_idr,
+      ...cardPrices(card),
       createdAt: card.created_at,
     },
+    pinnedRateCards: [...cards.values()].map((pinned) => ({
+      version: pinned.version,
+      ...cardPrices(pinned),
+      createdAt: pinned.created_at,
+    })),
     // Google One tiered reference, display-only. `sourceKind` tells the UI
     // which inputs resolved it ("quote" → frozen bytes/amount + break-even;
     // "ledger" → live bytes, no service amount, never a break-even).
@@ -968,7 +1461,12 @@ export async function customerBillingEntries(d1: D1Database, customerId: number)
   // bound params, so one unchunked IN per source would 500 past ~90 sources.
   const CHUNK = 90;
   const countsResults: { source_link_id: number; photos: number; videos: number }[] = [];
-  const quoteResults: { source_link_id: number; status: string; amount_idr: number; issued_at: string }[] = [];
+  const quoteResults: {
+    source_link_id: number;
+    status: string;
+    amount_idr: number;
+    issued_at: string;
+  }[] = [];
   for (let i = 0; i < ids.length; i += CHUNK) {
     const chunk = ids.slice(i, i + CHUNK);
     const marks = chunk.map(() => "?").join(",");

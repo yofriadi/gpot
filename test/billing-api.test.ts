@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { SELF } from "./env";
 import { env } from "cloudflare:test";
 import { loginViaApi } from "./login-helper";
+import { createCustomer, createSource, firstRow } from "./billing-helpers";
 
 const ORIGIN = { "Content-Type": "application/json", Origin: "http://localhost" };
 
@@ -316,5 +317,62 @@ describe("source URL edit protection", () => {
       .run();
     const ok = await editUrl(id);
     expect(ok.status).toBe(200);
+  });
+});
+
+describe("8.11 admin-only recovery quotation", () => {
+  const post = (path: string, body: object = {}) => SELF.fetch(`http://localhost/api/billing${path}`, {
+    method: "POST", headers: { ...ORIGIN, cookie: adminCookie }, body: JSON.stringify(body),
+  });
+
+  it("rejects pending without override, persists and audits the recovery grant, and rejects billing_ok", async () => {
+    const sourceId = await createSource(await createCustomer(), crypto.randomUUID());
+    await env.DB.prepare("UPDATE links SET last_completed_inspection_at='2026-08-01 00:00:00' WHERE id=?").bind(sourceId).run();
+    await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,width,height,pending_metadata,drive_modified_time,metered_at)
+      VALUES (?, 'photo','p.jpg','image/jpeg',1000,100,100,0,'2026-08-01','2026-08-01'),
+             (?, 'pending','v.mp4','video/mp4',1000,NULL,NULL,1,'2026-08-01','2026-08-01')`).bind(sourceId, sourceId).run();
+    const blocked = await post(`/sources/${sourceId}/quotes`);
+    expect(blocked.status).toBe(409);
+    expect((await blocked.json() as { error: string }).error).toMatch(/pending/i);
+    const created = await post(`/sources/${sourceId}/quotes`, { overrides: ["pending_metadata"] });
+    expect(created.status).toBe(201);
+    const { quote } = await created.json() as { quote: { id: number; amountIdr: number; status: string } };
+    expect(quote.status).toBe("draft");
+    const issued = await post(`/quotes/${quote.id}/issue`);
+    expect(issued.status).toBe(200);
+    expect(await firstRow<{ overrides: string }>("SELECT overrides FROM quotes WHERE id=?", quote.id)).toEqual({ overrides: '["pending_metadata"]' });
+    const audit = await firstRow<{ detail: string }>("SELECT detail FROM audit_log WHERE action='quote.issue' AND entity_id=? ORDER BY id DESC LIMIT 1", String(quote.id));
+    expect(JSON.parse(audit!.detail).overrides.pendingMetadata).toBe(true);
+    const paid = await post(`/quotes/${quote.id}/payments`, { amount_idr: quote.amountIdr });
+    expect(paid.status).toBe(201);
+    const noRequote = await post(`/sources/${sourceId}/quotes`, { overrides: ["pending_metadata"] });
+    expect(noRequote.status).toBe(409);
+    expect((await noRequote.json() as { error: string }).error).toMatch(/billing_ok/);
+  });
+
+  it("URL reset is atomic with ledger deletion, including a combined status transition", async () => {
+    const sourceId = await createSource(await createCustomer(), crypto.randomUUID(), "backed_up");
+    await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,needs_review,drive_modified_time,metered_at)
+      VALUES (?, 'review','doc','unknown',0,1,'2026-08-01','2026-08-01')`).bind(sourceId).run();
+    const before = await firstRow("SELECT * FROM links WHERE id=?", sourceId);
+    const rejected = await SELF.fetch(`http://localhost/api/links/${sourceId}`, {
+      method: "PATCH", headers: { ...ORIGIN, cookie: adminCookie },
+      body: JSON.stringify({ url: "https://drive.google.com/drive/folders/replacement", status: "backing_up" }),
+    });
+    expect(rejected.status).toBe(409);
+    expect(await firstRow("SELECT * FROM links WHERE id=?", sourceId)).toEqual(before);
+    expect(await firstRow("SELECT id FROM ledger_entries WHERE source_link_id=?", sourceId)).not.toBeNull();
+    expect(await firstRow("SELECT id FROM audit_log WHERE action='source.url_edit_reset' AND entity_id=?", String(sourceId))).toBeNull();
+  });
+
+  it("cancelled → backed_up → backing_up cannot bypass the post-cancellation payment gate", async () => {
+    const sourceId = await createSource(await createCustomer(), crypto.randomUUID(), "cancelled");
+    await env.DB.prepare("UPDATE links SET billing_ok=1,cancelled_at='2026-08-01' WHERE id=?").bind(sourceId).run();
+    const patch = (status: string) => SELF.fetch(`http://localhost/api/links/${sourceId}`, {
+      method: "PATCH", headers: { ...ORIGIN, cookie: adminCookie }, body: JSON.stringify({ status }),
+    });
+    expect((await patch("backed_up")).status).toBe(200);
+    expect((await patch("backing_up")).status).toBe(409);
+    expect(await firstRow("SELECT status,billing_ok,billing_unsettled FROM links WHERE id=?", sourceId)).toEqual({ status: "backed_up", billing_ok: 0, billing_unsettled: 1 });
   });
 });

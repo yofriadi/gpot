@@ -30,9 +30,10 @@ export default {
 
   /**
    * Inspection auto-advance (5-min Cron): advances AT MOST ONE source per
-   * tick — the oldest claimable first — so a cron invocation never exceeds
-   * the per-invocation subrequest budget regardless of active sources
-   * (design D1 / task 1.3).
+   * tick, claimed by (priority, updated_at ASC): released/expired running
+   * work, first-pass walks, metadata polls, then database-only pricing
+   * (missing first quotes and cooldown reissues). Each invocation includes
+   * selection reads and pricing retries in its subrequest budget.
    */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(cronAdvanceOne(env).catch((err) => console.error("[cron] inspection:", err)));

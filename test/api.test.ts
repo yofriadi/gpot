@@ -472,7 +472,7 @@ describe("links", () => {
       body: JSON.stringify({ status: "backing_up" }),
     });
     expect(resume.status).toBe(409);
-    expect(((await resume.json()) as { error: string }).error).toMatch(/billing_ok/i);
+    expect(((await resume.json()) as { error: string }).error).toMatch(/billing gate/i);
     const cancel = await SELF.fetch(`http://localhost/api/links/${src.id}`, {
       method: "PATCH",
       headers: adminH(),

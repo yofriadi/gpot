@@ -43,6 +43,8 @@ export interface DriveListOptions {
 }
 
 export interface DriveClient {
+  /** Actual HTTP calls, including token minting; fixture clients may omit it. */
+  readonly subrequests?: number;
   listFiles(folderId: string, opts: DriveListOptions): Promise<DriveListPage>;
   /** files.get metadata — used to resolve `open?id=<id>` links to folders. */
   getMimeType(fileId: string): Promise<string>;
@@ -54,10 +56,10 @@ export const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const GOOGLE_APPS_PREFIX = "application/vnd.google-apps.";
 
 const DRIVE_BASE = "https://www.googleapis.com/drive/v3";
-export const LIST_FIELDS =
-  "files(id,name,mimeType,size,modifiedTime," +
-  "imageMediaMetadata(width,height),videoMediaMetadata(durationMillis,width,height))," +
-  "nextPageToken";
+export const FILE_FIELDS =
+  "id,name,mimeType,size,modifiedTime," +
+  "imageMediaMetadata(width,height),videoMediaMetadata(durationMillis,width,height)";
+export const LIST_FIELDS = `files(${FILE_FIELDS}),nextPageToken`;
 
 /** Classified listing result for one Drive file object. */
 export type Classified =
@@ -91,27 +93,30 @@ export type Classified =
     };
 
 const isPositiveInt = (v: unknown): v is number =>
-  typeof v === "number" && Number.isInteger(v) && v > 0;
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 
 function parseSize(size: string | undefined): number | null {
-  if (size === undefined) return null;
+  if (size === undefined || !/^\d+$/.test(size)) return null;
   const n = Number(size);
-  return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : null;
+  return Number.isSafeInteger(n) && n >= 0 ? n : null;
 }
 
 /**
- * The single classification rule. Returns null for entries that cannot be
- * ledgered at all (missing id/modifiedTime — defensive; Drive always sends
- * both).
+ * The single classification rule. Only a missing id prevents ledgering.
+ * Missing required non-media attributes need review, not a partial bill.
  */
 export function classifyFile(file: DriveFileMeta): Classified | null {
-  if (!file.id || !file.modifiedTime) return null;
+  if (!file.id) return null;
   const mime = file.mimeType ?? "";
   const name = file.name ?? "";
-  const modifiedTime = file.modifiedTime;
+  const modifiedTime = file.modifiedTime ?? "";
   const bytes = parseSize(file.size);
 
   if (mime === FOLDER_MIME) return { kind: "folder", folderId: file.id };
+  if (!name || !mime || !modifiedTime ||
+      ((mime.startsWith("image/") || mime.startsWith("video/")) && bytes === null)) {
+    return { kind: "needs_review", mime, name, bytes, modifiedTime };
+  }
 
   if (mime.startsWith("image/")) {
     const w = file.imageMediaMetadata?.width;
@@ -124,8 +129,8 @@ export function classifyFile(file: DriveFileMeta): Classified | null {
 
   if (mime.startsWith("video/")) {
     const v = file.videoMediaMetadata;
-    const duration = v?.durationMillis !== undefined ? Number(v.durationMillis) : NaN;
-    if (isPositiveInt(v?.width) && isPositiveInt(v?.height) && Number.isInteger(duration) && duration > 0) {
+    const duration = parseSize(v?.durationMillis);
+    if (isPositiveInt(v?.width) && isPositiveInt(v?.height) && isPositiveInt(duration)) {
       return {
         kind: "billable",
         mime,
@@ -144,7 +149,7 @@ export function classifyFile(file: DriveFileMeta): Classified | null {
       bytes,
       width: isPositiveInt(v?.width) ? v!.width! : null,
       height: isPositiveInt(v?.height) ? v!.height! : null,
-      durationMs: Number.isInteger(duration) && duration > 0 ? duration : null,
+      durationMs: isPositiveInt(duration) ? duration : null,
       modifiedTime,
     };
   }
@@ -158,7 +163,7 @@ export function classifyFile(file: DriveFileMeta): Classified | null {
 // Error taxonomy: permission vs token vs transient (quota/5xx)
 // ---------------------------------------------------------------------------
 
-export type DriveErrorKind = "permission" | "token" | "transient";
+export type DriveErrorKind = "permission" | "token" | "transient" | "invalid";
 
 export class DriveApiError extends Error {
   constructor(
@@ -172,11 +177,11 @@ export class DriveApiError extends Error {
 }
 
 const QUOTA_REASONS = new Set([
-  "rateLimitExceeded",
-  "userRateLimitExceeded",
-  "quotaExceeded",
-  "storageQuotaExceeded",
-  "dailyLimitExceeded",
+  "ratelimitexceeded",
+  "userratelimitexceeded",
+  "quotaexceeded",
+  "storagequotaexceeded",
+  "dailylimitexceeded",
 ]);
 
 /** Maps a Drive error response to the failure taxonomy. */
@@ -184,14 +189,14 @@ export function classifyDriveError(status: number, body: unknown): DriveErrorKin
   if (status === 401) return "token";
   if (status === 429 || status >= 500) return "transient";
   if (status === 403) {
-    const reason = (
-      (body as { error?: { errors?: { reason?: string }[] } })?.error?.errors?.[0]?.reason ?? ""
-    ).toLowerCase();
-    if (QUOTA_REASONS.has(reason)) return "transient";
+    const errors = (body as { error?: { errors?: { reason?: string }[] } })?.error?.errors;
+    if (Array.isArray(errors) && errors.some((error) =>
+      typeof error?.reason === "string" && QUOTA_REASONS.has(error.reason.toLowerCase()),
+    )) return "transient";
     return "permission";
   }
   if (status === 404) return "permission"; // not shared with the admin account
-  return "transient";
+  return status === 408 ? "transient" : "invalid";
 }
 
 async function throwDriveError(res: Response): Promise<never> {
@@ -221,11 +226,15 @@ export function toRfc3339(sqliteUtcStamp: string): string {
 
 /** HTTP Drive client: metadata-only files.list / files.get, no downloads. */
 export class HttpDriveClient implements DriveClient {
-  constructor(private readonly accessToken: () => Promise<string>) {}
+  subrequests = 0;
+
+  constructor(private readonly accessToken: (onSubrequest?: () => void) => Promise<string>) {}
 
   private async fetchJson(url: string): Promise<unknown> {
+    const token = await this.accessToken(() => { this.subrequests += 1; });
+    this.subrequests += 1;
     const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${await this.accessToken()}` },
+      headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) await throwDriveError(res);
     return res.json();
@@ -261,7 +270,7 @@ export class HttpDriveClient implements DriveClient {
 
   async getFileMeta(fileId: string): Promise<DriveFileMeta> {
     const url = new URL(`${DRIVE_BASE}/files/${encodeURIComponent(fileId)}`);
-    url.searchParams.set("fields", LIST_FIELDS.replace(",nextPageToken", ""));
+    url.searchParams.set("fields", FILE_FIELDS);
     url.searchParams.set("supportsAllDrives", "true");
     return (await this.fetchJson(url.toString())) as DriveFileMeta;
   }

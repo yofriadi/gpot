@@ -15,20 +15,39 @@
  *  - Failures checkpoint and never advance the completed-pass cursor.
  */
 
-import { sql } from "drizzle-orm";
+import { getTableColumns, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
 import { ledgerEntries, links } from "../db/schema";
 import { DriveApiError, classifyFile, type DriveClient } from "./drive";
 import { OAuthTokenRejected } from "./oauth";
 import { DriveUrlError, parseDriveFolderUrl } from "./drive-url";
+import { stamp, stampHoursBefore } from "./time";
+import { PricingError } from "./pricing";
+import {
+  autoIssueQuote,
+  planAutoIssue,
+  ledgerInvalidationBatch,
+  MAX_PRICING_ATTEMPTS,
+  QUOTATION_POLL_WINDOW_HOURS,
+  QUOTE_REISSUE_COOLDOWN_HOURS,
+} from "./quotes";
 
 export const MAX_PAGES_PER_INVOCATION = 5;
 export const DRIVE_PAGE_SIZE = 100;
 export const MAX_SUBREQUESTS = 50;
 export const LEASE_TTL_MS = 5 * 60_000;
 export const PAUSE_KEY = "inspection:paused";
+// In-pass metadata re-polls. Deliberately small: these share the tree
+// walk's subrequest budget, so a larger bound would starve page fetching.
 const PENDING_POLLS_PER_INVOCATION = 3;
+// Poll-only invocations (cron reason 3) fetch zero listing pages, so nearly
+// the whole budget is available for metadata. Cost is one Drive `files.get`
+// per row; the D1 side is batched (one read for the selected pending page,
+// one batched write flush) — NOT one subrequest per row. 35 gets + 1 select
+// + ~2 write batches + the lease claim/release leaves room under the 50 cap
+// for the staleness update, the auto-issue reads, and their audit rows.
+export const PENDING_POLLS_PER_INVOCATION_POLL_ONLY = 35;
 // Bound-parameter-safe chunk sizes. This runtime's D1 caps a prepared
 // statement at 100 bound params, so every statement stays well under it;
 // many statements still share one D1 batch (a single subrequest).
@@ -36,20 +55,20 @@ const INSERT_ROWS_PER_STMT = 7; // 13 columns × 7 = 91 params
 const IN_CHUNK_IDS = 90; // 90 ids + 1 source param = 91 params
 const STMTS_PER_BATCH = 50; // statements grouped per D1 batch (1 subrequest)
 const UPDATE_BATCH_STATEMENTS = 40; // update+audit statements per batch
-// Subrequests held back from page fetching so the invocation can always
-// finish the pass (completion batch) within the 50 cap.
-const RESERVE_FINISH = 5;
-// Worst-case reconcile of ONE page's ≤100 staged files: 1–2 chunked dedupe
-// reads + up to 4 ledger batches (chunked inserts/updates) + 1 buffer. The
-// per-iteration guard reserves this PLUS the finish budget, so the 50-cap
-// is enforced per page rather than assumed by arithmetic luck.
-const RESERVE_PER_PAGE_RECONCILE = 7;
+// Reserve the worst-case pricing finish, including conflicts: three attempts
+// × (one snapshot batch + one guarded completion batch) = 6 subrequests,
+// plus one diagnostic read, one fallback checkpoint, and 3 for failure/KV
+// handling. Every attempt is counted through onSubrequests, not a fixed guess.
+const RESERVE_FINISH = 11;
+// After the last metadata get: one ledger/invalidation flush + the same
+// three pricing attempts (6) + one diagnostic read + one lease release = 9.
+const RESERVE_METADATA_PASS = 9;
+// Per listing page: 1 pre-Drive revision read + 1 atomic post-list snapshot,
+// up to 6 insert/update flush batches for a mixed page, and 1 buffer = 9.
+// Reserve before fetching; conflicting pages retain their original checkpoint.
+const RESERVE_PER_PAGE_RECONCILE = 9;
 
-/** "YYYY-MM-DD HH:MM:SS" UTC — the same shape as SQLite datetime('now'),
- * so lexicographic comparison is chronological across all stored stamps. */
-export function stamp(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 19).replace("T", " ");
-}
+export { stamp } from "./time";
 
 export interface InspectionDeps {
   d1: D1Database;
@@ -61,9 +80,11 @@ export interface InspectionDeps {
   actorEmail: string;
   /** Injectable clock (tests). */
   nowMs?: number;
+  /** Calls already spent by the entry point (session or cron selection reads). */
+  initialSubrequests?: number;
 }
 
-export type AdvanceMode = "inspect" | "continue" | "retry" | "cron";
+export type AdvanceMode = "inspect" | "continue" | "retry" | "cron" | "poll" | "reissue";
 
 export interface AdvanceResult {
   outcome:
@@ -98,6 +119,15 @@ interface LinkState {
   failedReason: string | null;
 }
 
+type ObservedSource = LinkState & { observedAuditId: number; failedMetadataOnly: number };
+
+interface FailureContext {
+  observed?: ObservedSource;
+  metadataOnly?: boolean;
+  checkpoint?: { token: string | null; queue: string[]; foldersWalked: number };
+  progress?: Pick<AdvanceResult, "pages" | "inserted" | "updated">;
+}
+
 type DB = ReturnType<typeof drizzle>;
 
 class Budget {
@@ -110,15 +140,46 @@ class Budget {
   canSpend(n = 1, reserve = RESERVE_FINISH): boolean {
     return this.used + n + reserve <= this.max;
   }
+  /** Include token minting when the real client exposes its HTTP counter. */
+  async drive<T>(client: DriveClient, call: () => Promise<T>): Promise<T> {
+    const before = client.subrequests;
+    try {
+      return await call();
+    } finally {
+      this.spend(before === undefined ? 1 : (client.subrequests ?? before) - before);
+    }
+  }
 }
 
 function batchChanges(results: unknown[], index: number): number {
-  const r = results[index] as { meta?: { changes?: number } } | undefined;
-  return r?.meta?.changes ?? 0;
+  const r = results[index];
+  // D1 meta.changes includes revision-trigger writes; RETURNING counts only
+  // the requested ledger rows. Other statements do not have such triggers.
+  if (Array.isArray(r)) return r.length;
+  return (r as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0;
 }
 
 function esc(value: string): string {
   return value.replace(/'/g, "''");
+}
+
+function leaseGuard(sourceId: number, leaseOwner: string): string {
+  return `EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId}
+    AND l.lease_owner='${esc(leaseOwner)}' AND (l.status IS NULL OR l.status != 'cancelled'))`;
+}
+
+/** Fence pre-claim work, including a same-URL inspection completed during Drive. */
+function observedSourceGuard(row: ObservedSource): string {
+  const literal = (value: string | null) => value === null ? "NULL" : `'${esc(value)}'`;
+  return `url=${literal(row.url)} AND status IS ${literal(row.status)}
+    AND inspection_state=${literal(row.inspectionState)}
+    AND lease_owner IS ${literal(row.leaseOwner)}
+    AND last_completed_inspection_at IS ${literal(row.lastCompletedInspectionAt)}
+    AND pass_started_at IS ${literal(row.passStartedAt)}
+    AND folder_queue IS ${literal(row.folderQueue)} AND next_page_token IS ${literal(row.nextPageToken)}
+    AND failed_reason IS ${literal(row.failedReason)} AND folders_walked=${row.foldersWalked}
+    AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.id>${row.observedAuditId}
+      AND a.action='inspection.start' AND a.entity_type='inspection' AND a.entity_id='${row.id}')`;
 }
 
 /** One append-only audit INSERT as a drizzle batch item. */
@@ -137,7 +198,9 @@ function auditInsert(
     ? `SELECT ${actorId}, '${action}', '${entityType}', '${entity}', '${detailJson}' WHERE changes() > 0`
     : `VALUES (${actorId}, '${action}', '${entityType}', '${entity}', '${detailJson}')`;
   return d.run(
-    sql.raw(`INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail) ${body}`),
+    sql.raw(
+      `INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id, detail) ${body}`,
+    ),
   ) as unknown as BatchItem<"sqlite">;
 }
 
@@ -153,6 +216,7 @@ export async function advanceInspection(
   const d = drizzle(deps.d1);
   const nowMs = deps.nowMs ?? Date.now();
   const budget = new Budget();
+  budget.spend(deps.initialSubrequests ?? 0);
   let pages = 0;
   let inserted = 0;
   let updated = 0;
@@ -166,22 +230,30 @@ export async function advanceInspection(
   });
 
   // ------------------------------------------------------------------ load
-  const row = (await d.select().from(links).where(sql`${links.id} = ${linkId}`).get()) as
-    | LinkState
-    | undefined;
+  const row = (await d
+    .select({
+      ...getTableColumns(links),
+      observedAuditId: sql<number>`(SELECT COALESCE(MAX(id), 0) FROM audit_log)`,
+      // Persisted by failSource in the same transaction as the failed state.
+      // An empty checkpoint alone also describes pre-claim tree resolution failure.
+      failedMetadataOnly: sql<number>`COALESCE((SELECT json_extract(a.detail, '$.metadataOnly')
+        FROM audit_log a WHERE a.action='inspection.fail' AND a.entity_type='inspection'
+          AND a.entity_id=CAST("links"."id" AS TEXT) ORDER BY a.id DESC LIMIT 1), 0)`,
+    })
+    .from(links)
+    .where(sql`${links.id} = ${linkId}`)
+    .get()) as ObservedSource | undefined;
   budget.spend();
   if (!row || row.type !== "source") return finish("rejected", "Source link not found");
+  if (row.status === "cancelled") return finish("rejected", "Cancelled sources are not inspected");
 
   let ref;
   try {
     ref = parseDriveFolderUrl(row.url);
   } catch (err) {
-    return finish(
-      "rejected",
-      err instanceof DriveUrlError
-        ? `Inspection unavailable: ${err.message}`
-        : "Inspection unavailable: not a Drive folder URL",
-    );
+    const failure = await failSource(deps, d, budget, row.id, null,
+      new DriveApiError("invalid", 400, err instanceof DriveUrlError ? err.message : "Not a Drive folder URL"), { observed: row });
+    return failure.outcome === "busy" ? failure : { ...failure, outcome: "rejected" };
   }
 
   // ------------------------------------------------------------- pause flag
@@ -194,9 +266,106 @@ export async function advanceInspection(
     );
   }
 
-  // ------------------------------------------------------------- pre-checks
   const nowIso = stamp(nowMs);
-  const leaseExpired = row.leaseExpiresAt !== null && row.leaseExpiresAt < nowIso;
+  const leaseExpired = row.leaseExpiresAt !== null && row.leaseExpiresAt <= nowIso;
+
+  // ------------------------------------------------ metadata-only modes
+  // `poll` (cron reason 3, the held tier) re-polls pending_metadata rows and
+  // NOTHING else: zero listing pages, and it never touches
+  // last_completed_inspection_at, pass_started_at, next_page_token,
+  // folder_queue, or folders_walked. `reissue` (cron reason 4) performs ZERO
+  // Drive calls: read the ledger, price, exit. Both claim a lease, then call
+  // autoIssueQuote UNCONDITIONALLY, so the hold-expiry branch is reachable
+  // from production.
+  // Only a recorded metadata failure may resume without walking the tree.
+  const retryMetadata = mode === "retry" && row.inspectionState === "failed"
+    && row.failedMetadataOnly === 1 && row.lastCompletedInspectionAt !== null
+    && row.passStartedAt === null && row.folderQueue === null && row.nextPageToken === null;
+  const metadataMode = mode === "poll" || mode === "reissue" ? mode
+    : retryMetadata ? row.lastCompletedInspectionAt! > stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS)
+      ? "poll" : "reissue" : null;
+  if (metadataMode !== null) {
+    const leaseOwner = crypto.randomUUID();
+    const leaseExpires = stamp(nowMs + LEASE_TTL_MS);
+    // updated_at is bumped INSIDE the claim SQL (task 4.7): a no-op reissue
+    // must still yield its place in its claim tier, and claim time is the
+    // only guaranteed hook — the existing guards fire there, not at finish.
+    const claimResults = await runBatch(d, [
+      d.run(
+        sql.raw(`
+          UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}',
+            lease_expires_at='${leaseExpires}', failed_reason=NULL, updated_at=datetime('now')
+          WHERE id=${row.id} AND type='source' AND inspection_state='${retryMetadata ? "failed" : "idle"}'
+            AND (${observedSourceGuard(row)}) AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')
+            AND (status IS NULL OR status != 'cancelled')
+        `),
+      ) as unknown as BatchItem<"sqlite">,
+      auditInsert(
+        d,
+        deps.actorId,
+        "inspection.start",
+        "inspection",
+        row.id,
+        { mode: metadataMode, newPass: false, retry: retryMetadata },
+        true,
+      ),
+    ]);
+    budget.spend();
+    if (batchChanges(claimResults, 0) !== 1) {
+      return finish("busy", "Another run claimed the lease first");
+    }
+    if (metadataMode === "poll") {
+      try {
+        updated = await repollPendingRows(
+          deps, d, budget, row.id, nowIso, leaseOwner,
+          PENDING_POLLS_PER_INVOCATION_POLL_ONLY, RESERVE_METADATA_PASS,
+        );
+      } catch (err) {
+        return failSource(deps, d, budget, row.id, leaseOwner, err, { metadataOnly: true });
+      }
+    }
+    // Ledger writes already invalidate quotes/paid coverage in their own
+    // transaction. Always attempt pricing too, including when no row resolved:
+    // this is how hold expiry becomes reachable without a new inspection pass.
+    let auto;
+    try {
+      auto = await autoIssueQuote(deps.d1, row.id, {
+        nowMs,
+        actor: { id: deps.actorId, email: deps.actorEmail },
+        trigger: metadataMode === "poll" ? "hold_expiry" : "cooldown_release",
+        leaseOwner,
+        onSubrequests: (count) => budget.spend(count),
+      });
+    } catch (err) {
+      if (!(err instanceof PricingError)) throw err;
+      return failSource(deps, d, budget, row.id, leaseOwner, err, { metadataOnly: true });
+    }
+    const release = await runBatch(d, [
+      d.run(
+        sql.raw(`
+          UPDATE links SET inspection_state='idle', lease_owner=NULL, lease_expires_at=NULL,
+            updated_at=datetime('now')
+          WHERE id=${row.id} AND (${leaseGuard(row.id, leaseOwner)})
+        `),
+      ) as unknown as BatchItem<"sqlite">,
+      auditInsert(
+        d,
+        deps.actorId,
+        "inspection.metadata_pass",
+        "inspection",
+        row.id,
+        { mode: metadataMode, autoIssue: auto.result },
+        true,
+      ),
+    ]);
+    budget.spend();
+    if (batchChanges(release, 0) !== 1) {
+      return finish("busy", "Lease expired mid-run; metadata pass already handled");
+    }
+    return finish("completed", `Metadata pass complete (automatic quote: ${auto.result})`);
+  }
+
+  // ------------------------------------------------------------- pre-checks
   if (mode === "inspect") {
     if (row.inspectionState === "running")
       return finish(
@@ -212,37 +381,39 @@ export async function advanceInspection(
       return finish("rejected", "Nothing to continue — use Inspect to start a pass");
     // A live lease (another invocation is mid-run) blocks; a checkpointed
     // run has NO lease (released at checkpoint) and can be continued at once.
-    if (row.leaseOwner !== null && !leaseExpired) return finish("busy", "Inspection already running");
+    if (row.leaseOwner !== null && !leaseExpired)
+      return finish("busy", "Inspection already running");
   } else if (mode === "retry") {
     if (row.inspectionState !== "failed")
       return finish("rejected", "Nothing to retry — the run has not failed");
   } else {
-    // cron: expired-lease resume or idle source with no completed pass.
+    // cron also resumes budget-checkpointed runs, which have no lease.
     const claimable =
-      (row.inspectionState === "running" && leaseExpired) ||
+      (row.inspectionState === "running" && (row.leaseOwner === null || leaseExpired)) ||
       (row.inspectionState === "idle" && row.lastCompletedInspectionAt === null);
     if (!claimable) return finish("busy", "Not claimable");
   }
 
   // ------------------------------------------------- new-pass folder id
-  const newPass = row.inspectionState !== "running" && row.inspectionState !== "failed";
+  const newPass = row.passStartedAt === null && row.folderQueue === null && row.nextPageToken === null
+    && row.inspectionState !== "running";
   let folderId: string | null = null;
   if (newPass) {
     if (ref.kind === "folder") {
       folderId = ref.folderId;
     } else {
       // open?id=<id>: resolve once before claiming (first pass only).
-      if (!budget.canSpend(1)) return finish("busy", "Subrequest budget exhausted");
+      if (!budget.canSpend(2)) return finish("busy", "Subrequest budget exhausted");
       try {
-        const mime = await deps.drive.getMimeType(ref.fileId);
-        budget.spend();
+        const mime = await budget.drive(deps.drive, () => deps.drive.getMimeType(ref.fileId));
         if (mime !== "application/vnd.google-apps.folder") {
-          return finish("rejected", "The shared link does not point at a Drive folder");
+          const failure = await failSource(deps, d, budget, row.id, null,
+            new DriveApiError("invalid", 400, "The shared link does not point at a Drive folder"), { observed: row });
+          return failure.outcome === "busy" ? failure : { ...failure, outcome: "rejected" };
         }
         folderId = ref.fileId;
       } catch (err) {
-        budget.spend();
-        return failSource(deps, d, budget, row.id, null, err);
+        return failSource(deps, d, budget, row.id, null, err, { observed: row });
       }
     }
   }
@@ -254,11 +425,14 @@ export async function advanceInspection(
     ? `UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}', lease_expires_at='${leaseExpires}',
          pass_started_at='${nowIso}', folder_queue='${esc(JSON.stringify([folderId]))}',
          next_page_token=NULL, failed_reason=NULL, folders_walked=0, updated_at=datetime('now')
-       WHERE id=${row.id} AND type='source' AND inspection_state='idle'`
+       WHERE id=${row.id} AND type='source' AND inspection_state IN ('idle','failed')
+         AND (${observedSourceGuard(row)}) AND (status IS NULL OR status != 'cancelled')
+         AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')`
     : `UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}', lease_expires_at='${leaseExpires}',
-         updated_at=datetime('now')
-       WHERE id=${row.id} AND type='source' AND (
-         (inspection_state='running' AND (lease_expires_at IS NULL OR lease_expires_at < '${nowIso}')) OR inspection_state='failed'
+         failed_reason=NULL, updated_at=datetime('now')
+       WHERE id=${row.id} AND type='source' AND url='${esc(row.url)}'
+         AND (status IS NULL OR status != 'cancelled') AND (
+         (inspection_state='running' AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')) OR inspection_state='failed'
        )`;
   const claimResults = await runBatch(d, [
     d.run(sql.raw(claimSql)) as unknown as BatchItem<"sqlite">,
@@ -277,6 +451,36 @@ export async function advanceInspection(
     .get()) as LinkState | undefined;
   budget.spend();
   if (!claimed) return finish("busy", "Lease lost after claim");
+  // Orphaned metadata-mode lease (round-2 review): a poll/reissue claim
+  // that crashed after claiming leaves the source `running` with an EMPTY
+  // checkpoint — no pass_started_at, queue, or page token (the metadata
+  // modes never write one; the completion UPDATE nulls it). Pre-change, a
+  // `running` source always carried a real checkpoint, so the `?? nowIso`
+  // below was unreachable. Completing here would record a zero-page "pass"
+  // that jumps the incremental cursor past every Drive change since the
+  // last real pass and re-arms the hold clock. Release and bail instead.
+  // (`failed` reclaims always keep their checkpoint, so this fires only
+  // for the orphaned-lease case.)
+  if (
+    claimed.passStartedAt === null &&
+    claimed.nextPageToken === null &&
+    claimed.folderQueue === null
+  ) {
+    await runBatch(d, [
+      d.run(
+        sql.raw(`
+          UPDATE links SET inspection_state='idle', lease_owner=NULL, lease_expires_at=NULL,
+            updated_at=datetime('now')
+          WHERE id=${row.id} AND (${leaseGuard(row.id, leaseOwner)})
+        `),
+      ) as unknown as BatchItem<"sqlite">,
+      auditInsert(d, deps.actorId, "inspection.abandon", "inspection", row.id, {
+        reason: "orphaned metadata-mode lease with no checkpoint",
+      }, true),
+    ]);
+    budget.spend();
+    return finish("rejected", "Orphaned lease with no inspection checkpoint; lease released");
+  }
 
   const passStartedAt = claimed.passStartedAt ?? nowIso;
   const cursor = claimed.lastCompletedInspectionAt; // null → full pass
@@ -288,197 +492,127 @@ export async function advanceInspection(
   }
   let token = claimed.nextPageToken;
   let foldersWalked = claimed.foldersWalked;
+  const failTree = (err: unknown) => failSource(deps, d, budget, row.id, leaseOwner, err, {
+    checkpoint: { token, queue, foldersWalked }, progress: { pages, inserted, updated },
+  });
 
   // ------------------------------------------- pending_metadata re-poll
   // Drive populates video metadata lazily; re-poll a bounded number of
   // pending rows each invocation and update them in place once complete.
-  const pendingRows = await d
-    .select()
-    .from(ledgerEntries)
-    .where(sql`${ledgerEntries.sourceLinkId} = ${row.id} AND ${ledgerEntries.pendingMetadata} = 1`)
-    .orderBy(ledgerEntries.id)
-    .limit(PENDING_POLLS_PER_INVOCATION);
-  budget.spend();
-  const pendingUpdates: BatchItem<"sqlite">[] = [];
-  for (const entry of pendingRows) {
-    if (!budget.canSpend(1)) break;
-    let meta;
-    try {
-      meta = await deps.drive.getFileMeta(entry.driveFileId);
-      budget.spend();
-    } catch {
-      budget.spend();
-      continue; // transient — try again next invocation
-    }
-    const cls = classifyFile(meta);
-    if (!cls || cls.kind === "folder") continue;
-    // A pending entry that now classifies as needs_review (e.g. its mime
-    // changed to a Google-native type, or Drive now reports a non-media
-    // object) MUST transition — otherwise it stays pending forever and
-    // permanently blocks quoting. It never becomes billable this way, so
-    // metered_at is never refreshed.
-    if (cls.kind === "needs_review") {
-      pendingUpdates.push(
-        d.run(
-          sql.raw(`
-            UPDATE ledger_entries SET
-              file_name='${esc(cls.name)}', mime='${esc(cls.mime)}',
-              bytes=${cls.bytes ?? "NULL"}, width=NULL, height=NULL, duration_ms=NULL,
-              drive_modified_time='${esc(cls.modifiedTime)}',
-              pending_metadata=0, needs_review=1
-            WHERE id=${entry.id}
-          `),
-        ) as unknown as BatchItem<"sqlite">,
-        auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
-          driveFileId: entry.driveFileId,
-          pendingToNeedsReview: true,
-        }),
-      );
-      updated += 1;
-      continue;
-    }
-    const nowBillable = cls.kind === "billable";
-    const changed =
-      cls.modifiedTime !== entry.driveModifiedTime ||
-      cls.width !== entry.width ||
-      cls.height !== entry.height ||
-      cls.durationMs !== entry.durationMs ||
-      (cls.bytes ?? null) !== entry.bytes;
-    if (nowBillable || changed) {
-      pendingUpdates.push(
-        d.run(
-          sql.raw(`
-            UPDATE ledger_entries SET
-              file_name='${esc(cls.name)}', mime='${esc(cls.mime)}',
-              bytes=${cls.bytes ?? "NULL"}, width=${cls.width ?? "NULL"}, height=${cls.height ?? "NULL"},
-              duration_ms=${cls.durationMs ?? "NULL"}, drive_modified_time='${esc(cls.modifiedTime)}',
-              pending_metadata=${nowBillable ? 0 : 1},
-              metered_at='${nowBillable ? nowIso : entry.meteredAt}'
-            WHERE id=${entry.id}
-          `),
-        ) as unknown as BatchItem<"sqlite">,
-      );
-      if (nowBillable) {
-        pendingUpdates.push(
-          auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
-            driveFileId: entry.driveFileId,
-            becameBillable: true,
-            meteredAtRefreshed: true,
-          }),
-        );
-      }
-      updated += 1;
-    }
-  }
-  if (pendingUpdates.length > 0) {
-    await runBatch(d, pendingUpdates);
-    budget.spend();
+  try {
+    updated += await repollPendingRows(
+      deps, d, budget, row.id, nowIso, leaseOwner, PENDING_POLLS_PER_INVOCATION, RESERVE_FINISH,
+    );
+  } catch (err) {
+    return failTree(err);
   }
 
   let exitedOnBudget = false;
+  let retryListingPage = false;
   while (pages < MAX_PAGES_PER_INVOCATION) {
     if (!token && queue.length === 0) break; // tree walk finished
     // Reserve enough room for this page's reconcile (dedupe read + ledger
     // batches) plus the finish budget — constant per iteration so the
     // 50-cap is enforced, not assumed by arithmetic.
     const reserve = RESERVE_FINISH + RESERVE_PER_PAGE_RECONCILE;
-    if (!budget.canSpend(1, reserve)) {
+    if (!budget.canSpend(2, reserve)) {
       exitedOnBudget = true;
       break;
     }
     const folder = queue[0];
+    // A row revision read AFTER files.list cannot fence that response against
+    // a backfill performed DURING the request. Capture the source's billable
+    // revision first; reconcile snapshots row revisions only if it still matches.
+    const listingSource = await d.get<{ revision: number }>(sql.raw(`
+      SELECT ledger_revision AS revision FROM links
+      WHERE id=${row.id} AND (${leaseGuard(row.id, leaseOwner)})`));
+    budget.spend();
+    if (!listingSource) return finish("busy", "Lease lost before listing the next page");
     let page;
     try {
-      page = await deps.drive.listFiles(folder, { pageToken: token, incrementalCursor: cursor });
-      budget.spend();
+      page = await budget.drive(deps.drive, () =>
+        deps.drive.listFiles(folder, { pageToken: token, incrementalCursor: cursor }));
     } catch (err) {
-      budget.spend();
-      return failSource(deps, d, budget, row.id, leaseOwner, err);
+      return failTree(err);
     }
     pages += 1;
     const pageStaged: { id: string; cls: NonNullable<ReturnType<typeof classifyFile>> }[] = [];
+    const pageFolders: string[] = [];
     for (const file of page.files) {
       const cls = classifyFile(file);
       if (!cls) continue;
       if (cls.kind === "folder") {
-        if (!queue.includes(cls.folderId)) queue.push(cls.folderId);
+        pageFolders.push(cls.folderId);
         continue;
       }
       pageStaged.push({ id: file.id, cls });
+    }
+    const rec = await reconcileLedger(
+      deps, d, budget, row.id, pageStaged, nowIso, leaseOwner, listingSource.revision,
+    );
+    inserted += rec.inserted;
+    updated += rec.updated;
+    if (rec.retry) {
+      retryListingPage = true;
+      break; // Keep token, queue, and folders_walked before this page for cron/Continue.
+    }
+    for (const folderId of pageFolders) {
+      if (!queue.includes(folderId)) queue.push(folderId);
     }
     token = page.nextPageToken ?? null;
     if (!token) {
       queue.shift();
       foldersWalked += 1;
     }
-    // Reconcile THIS page before fetching the next (subrequest-budget
-    // friendly: ≤100 files → 1–2 dedupe reads + ≤4 ledger batches).
-    if (pageStaged.length > 0) {
-      const rec = await reconcileLedger(deps, d, budget, row.id, pageStaged, nowIso);
-      inserted += rec.inserted;
-      updated += rec.updated;
-    }
   }
-
 
   // -------------------------------------------------------- finish the run
   if (!token && queue.length === 0) {
-    // Pass COMPLETE: cursor = pass START time; release the lease; apply the
-    // completion-time billing effects (stale active quote on growth, clear
-    // billing_ok on coverage violation) — each a single conditional UPDATE,
-    // audited only when it actually changed a row.
-    const finishBatch: BatchItem<"sqlite">[] = [
-      d.run(
-        sql.raw(`
-          UPDATE quotes SET status='stale'
-          WHERE source_link_id=${row.id} AND status IN ('draft','issued') AND EXISTS (
-            SELECT 1 FROM ledger_entries le
-            WHERE le.source_link_id = ${row.id}
-              AND le.pending_metadata = 0 AND le.needs_review = 0 AND le.excluded = 0
-              AND le.metered_at > COALESCE(quotes.issued_at, quotes.created_at)
-          )
-        `),
-      ) as unknown as BatchItem<"sqlite">,
-      auditInsert(d, deps.actorId, "quote.stale", "quote", row.id, { reason: "ledger growth" }, true),
-      d.run(
-        sql.raw(`
-          UPDATE links SET billing_ok=0, billing_unsettled=1, updated_at=datetime('now')
-          WHERE id=${row.id} AND billing_ok=1 AND EXISTS (
-            SELECT 1 FROM ledger_entries le
-            WHERE le.source_link_id = ${row.id}
-              AND le.pending_metadata = 0 AND le.needs_review = 0 AND le.excluded = 0
-              AND le.metered_at > (
-                SELECT COALESCE(MAX(p.recorded_at), '') FROM payments p
-                JOIN quotes q ON q.id = p.quote_id
-                WHERE q.source_link_id = ${row.id} AND q.status = 'paid'
-              )
-          )
-        `),
-      ) as unknown as BatchItem<"sqlite">,
-      auditInsert(d, deps.actorId, "gate.clear", "link", row.id, { reason: "coverage violation" }, true),
-      d.run(
-        sql.raw(`
-          UPDATE links SET inspection_state='idle', lease_owner=NULL, lease_expires_at=NULL,
-            pass_started_at=NULL, next_page_token=NULL, folder_queue=NULL,
-            folders_walked=${foldersWalked},
-            last_completed_inspection_at='${esc(passStartedAt)}', updated_at=datetime('now')
-          WHERE id=${row.id} AND lease_owner='${leaseOwner}'
-        `),
-      ) as unknown as BatchItem<"sqlite">,
-      auditInsert(d, deps.actorId, "inspection.complete", "inspection", row.id, {
-        pages,
-        inserted,
-        updated,
-        passStartedAt,
-        cursorSetTo: passStartedAt,
-      }, true),
-    ];
-    const finishResults = await runBatch(d, finishBatch);
-    budget.spend();
-    if (batchChanges(finishResults, 4) !== 1) {
-      return finish("busy", "Lease expired mid-run; pass completed concurrently");
+    // A failed snapshot guard must leave the cursor, quote, audit, and lease
+    // untouched. Retry with a fresh ledger/card snapshot, at most three times.
+    for (let attempt = 0; attempt < MAX_PRICING_ATTEMPTS; attempt += 1) {
+      let autoPlan;
+      try {
+        autoPlan = await planAutoIssue(deps.d1, row.id, {
+          nowMs,
+          actor: { id: deps.actorId, email: deps.actorEmail },
+          trigger: "auto",
+          leaseOwner,
+          completedCursor: passStartedAt,
+          onSubrequests: (count) => budget.spend(count),
+        });
+      } catch (err) {
+        if (!(err instanceof PricingError)) throw err;
+        return failTree(err);
+      }
+      const finishBatch: BatchItem<"sqlite">[] = [
+        autoPlan.check,
+        ...ledgerInvalidationBatch(d, deps.actorId, row.id, "pass completion", autoPlan.guardSql),
+        // Keep ownership until pricing has observed the new pass START cursor.
+        d.run(sql.raw(`UPDATE links SET folders_walked=${foldersWalked},
+          last_completed_inspection_at='${esc(passStartedAt)}', updated_at=datetime('now')
+          WHERE id=${row.id} AND (${autoPlan.guardSql})`)) as unknown as BatchItem<"sqlite">,
+        auditInsert(d, deps.actorId, "inspection.complete", "inspection", row.id, {
+          pages, inserted, updated, passStartedAt, cursorSetTo: passStartedAt,
+        }, true),
+      ];
+      const issueOffset = finishBatch.length;
+      finishBatch.push(
+        ...autoPlan.items,
+        d.run(sql.raw(`UPDATE links SET inspection_state='idle', lease_owner=NULL, lease_expires_at=NULL,
+          pass_started_at=NULL, next_page_token=NULL, folder_queue=NULL
+          WHERE id=${row.id} AND (${autoPlan.guardSql})`)) as unknown as BatchItem<"sqlite">,
+      );
+      const results = await runBatch(d, finishBatch);
+      budget.spend();
+      if ((results[0] as { matched: number }).matched === 1) {
+        const auto = await autoPlan.label(results[issueOffset + autoPlan.insertIndex]);
+        return finish("completed", `Inspection pass complete (automatic quote: ${auto.result})`);
+      }
     }
-    return finish("completed", "Inspection pass complete");
+    // Contention exhausted the bound. Persist the completed tree checkpoint
+    // without advancing its cursor; cron's resumable-work tier retries pricing.
+    exitedOnBudget = true;
   }
 
   // Checkpoint and exit. The lease is RELEASED here (design D1: "expired
@@ -492,7 +626,7 @@ export async function advanceInspection(
         UPDATE links SET next_page_token=${token === null ? "NULL" : "'" + esc(token) + "'"},
           folder_queue='${esc(JSON.stringify(queue))}', folders_walked=${foldersWalked},
           lease_owner=NULL, lease_expires_at=NULL, updated_at=datetime('now')
-        WHERE id=${row.id} AND lease_owner='${leaseOwner}'
+        WHERE id=${row.id} AND (${leaseGuard(row.id, leaseOwner)})
       `),
     ) as unknown as BatchItem<"sqlite">,
   ]);
@@ -502,9 +636,11 @@ export async function advanceInspection(
   }
   return finish(
     "checkpointed",
-    exitedOnBudget
-      ? "Subrequest budget reached — continue to resume"
-      : "Invocation page budget reached — continue to resume",
+    retryListingPage
+      ? "Ledger changed during listing — continue to retry the page"
+      : exitedOnBudget
+        ? "Subrequest budget reached — continue to resume"
+        : "Invocation page budget reached — continue to resume",
   );
 }
 
@@ -512,7 +648,95 @@ export async function advanceInspection(
 // helpers
 // ---------------------------------------------------------------------------
 
-/** Failure taxonomy → source state + pause flag + audit. Checkpoint retained. */
+/**
+ * The shared pending_metadata re-poll (task 4.2): used by the in-pass path
+ * (limit PENDING_POLLS_PER_INVOCATION, protecting the tree walk's budget)
+ * and by poll-only mode (limit PENDING_POLLS_PER_INVOCATION_POLL_ONLY).
+ * Both transitions are preserved verbatim: pending→needs_review NEVER
+ * refreshes metered_at; pending→billable does. `reserve` is the budget each
+ * per-row `files.get` must leave intact for the caller's subsequent writes.
+ */
+async function repollPendingRows(
+  deps: InspectionDeps,
+  d: DB,
+  budget: Budget,
+  sourceId: number,
+  nowIso: string,
+  leaseOwner: string,
+  limit: number,
+  reserve: number,
+): Promise<number> {
+  const pendingRows = await d.select().from(ledgerEntries)
+    .where(sql`${ledgerEntries.sourceLinkId} = ${sourceId} AND ${ledgerEntries.pendingMetadata} = 1
+      AND ${ledgerEntries.needsReview} = 0 AND ${ledgerEntries.excluded} = 0`)
+    .orderBy(ledgerEntries.metadataPolledAt, ledgerEntries.id).limit(limit);
+  budget.spend();
+  const writes: BatchItem<"sqlite">[] = [];
+  const changedIndexes: number[] = [];
+  const guard = leaseGuard(sourceId, leaseOwner);
+  let authError: unknown;
+  for (const entry of pendingRows) {
+    // Up to one token mint plus the get; real clients report actual HTTP cost.
+    if (!budget.canSpend(2, reserve)) break;
+    const rowGuard = `id=${entry.id} AND revision=${entry.revision}
+      AND pending_metadata=1 AND needs_review=0 AND excluded=0 AND (${guard})`;
+    const attempt = () => writes.push(d.run(sql.raw(`UPDATE ledger_entries
+      SET metadata_polled_at='${nowIso}' WHERE ${rowGuard}`)) as unknown as BatchItem<"sqlite">);
+    let meta;
+    try {
+      meta = await budget.drive(deps.drive, () => deps.drive.getFileMeta(entry.driveFileId));
+    } catch (err) {
+      attempt(); // Failed and unresolved rows rotate too; content revision is unchanged.
+      if (err instanceof OAuthTokenRejected || (err instanceof DriveApiError && err.kind === "token")) {
+        authError = err;
+        break;
+      }
+      if (!(err instanceof DriveApiError) || err.kind === "transient") break;
+      continue;
+    }
+    const cls = classifyFile(meta);
+    if (!cls || cls.kind === "folder") {
+      attempt();
+      continue;
+    }
+    const nowBillable = cls.kind === "billable";
+    const review = cls.kind === "needs_review";
+    const changed = review || nowBillable || cls.modifiedTime !== entry.driveModifiedTime ||
+      cls.mime !== entry.mime || cls.name !== entry.fileName || cls.bytes !== entry.bytes ||
+      cls.width !== entry.width || cls.height !== entry.height || cls.durationMs !== entry.durationMs;
+    if (!changed) {
+      attempt();
+      continue;
+    }
+    changedIndexes.push(writes.length);
+    writes.push(
+      d.all<{ id: number }>(sql.raw(`UPDATE ledger_entries SET
+        file_name='${esc(cls.name)}', mime='${esc(cls.mime)}', bytes=${cls.bytes ?? "NULL"},
+        width=${review ? "NULL" : cls.width ?? "NULL"}, height=${review ? "NULL" : cls.height ?? "NULL"},
+        duration_ms=${review ? "NULL" : cls.durationMs ?? "NULL"},
+        drive_modified_time='${esc(cls.modifiedTime)}', pending_metadata=${!review && !nowBillable ? 1 : 0},
+        needs_review=${review ? 1 : 0}, metadata_polled_at='${nowIso}',
+        metered_at='${nowBillable ? nowIso : esc(entry.meteredAt)}'
+        WHERE ${rowGuard} RETURNING id`)) as unknown as BatchItem<"sqlite">,
+      auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
+        driveFileId: entry.driveFileId, pendingToNeedsReview: review,
+        becameBillable: nowBillable, meteredAtRefreshed: nowBillable,
+      }, true),
+    );
+  }
+  let updated = 0;
+  if (writes.length > 0) {
+    writes.push(...ledgerInvalidationBatch(d, deps.actorId, sourceId, "metadata poll", guard));
+    const results = await runBatch(d, writes);
+    budget.spend();
+    updated = changedIndexes.filter((index) => batchChanges(results, index) > 0).length;
+  }
+  // Commit already-resolved rows and their invalidations before pausing for auth.
+  if (authError) throw authError;
+  return updated;
+}
+
+/** Record failure only for the invocation still authorized to write this source. */
 async function failSource(
   deps: InspectionDeps,
   d: DB,
@@ -520,10 +744,13 @@ async function failSource(
   linkId: number,
   leaseOwner: string | null,
   err: unknown,
+  context: FailureContext = {},
 ): Promise<AdvanceResult> {
   let reason: string;
   let pauseAll = false;
-  if (err instanceof OAuthTokenRejected) {
+  if (err instanceof PricingError) {
+    reason = `Pricing failed: ${err.message}. Correct ledger metadata or the rate card, then Retry.`;
+  } else if (err instanceof OAuthTokenRejected) {
     reason = `Admin OAuth token rejected: ${err.detail}`;
     pauseAll = true;
   } else if (err instanceof DriveApiError) {
@@ -532,6 +759,8 @@ async function failSource(
       pauseAll = true;
     } else if (err.kind === "permission") {
       reason = `The Drive folder is not shared with the service account. Ask the customer to share it (viewer) with ${deps.actorEmail}.`;
+    } else if (err.kind === "invalid") {
+      reason = `Inspection unavailable: ${err.message}`;
     } else {
       reason = `Drive API error (retryable): ${err.message}`;
     }
@@ -539,34 +768,38 @@ async function failSource(
     reason = `Inspection error: ${err instanceof Error ? err.message : String(err)}`;
   }
 
-  const batch: BatchItem<"sqlite">[] = [];
+  // Auth-paused metadata work remains idle so pause-clear resumes polling without
+  // a new pass. Deterministic pricing failures require explicit correction/Retry.
+  const pausedMetadata = pauseAll && context.metadataOnly;
+  const progress = context.progress ?? { pages: 0, inserted: 0, updated: 0 };
+  const checkpoint = context.checkpoint;
+  const checkpointSql = checkpoint === undefined ? "" : `
+    next_page_token=${checkpoint.token === null ? "NULL" : `'${esc(checkpoint.token)}'`},
+    folder_queue='${esc(JSON.stringify(checkpoint.queue))}', folders_walked=${checkpoint.foldersWalked},`;
+  const batch: BatchItem<"sqlite">[] = [
+    d.run(sql.raw(`UPDATE links SET inspection_state='${pausedMetadata ? "idle" : "failed"}',
+      lease_owner=NULL, lease_expires_at=NULL, ${checkpointSql}
+      failed_reason=${pausedMetadata ? "NULL" : `'${esc(reason.slice(0, 500))}'`}, updated_at=datetime('now')
+      WHERE id=${linkId}${leaseOwner ? ` AND lease_owner='${esc(leaseOwner)}'` : " AND lease_owner IS NULL"}
+        AND (status IS NULL OR status != 'cancelled')
+        ${context.observed ? `AND (${observedSourceGuard(context.observed)})` : ""}
+    `)) as unknown as BatchItem<"sqlite">,
+    auditInsert(d, deps.actorId, "inspection.fail", "inspection", linkId,
+      { reason, metadataOnly: context.metadataOnly ?? false, ...progress }, true),
+  ];
+  if (pauseAll) batch.push(auditInsert(d, deps.actorId, "inspection.paused", "inspection", linkId, { reason }, true));
+  const results = await runBatch(d, batch);
+  budget.spend();
+  if (batchChanges(results, 0) === 0) {
+    return { outcome: "busy", message: "Source changed before failure was recorded",
+      ...progress, subrequests: budget.used };
+  }
+  // A stale pre-claim error must not pause a newer successful inspection either.
   if (pauseAll) {
     await deps.kv.put(PAUSE_KEY, reason);
     budget.spend();
-    batch.push(auditInsert(d, deps.actorId, "inspection.paused", "inspection", linkId, { reason }));
   }
-  // Release the lease but KEEP the checkpoint (queue/token/pass_started_at):
-  // Retry re-claims and continues the same pass. The cursor never advances.
-  batch.push(
-    d.run(
-      sql.raw(`
-        UPDATE links SET inspection_state='failed', lease_owner=NULL, lease_expires_at=NULL,
-          failed_reason='${esc(reason.slice(0, 500))}', updated_at=datetime('now')
-        WHERE id=${linkId}${leaseOwner ? ` AND lease_owner='${esc(leaseOwner)}'` : " AND lease_owner IS NULL"}
-      `),
-    ) as unknown as BatchItem<"sqlite">,
-    auditInsert(d, deps.actorId, "inspection.fail", "inspection", linkId, { reason }),
-  );
-  await runBatch(d, batch);
-  budget.spend();
-  return {
-    outcome: "failed",
-    message: reason,
-    pages: 0,
-    inserted: 0,
-    updated: 0,
-    subrequests: budget.used,
-  };
+  return { outcome: pausedMetadata ? "paused" : "failed", message: reason, ...progress, subrequests: budget.used };
 }
 
 /**
@@ -580,31 +813,45 @@ async function reconcileLedger(
   sourceId: number,
   staged: { id: string; cls: NonNullable<ReturnType<typeof classifyFile>> }[],
   nowIso: string,
-): Promise<{ inserted: number; updated: number }> {
-  if (staged.length === 0) return { inserted: 0, updated: 0 };
+  leaseOwner: string,
+  listingRevision: number,
+): Promise<{ inserted: number; updated: number; retry: boolean }> {
 
   // Deduplicate staged items by id in case pagination returned duplicates.
-  const uniqueStagedMap = new Map<string, { id: string; cls: NonNullable<ReturnType<typeof classifyFile>> }>();
+  const uniqueStagedMap = new Map<
+    string,
+    { id: string; cls: NonNullable<ReturnType<typeof classifyFile>> }
+  >();
   for (const item of staged) {
     uniqueStagedMap.set(item.id, item);
   }
   const uniqueStaged = Array.from(uniqueStagedMap.values());
 
-  // Dedupe reads, chunked IN-lists.
-  const existing = new Map<string, typeof ledgerEntries.$inferSelect>();
+  // Snapshot dedupe rows AND the source fence in one transaction. A concurrent
+  // backfill always advances ledger_revision, even within the same second.
+  // If it landed during Drive or these reads, discard this page's response.
+  // Changes after this snapshot are still fenced by each row's revision below.
+  const guard = leaseGuard(sourceId, leaseOwner);
+  const reads: BatchItem<"sqlite">[] = [];
   for (let i = 0; i < uniqueStaged.length; i += IN_CHUNK_IDS) {
     const ids = uniqueStaged.slice(i, i + IN_CHUNK_IDS).map((s) => s.id);
-    const rows = await d
-      .select()
-      .from(ledgerEntries)
-      .where(
-        sql`${ledgerEntries.sourceLinkId} = ${sourceId} AND ${ledgerEntries.driveFileId} IN (${sql.join(
-          ids.map((id) => sql`${id}`),
-          sql`, `,
-        )})`,
-      );
-    budget.spend();
-    for (const row of rows) existing.set(row.driveFileId, row);
+    reads.push(d.select().from(ledgerEntries).where(
+      sql`${ledgerEntries.sourceLinkId} = ${sourceId} AND ${ledgerEntries.driveFileId} IN (${sql.join(
+        ids.map((id) => sql`${id}`), sql`, `,
+      )})`,
+    ));
+  }
+  const revisionIndex = reads.length;
+  reads.push(d.get<{ revision: number }>(sql.raw(`SELECT ledger_revision AS revision
+    FROM links WHERE id=${sourceId} AND (${guard})`)) as unknown as BatchItem<"sqlite">);
+  const snapshot = await runBatch(d, reads);
+  budget.spend();
+  if ((snapshot[revisionIndex] as { revision: number } | undefined)?.revision !== listingRevision) {
+    return { inserted: 0, updated: 0, retry: true };
+  }
+  const existing = new Map<string, typeof ledgerEntries.$inferSelect>();
+  for (const rows of snapshot.slice(0, revisionIndex)) {
+    for (const row of rows as (typeof ledgerEntries.$inferSelect)[]) existing.set(row.driveFileId, row);
   }
 
   const inserts: (typeof ledgerEntries.$inferInsert)[] = [];
@@ -644,14 +891,16 @@ async function reconcileLedger(
       // flag it but never refresh metered_at (it did not become billable).
       if (cls.modifiedTime === prev.driveModifiedTime) continue;
       updates.push(
-        d.run(
+        d.all<{ id: number }>(
           sql.raw(`
-            UPDATE ledger_entries SET drive_modified_time='${esc(cls.modifiedTime)}', pending_metadata=1
-            WHERE id=${prev.id}
+            UPDATE ledger_entries SET drive_modified_time='${esc(cls.modifiedTime)}', pending_metadata=1, needs_review=0
+            WHERE id=${prev.id} AND revision=${prev.revision} AND (${guard}) RETURNING id
           `),
         ) as unknown as BatchItem<"sqlite">,
+        auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", prev.id, {
+          driveFileId: id, pendingMetadata: true, meteredAtRefreshed: false,
+        }, true),
       );
-      updated += 1;
       continue;
     }
 
@@ -674,7 +923,7 @@ async function reconcileLedger(
         cls.mime !== prev.mime;
       const refreshMetered = becameBillable || billableChanged;
       updates.push(
-        d.run(
+        d.all<{ id: number }>(
           sql.raw(`
             UPDATE ledger_entries SET
               file_name='${esc(cls.name)}', mime='${esc(cls.mime)}',
@@ -682,7 +931,7 @@ async function reconcileLedger(
               duration_ms=${cls.durationMs ?? "NULL"}, drive_modified_time='${esc(cls.modifiedTime)}',
               pending_metadata=0, needs_review=0,
               metered_at='${refreshMetered ? nowIso : prev.meteredAt}'
-            WHERE id=${prev.id}
+            WHERE id=${prev.id} AND revision=${prev.revision} AND (${guard}) RETURNING id
           `),
         ) as unknown as BatchItem<"sqlite">,
         auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", prev.id, {
@@ -690,9 +939,8 @@ async function reconcileLedger(
           becameBillable,
           billableChanged,
           meteredAtRefreshed: refreshMetered,
-        }),
+        }, true),
       );
-      updated += 1;
       continue;
     }
 
@@ -700,92 +948,187 @@ async function reconcileLedger(
       // Changed but incomplete metadata: store what we have; no metered_at
       // refresh (the entry is not billable).
       updates.push(
-        d.run(
+        d.all<{ id: number }>(
           sql.raw(`
             UPDATE ledger_entries SET
               file_name='${esc(cls.name)}', mime='${esc(cls.mime)}',
               bytes=${cls.bytes ?? "NULL"}, width=${cls.width ?? "NULL"}, height=${cls.height ?? "NULL"},
               duration_ms=${cls.durationMs ?? "NULL"}, drive_modified_time='${esc(cls.modifiedTime)}',
-              pending_metadata=1
-            WHERE id=${prev.id}
+              pending_metadata=1, needs_review=0
+            WHERE id=${prev.id} AND revision=${prev.revision} AND (${guard}) RETURNING id
           `),
         ) as unknown as BatchItem<"sqlite">,
         auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", prev.id, {
           driveFileId: id,
           pendingMetadata: true,
-        }),
+        }, true),
       );
-      updated += 1;
       continue;
     }
 
     // needs_review (Google-native, unknown mime, …)
     updates.push(
-      d.run(
+      d.all<{ id: number }>(
         sql.raw(`
           UPDATE ledger_entries SET
             file_name='${esc(cls.name)}', mime='${esc(cls.mime)}',
             bytes=${cls.bytes ?? "NULL"}, width=NULL, height=NULL, duration_ms=NULL,
             drive_modified_time='${esc(cls.modifiedTime)}', pending_metadata=0, needs_review=1
-          WHERE id=${prev.id}
+          WHERE id=${prev.id} AND revision=${prev.revision} AND (${guard}) RETURNING id
         `),
       ) as unknown as BatchItem<"sqlite">,
       auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", prev.id, {
         driveFileId: id,
         needsReview: true,
-      }),
+      }, true),
     );
-    updated += 1;
   }
 
-  // Batched ledger inserts: each statement stays under the bound-parameter
-  // limit (≤7 rows), and many statements share one D1 batch (one subrequest).
+  // Guard INSERTs inside SQL too. A late Drive response after lease loss
+  // must not insert rows, refresh revisions, invalidate a quote, or audit.
   const insertStmts: BatchItem<"sqlite">[] = [];
   for (let i = 0; i < inserts.length; i += INSERT_ROWS_PER_STMT) {
-    insertStmts.push(
-      d.insert(ledgerEntries).values(
-        inserts.slice(i, i + INSERT_ROWS_PER_STMT),
-      ) as unknown as BatchItem<"sqlite">,
-    );
+    const literal = (value: unknown) => value === null || value === undefined ? "NULL"
+      : typeof value === "number" ? String(value) : `'${esc(String(value))}'`;
+    const values = inserts.slice(i, i + INSERT_ROWS_PER_STMT).map((r) => `(${[
+      r.sourceLinkId, r.driveFileId, r.fileName, r.mime, r.bytes,
+      r.width, r.height, r.durationMs, r.driveModifiedTime,
+      r.pendingMetadata, r.needsReview, r.excluded, r.meteredAt,
+    ].map(literal).join(",")})`).join(",");
+    // drizzle 0.44's raw batch path cannot bind parameters; use the same
+    // escaped SQL literals as the guarded update paths above.
+    insertStmts.push(d.all<{ id: number }>(sql.raw(`WITH incoming (source_link_id, drive_file_id, file_name, mime,
+      bytes, width, height, duration_ms, drive_modified_time, pending_metadata, needs_review, excluded, metered_at)
+      AS (VALUES ${values})
+      INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, bytes, width, height,
+        duration_ms, drive_modified_time, pending_metadata, needs_review, excluded, metered_at)
+      SELECT * FROM incoming WHERE ${guard}
+      ON CONFLICT(source_link_id, drive_file_id) DO NOTHING RETURNING id`)) as unknown as BatchItem<"sqlite">);
   }
+  inserted = 0;
   for (let i = 0; i < insertStmts.length; i += STMTS_PER_BATCH) {
-    await runBatch(d, insertStmts.slice(i, i + STMTS_PER_BATCH));
+    const chunk = insertStmts.slice(i, i + STMTS_PER_BATCH);
+    const results = await runBatch(d, [...chunk,
+      ...ledgerInvalidationBatch(d, deps.actorId, sourceId, "inspection listing", guard)]);
     budget.spend();
+    let count = 0;
+    for (let j = 0; j < chunk.length; j += 1) count += batchChanges(results, j);
+    inserted += count;
+    const expected = Math.min(chunk.length * INSERT_ROWS_PER_STMT, inserts.length - i * INSERT_ROWS_PER_STMT);
+    if (count !== expected) return { inserted, updated, retry: true };
   }
-  // Chunked update batches (update + audit pairs).
+  // A row may change after the snapshot. Preserve successful writes, but never
+  // advance past a row whose compare-and-set lost to Review or another lease.
   for (let i = 0; i < updates.length; i += UPDATE_BATCH_STATEMENTS) {
-    await runBatch(d, updates.slice(i, i + UPDATE_BATCH_STATEMENTS));
+    const chunk = updates.slice(i, i + UPDATE_BATCH_STATEMENTS);
+    const results = await runBatch(d, [...chunk,
+      ...ledgerInvalidationBatch(d, deps.actorId, sourceId, "inspection listing", guard)]);
     budget.spend();
+    let count = 0;
+    for (let j = 0; j < chunk.length; j += 2) if (batchChanges(results, j) > 0) count += 1;
+    updated += count;
+    if (count !== chunk.length / 2) return { inserted, updated, retry: true };
   }
-  return { inserted, updated };
+  return { inserted, updated, retry: false };
 }
 
 // ---------------------------------------------------------------------------
-// Cron: at most ONE source per tick, oldest claimable first.
+// Cron: at most ONE source per tick — claim order (priority, updated_at ASC).
 // ---------------------------------------------------------------------------
 
-/** Oldest claimable source id, or null: an expired-lease run to resume or
- * an idle source that never completed a pass. */
-export async function pickCronCandidate(d1: D1Database, nowIso: string): Promise<number | null> {
+/** Why the cron claimed a source (design D5) — cronAdvanceOne's dispatch key. */
+export type CronClaimReason = "expired_lease" | "first_pass" | "held" | "needs_new_price";
+
+export interface CronCandidate {
+  id: number;
+  reason: CronClaimReason;
+}
+
+/**
+ * The ONE source this tick should advance, with its claim reason, or null.
+ * Priority order (design D5), ties broken oldest-first (updated_at ASC):
+ *   1. expired_lease — running work with an expired OR released lease;
+ *   2. first_pass — an idle source that never completed a pass: walk it;
+ *   3. held — idle, pending > 0, completed pass within the 7-day poll
+ *      window: poll metadata. Deliberately NOT conditioned on quote state,
+ *      so a source already priced at hold expiry keeps resolving its late
+ *      rows (the follow-on-bill hole);
+ *   4. needs_new_price — idle, billable > 0, no ACTIVE quote (draft or issued),
+ *      and either no pending rows OR the polling window has ended. Latest non-void
+ *      quote is stale, paid-and-unsettled, or absent, and any issue is at/older
+ *      than the 24h cooldown. Finish outstanding pricing with zero Drive calls;
+ *      the polling cutoff stops Drive, not a suppressed replacement.
+ * The cooldown comparison is `<=`: at the exact boundary the claim must
+ * win — `>=` would make the boundary tick claimable-but-suppressed (a
+ * wasted no-op), since reason 4 already selected the source.
+ */
+export async function pickCronCandidate(
+  d1: D1Database,
+  nowMs: number,
+): Promise<CronCandidate | null> {
+  const nowIso = stamp(nowMs);
   const res = await d1
     .prepare(
-      `SELECT id FROM links
-       WHERE type = 'source'
-         AND url LIKE 'https://drive.google.com/%'
-         AND (status IS NULL OR status != 'cancelled')
-         AND (
-         (inspection_state = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?)
-         OR (inspection_state = 'idle' AND last_completed_inspection_at IS NULL)
-       )
-       ORDER BY updated_at ASC LIMIT 1`,
+      `SELECT id, reason FROM (
+         SELECT l.id AS id, l.updated_at AS updated_at, 1 AS priority, 'expired_lease' AS reason
+         FROM links l
+         WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
+           AND (l.status IS NULL OR l.status != 'cancelled')
+           AND l.inspection_state = 'running' AND (l.lease_owner IS NULL OR l.lease_expires_at <= ?)
+         UNION ALL
+         SELECT l.id, l.updated_at, 2, 'first_pass'
+         FROM links l
+         WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
+           AND (l.status IS NULL OR l.status != 'cancelled')
+           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NULL
+         UNION ALL
+         SELECT l.id, l.updated_at, 3, 'held'
+         FROM links l
+         WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
+           AND (l.status IS NULL OR l.status != 'cancelled')
+           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at > ?
+           AND EXISTS (SELECT 1 FROM ledger_entries le
+                       WHERE le.source_link_id = l.id AND le.pending_metadata = 1)
+         UNION ALL
+         SELECT l.id, l.updated_at, 4, 'needs_new_price'
+         FROM links l
+         WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
+           AND (l.status IS NULL OR l.status != 'cancelled')
+           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NOT NULL
+           AND l.billing_ok = 0
+           AND (l.last_completed_inspection_at <= ? OR NOT EXISTS (SELECT 1 FROM ledger_entries le
+                           WHERE le.source_link_id = l.id AND le.pending_metadata = 1))
+           AND EXISTS (SELECT 1 FROM ledger_entries le
+                       WHERE le.source_link_id = l.id AND le.pending_metadata = 0
+                         AND le.needs_review = 0 AND le.excluded = 0)
+           AND NOT EXISTS (SELECT 1 FROM quotes q
+                           WHERE q.source_link_id = l.id AND q.status IN ('draft','issued'))
+           AND COALESCE((
+             SELECT CASE WHEN q2.status = 'paid' AND l.billing_unsettled = 1 THEN 'rebill' ELSE q2.status END
+             FROM quotes q2
+             WHERE q2.source_link_id = l.id AND q2.status != 'void'
+             ORDER BY q2.issued_at DESC, q2.id DESC LIMIT 1
+           ), '') IN ('', 'stale', 'rebill')
+           AND COALESCE((
+             SELECT MAX(q3.issued_at) FROM quotes q3
+             WHERE q3.source_link_id = l.id AND q3.status != 'void'
+           ), '') <= ?
+       ) ORDER BY priority ASC, updated_at ASC, id ASC LIMIT 1`,
     )
-    .bind(nowIso)
-    .first<{ id: number }>();
-  return res?.id ?? null;
+    .bind(
+      nowIso,
+      stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS),
+      stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS),
+      stampHoursBefore(nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
+    )
+    .first<{ id: number; reason: CronClaimReason }>();
+  return res ? { id: res.id, reason: res.reason } : null;
 }
 
 /** Resolves the single admin account — the audit actor for system events. */
-export async function resolveAdminActor(d1: D1Database): Promise<{ id: number; email: string } | null> {
+export async function resolveAdminActor(
+  d1: D1Database,
+): Promise<{ id: number; email: string } | null> {
   const res = await d1
     .prepare("SELECT id, email FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
     .first<{ id: number; email: string }>();

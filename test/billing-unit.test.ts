@@ -414,9 +414,9 @@ describe("pricing engine — bytes brackets (bytesChargeIdr)", () => {
     expect(bytesChargeIdr(1e15, allZero)).toBe(0);
   });
 
-  it("non-positive bytes → 0", () => {
+  it("zero bytes costs zero; negative bytes are rejected", () => {
     expect(bytesChargeIdr(0, V2_CARD)).toBe(0);
-    expect(bytesChargeIdr(-5, V2_CARD)).toBe(0);
+    expect(() => bytesChargeIdr(-5, V2_CARD)).toThrow(/safe integer/);
   });
 
   it("boundary invariant: every exact tier fill ≤ 30 months of that tier (seeded v3 rates)", () => {

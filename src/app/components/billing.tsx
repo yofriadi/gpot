@@ -18,7 +18,7 @@ import {
   type ReviewEntry,
 } from "../api";
 import { isDriveFolderUrl } from "../../billing/drive-url";
-import { BYTES_PER_GB } from "../../billing/units";
+import { billingPanelView, formatBytesGb } from "../billing-panel";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -37,10 +37,14 @@ export function formatIdr(amount: number | null): string {
   return amount === null ? "—" : `Rp ${amount.toLocaleString("id-ID")}`;
 }
 
-/** Billable bytes as a human GB value (decimal, one decimal place). */
-function formatBytesGb(bytes: number): string {
-  const gb = bytes / BYTES_PER_GB;
-  return `${gb >= 100 ? Math.round(gb) : Math.round(gb * 10) / 10} GB`;
+
+/** SQLite stamps are UTC, even in a browser running in another time zone. */
+function QuoteIssueTime({ issuedAt }: { issuedAt: string | null }) {
+  if (!issuedAt) return null;
+  const iso = /^\d{4}-\d{2}-\d{2} /.test(issuedAt)
+    ? `${issuedAt.replace(" ", "T")}Z`
+    : issuedAt;
+  return <time dateTime={iso}>Issued {new Date(iso).toLocaleString()}</time>;
 }
 
 /**
@@ -69,12 +73,55 @@ const QUOTE_BADGE: Record<
   string,
   { variant: "default" | "secondary" | "outline" | "ghost"; label: string }
 > = {
-  draft: { variant: "outline", label: "Draft" },
   issued: { variant: "secondary", label: "Issued (unpaid)" },
   paid: { variant: "default", label: "Paid" },
   void: { variant: "ghost", label: "Void" },
   stale: { variant: "outline", label: "Stale" },
 };
+
+function PinnedRateCard({ card, version, current = false }: {
+  card: Omit<RateCard, "version" | "createdAt">; version: number; current?: boolean;
+}) {
+  return (
+    <div className="space-y-0.5 text-xs text-muted-foreground">
+      <p className="font-medium">{current ? "Current" : "Pinned"} rate card v{version}{current && " — forward-looking price basis"}</p>
+      <p>Photos ≤12MP / 12–50MP / &gt;50MP: {[card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr].map(formatIdr).join(" / ")} each</p>
+      <p>Video: {formatIdr(card.videoPerMinuteIdr)}/minute · {RESOLUTION_MULTIPLIERS}</p>
+      <p>Video byte ceiling: {card.videoCeilingPerGbIdr === 0 ? "disabled" : `${formatIdr(card.videoCeilingPerGbIdr)}/GB per video`}</p>
+      <p>Bytes: first {card.bytesFreeGb} GB free · bracket upper bounds {card.bytesBracket1Gb} / {card.bytesBracket2Gb} / {card.bytesBracket3Gb} GB / ∞</p>
+      <p>Bracket rates: {[card.bytesRate1Idr, card.bytesRate2Idr, card.bytesRate3Idr, card.bytesRate4Idr].map(formatIdr).join(" / ")} per GB</p>
+      <p>Fixed fee: {formatIdr(card.fixedJobFeeIdr)}</p>
+    </div>
+  );
+}
+
+function FrozenQuoteDetail({ quote, pinnedCard }: { quote: QuoteRow; pinnedCard?: RateCard }) {
+  const detail = quote.itemBreakdown;
+  const card = detail?.v === 2
+    ? detail.rateCard
+    : pinnedCard?.version === quote.rateCardVersion ? pinnedCard : null;
+  if (!detail && !card) return null;
+  return (
+    <div className="mt-1 space-y-1 text-xs text-muted-foreground">
+      {detail && (
+        <>
+          <p>Photos: {detail.photos[0]} ≤12MP · {detail.photos[1]} 12–50MP · {detail.photos[2]} &gt;50MP</p>
+          <p>Videos: {detail.videos[0]} ≤720p ({detail.videoMinutes[0]} min) · {detail.videos[1]} 721–2159px ({detail.videoMinutes[1]} min) · {detail.videos[2]} ≥2160px ({detail.videoMinutes[2]} min)</p>
+          <p>Bytes per bracket: {detail.bytesBrackets.map(formatBytesGb).join(" / ")}{detail.videoCeilingBound > 0 && ` · ${detail.videoCeilingBound} video(s) byte-ceiling bound`}</p>
+          {detail.v === 2 ? (
+            <>
+              <p>Rounded video duration charges: {detail.videoDurationIdr.map(formatIdr).join(" / ")}</p>
+              <p>Video charges after per-file ceilings: {detail.videoChargedIdr.map(formatIdr).join(" / ")}</p>
+            </>
+          ) : (
+            <p>Legacy item quantities; per-video rounding and ceiling detail was not recorded.</p>
+          )}
+        </>
+      )}
+      {card && <PinnedRateCard card={card} version={quote.rateCardVersion} />}
+    </div>
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Inspection controls + progress (task 1.9)
@@ -250,7 +297,6 @@ export function BillingPanelDialog({
 }) {
   const [panel, setPanel] = useState<BillingPanel | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [paying, setPaying] = useState(false);
   const [review, setReview] = useState<ReviewEntry[] | null>(null);
   const [showReview, setShowReview] = useState(false);
@@ -258,7 +304,7 @@ export function BillingPanelDialog({
   const load = useCallback(() => {
     api
       .billingPanel(sourceId)
-      .then(setPanel)
+      .then((next) => { setPanel(next); setError(null); })
       .catch((e) => setError(msg(e)));
   }, [sourceId]);
   useEffect(load, [load]);
@@ -271,21 +317,10 @@ export function BillingPanelDialog({
         .catch((e) => setError(msg(e)));
   }, [showReview, sourceId]);
 
-  async function act(fn: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-      load();
-    } catch (e) {
-      setError(msg(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const quote = panel?.activeQuote;
+  const view = panel ? billingPanelView(panel) : null;
+  const quote = view?.payableQuote ?? null;
+  const visibleQuotes = view?.visibleQuotes ?? [];
+  const pinnedCards = view?.pinnedCards ?? new Map<number, RateCard>();
   return (
     <Dialog
       isOpen
@@ -300,6 +335,10 @@ export function BillingPanelDialog({
       <FieldError>{error}</FieldError>
       {panel && (
         <div className="space-y-4">
+          <div className="flex flex-wrap gap-1">
+            {panel.quotation?.state === "settled" && <Badge>Settled</Badge>}
+            {panel.source.status === "cancelled" && <Badge variant="outline">Cancelled</Badge>}
+          </div>
           {/* Metering summary + Google One tiered reference */}
           <div className="grid grid-cols-3 gap-2 rounded-lg bg-muted/40 p-3 text-center text-xs">
             <div>
@@ -317,24 +356,21 @@ export function BillingPanelDialog({
               <p className="text-muted-foreground">billable bytes</p>
             </div>
           </div>
-          {panel.googleReference.monthlyIdr > 0 && (
-            <div className="rounded-lg bg-muted/40 p-3 text-xs">
-              <p className="text-foreground">
-                <span className="font-semibold">{panel.googleReference.tierLabel}</span>
-                 ≈ {formatIdr(panel.googleReference.monthlyIdr)}/mo (monthly, Google)
-                {panel.googleReference.sourceKind === "quote" &&
-                  panel.googleReference.amountIdr !== null && (
-                    <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
-                  )}
-              </p>
-              {panel.googleReference.breakevenMonths !== null && (
-                <p className="mt-0.5 text-muted-foreground">
-                  ≈ {panel.googleReference.breakevenMonths} months of Google One storage, then free
-                </p>
+          <div className="rounded-lg bg-muted/40 p-3 text-xs">
+            <p className="text-foreground">
+              <span className="font-semibold">{panel.googleReference.tierLabel}</span>{" · "}
+              {formatIdr(panel.googleReference.monthlyIdr)}/mo ({panel.googleReference.monthlyIdr === 0 ? "free, Google" : "monthly, Google"})
+              {panel.googleReference.sourceKind === "quote" && panel.googleReference.amountIdr !== null && (
+                <> vs one-time service price {formatIdr(panel.googleReference.amountIdr)}</>
               )}
-              <p className="mt-0.5 text-muted-foreground/80">{panel.googleReference.label}</p>
-            </div>
-          )}
+            </p>
+            {panel.googleReference.breakevenMonths !== null && (
+              <p className="mt-0.5 text-muted-foreground">
+                ≈ {panel.googleReference.breakevenMonths} months of Google One storage, then free
+              </p>
+            )}
+            <p className="mt-0.5 text-muted-foreground/80">{panel.googleReference.label}</p>
+          </div>
           {panel.warnings.needsReview + panel.warnings.excluded > 0 && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
               <IconAlertTriangle className="size-3.5" />
@@ -344,11 +380,39 @@ export function BillingPanelDialog({
           )}
           {panel.warnings.pending > 0 && (
             <p className="text-xs text-muted-foreground">
-              {panel.warnings.pending} entries are pending metadata (re-inspect to fill them).
+              {panel.warnings.pending} entries are pending metadata.
+              {panel.quotation && " Automatic polls continue within the polling window."}
+            </p>
+          )}
+          {panel.quotation && panel.quotation.unresolvedAtIssue !== null && panel.quotation.unresolvedAtIssue > 0 && (
+            <p className="text-xs text-amber-600 dark:text-amber-500">
+              This quote was issued with {panel.quotation.unresolvedAtIssue} unresolved metadata entries.
+              Later billable resolutions require an updated quote.
             </p>
           )}
 
-          {/* Active quote + lifecycle actions */}
+          {/* Derived quotation state (automatic quotation) */}
+          {panel.quotation?.state === "holding" && (
+            <div className="rounded-lg border border-dashed border-border p-3 text-xs">
+              <p className="font-medium text-foreground">
+                Being measured — price follows metadata fill-in
+              </p>
+              <p className="mt-0.5 text-muted-foreground">
+                {panel.ledger.pending} {panel.ledger.pending === 1 ? "entry" : "entries"} still
+                resolving metadata
+                {panel.quotation.holdBound !== null &&
+                  ` · hold bound ${new Date(panel.quotation.holdBound).toLocaleString()}`}
+              </p>
+            </div>
+          )}
+          {panel.quotation?.state === "awaiting_updated_quote" && (
+            <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
+              <IconRefresh className="size-3.5" /> Ledger changed — updated price to follow. No
+              payment is accepted until it arrives.
+            </p>
+          )}
+
+          {/* Read-only issued amount and settlement action */}
           {quote ? (
             <div className="rounded-lg border border-border p-3">
               <div className="flex items-center justify-between gap-2">
@@ -366,51 +430,47 @@ export function BillingPanelDialog({
                     {quote.photoCount} photos · {quote.videoCount} videos · rate card v
                     {quote.rateCardVersion}
                   </p>
+                  <p className="text-xs text-muted-foreground"><QuoteIssueTime issuedAt={quote.issuedAt} /></p>
                 </div>
                 <Badge variant={QUOTE_BADGE[quote.status]?.variant}>
                   {QUOTE_BADGE[quote.status]?.label ?? quote.status}
                 </Badge>
               </div>
+              <FrozenQuoteDetail quote={quote} pinnedCard={pinnedCards.get(quote.rateCardVersion)} />
               <div className="mt-2 flex flex-wrap gap-1">
-                {quote.status === "draft" && (
-                  <Button
-                    size="xs"
-                    isDisabled={busy}
-                    onPress={() => act(() => api.issueQuote(quote.id))}
-                  >
-                    Issue
-                  </Button>
-                )}
-                {(quote.status === "draft" || quote.status === "issued") && (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    isDisabled={busy}
-                    onPress={() => act(() => api.voidQuote(quote.id))}
-                  >
-                    Void
-                  </Button>
-                )}
                 {quote.status === "issued" && (
-                  <Button
-                    size="xs"
-                    variant="secondary"
-                    isDisabled={busy}
-                    onPress={() => setPaying(true)}
-                  >
+                  <Button size="xs" variant="secondary" onPress={() => setPaying(true)}>
                     Record payment
                   </Button>
                 )}
               </div>
             </div>
           ) : (
-            <Button
-              size="sm"
-              isDisabled={busy || panel.source.billingOk}
-              onPress={() => act(() => api.createQuote(sourceId, undefined))}
-            >
-              {panel.source.billingOk ? "Billing OK — paid & current" : "Create quote"}
-            </Button>
+            <p className="text-xs text-muted-foreground">
+              {panel.source.status === "cancelled"
+                ? "Cancelled — automatic inspection and quotation are stopped."
+                : panel.quotation?.state === "settled"
+                  ? "Paid and current — nothing due."
+                  : panel.quotation?.state === "awaiting_quote"
+                    ? "Billable media measured — awaiting an automatic quote. Cron retries completed sources; complete inspection if a pass is still running."
+                    : panel.quotation?.state === "nothing_to_bill"
+                      ? "Nothing to bill — no billable media in this source."
+                      : panel.quotation?.state === null
+                        ? "Inspection has not completed — no price is available yet."
+                        : visibleQuotes.length > 0
+                          ? "No active quote — see the history below for superseded quotes."
+                          : "No active quote yet."}
+            </p>
+          )}
+          {panel.quotation === null && (
+            <p className="text-xs text-muted-foreground">
+              Automatic quotation status is unavailable from this worker. Recorded quotes and payments remain available.
+            </p>
+          )}
+          {view?.currentRateCard && (
+            <div className="rounded-lg border border-border p-3">
+              <PinnedRateCard card={view.currentRateCard} version={view.currentRateCard.version} current />
+            </div>
           )}
           {panel.source.billingUnsettled && (
             <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
@@ -420,28 +480,36 @@ export function BillingPanelDialog({
           )}
 
           {/* Quote history */}
-          {panel.quotes.length > 0 && (
+          {visibleQuotes.length > 0 && (
             <div>
               <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                 Quote history
               </p>
               <ul className="space-y-1">
-                {panel.quotes.map((q) => (
-                  <li
-                    key={q.id}
-                    className="flex items-center justify-between rounded border border-border/60 px-2 py-1 text-xs"
-                  >
-                    <span className="text-foreground">
-                      {formatIdr(q.amountIdr)}{" "}
-                      {hasBreakdown(q) && (
-                        <span className="text-muted-foreground">
-                          ({q.fixedFeeIdr > 0 && <>fee {formatIdr(q.fixedFeeIdr)} · </>}items{" "}
-                          {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
-                        </span>
-                      )}
-                      <span className="text-muted-foreground">v{q.rateCardVersion}</span>
-                    </span>
-                    <Badge variant={QUOTE_BADGE[q.status]?.variant}>{q.status}</Badge>
+                {visibleQuotes.map((q) => (
+                  <li key={q.id} className="rounded border border-border/60 px-2 py-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-foreground">
+                        {formatIdr(q.amountIdr)}{" "}
+                        {hasBreakdown(q) && (
+                          <span className="text-muted-foreground">
+                            ({q.fixedFeeIdr > 0 && <>fee {formatIdr(q.fixedFeeIdr)} · </>}items{" "}
+                            {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
+                          </span>
+                        )}
+                        <span className="text-muted-foreground">v{q.rateCardVersion}</span>
+                      </span>
+                      <Badge variant={QUOTE_BADGE[q.status]?.variant}>
+                        {QUOTE_BADGE[q.status]?.label ?? q.status}
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground"><QuoteIssueTime issuedAt={q.issuedAt} /></p>
+                    {(q.itemBreakdown || pinnedCards.has(q.rateCardVersion)) && (
+                      <details className="mt-1">
+                        <summary className="cursor-pointer text-muted-foreground">Pinned rates and recorded item detail</summary>
+                        <FrozenQuoteDetail quote={q} pinnedCard={pinnedCards.get(q.rateCardVersion)} />
+                      </details>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -641,6 +709,15 @@ function ReviewRow({
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
             e.preventDefault();
+            // Backfill refreshes metered_at, so it can invalidate a payable
+            // amount (the quote goes stale and re-prices itself) — design D7
+            // requires an explicit confirmation before that can happen.
+            if (
+              !window.confirm(
+                "Backfilling now starts this entry's billing clock and can invalidate the current payable amount (it will be staled and re-priced automatically). Continue?",
+              )
+            )
+              return;
             resolve({
               resolution: "backfill",
               width: Number(width),

@@ -53,6 +53,9 @@ export const links = sqliteTable(
     // "Billing unsettled": money is or was owed. Set on any post-payment
     // billing_ok clear; cleared only by an accepted payment.
     billingUnsettled: integer("billing_unsettled").notNull().default(0),
+    // Monotonic billable-content revision, advanced by ledger triggers. Unlike
+    // timestamps this orders changes made in the same second as an issue/payment.
+    ledgerRevision: integer("ledger_revision").notNull().default(0),
     // When the source was last cancelled (the reopen billing discriminator).
     cancelledAt: text("cancelled_at"),
     // --- Drive inspection state machine (leased, resumable) ----------------
@@ -150,10 +153,16 @@ export const ledgerEntries = sqliteTable(
     needsReview: integer("needs_review").notNull().default(0),
     excluded: integer("excluded").notNull().default(0),
     meteredAt: text("metered_at").notNull(),
+    // Optimistic writer fence; polling attempts alone do not change this revision.
+    // Migration 0011's revision triggers must be restored after any table rebuild.
+    revision: integer("revision").notNull().default(0),
+    // Oldest-attempt-first polling prevents unresolved rows monopolizing the page.
+    metadataPolledAt: text("metadata_polled_at"),
   },
   (t) => [
     // One entry per file per source (billing spec: metering ledger).
     uniqueIndex("ledger_entries_source_file_unique").on(t.sourceLinkId, t.driveFileId),
+    index("ledger_entries_pending_poll").on(t.sourceLinkId, t.pendingMetadata, t.metadataPolledAt, t.id),
   ],
 );
 
@@ -238,10 +247,24 @@ export const quotes = sqliteTable(
     // names); persisted so issuing the draft honors them without replaying
     // the audit log.
     overrides: text("overrides"),
+    // Frozen per-bucket item quantities (JSON, shape `QuoteItemBreakdown` in
+    // src/billing/pricing.ts) written by every freeze path at issue time.
+    // Append-only rate cards freeze PRICES, not QUANTITIES, so without this
+    // an issued quote's items_idr/bytes_idr cannot be re-explained once the
+    // ledger moves on. NULL on rows issued before add-automatic-quotation —
+    // those quotes have no item-level detail and can never acquire one.
+    itemBreakdownJson: text("item_breakdown_json"),
+    // Billable-content revision frozen with the amount. NULL is historical:
+    // issue-time coverage cannot be reconstructed from today's ledger.
+    ledgerRevision: integer("ledger_revision"),
   },
   (t) => [
     check("quotes_status_check", sql`${t.status} IN ('draft', 'issued', 'paid', 'void', 'stale')`),
-    // Single active quote per source (draft or issued).
+    // Single active quote per source (draft or issued). ACTIVE means "draft
+    // or issued" everywhere in this codebase: the automatic issue path VOIDS
+    // an open recovery draft in the same batch rather than colliding with
+    // this index (a collision would roll back the whole completion batch,
+    // including the completed-pass cursor advance).
     uniqueIndex("quotes_one_active_per_source")
       .on(t.sourceLinkId)
       .where(sql`status IN ('draft', 'issued')`),

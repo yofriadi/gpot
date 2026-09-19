@@ -43,7 +43,17 @@ amount_idr = fixed_fee_idr + items_idr + bytes_idr   // v4 seeds fixed_fee_idr =
 | `items_idr`     | Photos by megapixel bucket + videos by duration × resolution multiplier, capped per video by the byte ceiling | `pricePhoto` / `priceVideo` |
 | `bytes_idr`     | Progressive storage charge over the quote's total billable bytes                                              | `bytesChargeIdr`            |
 
-All arithmetic is exact-integer (the ×1.5 multiplier is a num/den rational; each bracket applies a single final `ceil`). No fractional IDR can appear at any level. Null-bytes ledger rows price at their duration amount and contribute 0 to the billable bytes.
+All arithmetic is exact-integer (the ×1.5 multiplier is a num/den rational; each bracket applies one final ceil). BigInt intermediates prevent precision loss in products above 2^53; inputs and persisted outputs must be safe non-negative integers. Overflow is rejected, not rounded silently. Legacy null-bytes rows price at their duration amount and contribute zero billable bytes; new Drive metadata missing required size is sent to review.
+
+## 1a. Pinned-version rendering & frozen item detail (automatic quotation)
+
+**Pinned-version rule:** a quote's unit prices always come from **its own `rate_card_version`**. The billing panel resolves the card via `rateCardAtVersion(quote.rate_card_version)` whenever a reference quote exists (active issued → latest non-void) and falls back to the current card only for a source that has never been quoted — the panel may never substitute the latest card for a quoted source. A v3-pinned quote on a v4 world renders v3 unit prices that reproduce v3's frozen `bytes_idr`; a never-quoted source renders the current card.
+
+During a mixed-version deployment, the new panel tolerates missing automatic-quotation fields from an older worker. It labels quotation status unavailable but preserves issued amounts, history, and payment access. Missing pinned prices are omitted unless the returned card's immutable version matches the quote. Never-quoted sources show a separate **Current rate card — forward-looking price basis** section.
+
+**Frozen item_breakdown_json:** automatic and recovery issue freeze photo counts per MP bucket, video counts/minutes per resolution tier, capped-video count, and bytes per bracket. The current payload is **v2** and also stores pinned prices plus per-tier sums of each video's individually rounded duration amount and final capped charge. Photos × pinned unit prices + videoChargedIdr sums exactly to items_idr; aggregate minutes alone cannot reproduce per-file rounding or caps. Bracket quantities are stored as integer bytes and displayed as exact decimal GB down to one byte: **7,000,000 bytes = 0.007 GB**, which at Rp 6,000/GB explains a Rp 42 charge. Frozen quantities never use approximate summary rounding.
+
+Quotes issued before this change keep NULL item detail and cannot acquire a reconstruction from today's ledger. Older v1 quantity payloads remain readable but are not presented as exact video-charge replay. Historical 0/0/0 components against a real total remain guarded by hasBreakdown(). Each quote's issue time and pinned rates are shown; Google's free reference remains visible with no break-even line.
 
 Rules that are **spec constants, not columns** (changing them is a spec change):
 

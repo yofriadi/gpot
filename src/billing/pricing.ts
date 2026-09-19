@@ -83,21 +83,43 @@ export interface QuoteTotals {
   bytesIdr: number;
 }
 
+/** Pricing inputs and persisted outputs must remain exact JSON/SQLite integers. */
+export class PricingError extends RangeError {
+  constructor(message: string) {
+    super(message);
+    this.name = "PricingError";
+  }
+}
+
+function integer(value: number, label: string, minimum = 0): bigint {
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    throw new PricingError(`${label} must be a safe integer >= ${minimum}`);
+  }
+  return BigInt(value);
+}
+
+function persistedInteger(value: bigint, label: string): number {
+  if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new PricingError(`${label} exceeds the safe integer range`);
+  }
+  return Number(value);
+}
+
+function ceilDivide(numerator: bigint, denominator: bigint): bigint {
+  return (numerator + denominator - 1n) / denominator;
+}
+
 /** Photo bucket by megapixels: (0,12] → 1, (12,50] → 2, (50,∞) → 3. */
 export function photoBucket(width: number, height: number): 1 | 2 | 3 {
-  const pixels = width * height;
-  if (pixels <= 12_000_000) return 1;
-  if (pixels <= 50_000_000) return 2;
+  const pixels = integer(width, "width", 1) * integer(height, "height", 1);
+  if (pixels <= 12_000_000n) return 1;
+  if (pixels <= 50_000_000n) return 2;
   return 3;
 }
 
 export function pricePhoto(width: number, height: number, card: RateCardPrices): number {
-  const bucket = photoBucket(width, height);
-  return bucket === 1
-    ? card.photoBucket1Idr
-    : bucket === 2
-      ? card.photoBucket2Idr
-      : card.photoBucket3Idr;
+  const prices = [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr];
+  return persistedInteger(integer(prices[photoBucket(width, height) - 1], "photo price"), "photo price");
 }
 
 /**
@@ -113,25 +135,49 @@ export function pricePhoto(width: number, height: number, card: RateCardPrices):
  * authoritative, testable contract.
  */
 export function videoMultiplier(width: number, height: number): { num: number; den: number } {
+  integer(width, "width", 1);
+  integer(height, "height", 1);
   const shortest = Math.min(width, height);
   if (shortest <= 720) return { num: 1, den: 1 };
-  if (shortest <= 2159) return { num: 3, den: 2 }; // ×1.5 exactly
+  if (shortest <= 2159) return { num: 3, den: 2 };
   return { num: 2, den: 1 };
 }
 
-/** Billable minutes: max(1, ceil(duration_ms / 60,000)) — exact integer math. */
+/** Billable minutes: max(1, ceil(duration_ms / 60,000)). */
 export function billableMinutes(durationMs: number): number {
-  return Math.max(1, Math.trunc((durationMs + 59_999) / 60_000));
+  const minutes = ceilDivide(integer(durationMs, "duration_ms"), 60_000n);
+  return persistedInteger(minutes > 0n ? minutes : 1n, "billable minutes");
 }
 
-/**
- * Per-video byte ceiling: ceil(rate × bytes / 10⁹), exact integers.
- * Returns null when the cap is disabled (rate 0) or bytes is null — the
- * caller then prices at the duration amount alone.
- */
+function byteCeiling(bytes: number | null, card: RateCardPrices): bigint | null {
+  const rate = integer(card.videoCeilingPerGbIdr, "video ceiling rate");
+  const size = bytes === null ? null : integer(bytes, "bytes");
+  return rate === 0n || size === null ? null : ceilDivide(rate * size, BigInt(BYTES_PER_GB));
+}
+
+/** Null means the ceiling is disabled or the file has no byte measurement. */
 export function videoByteCeiling(bytes: number | null, card: RateCardPrices): number | null {
-  if (card.videoCeilingPerGbIdr === 0 || bytes === null) return null;
-  return Math.trunc((card.videoCeilingPerGbIdr * bytes + BYTES_PER_GB - 1) / BYTES_PER_GB);
+  const ceiling = byteCeiling(bytes, card);
+  return ceiling === null ? null : persistedInteger(ceiling, "video byte ceiling");
+}
+
+function videoAmounts(
+  width: number,
+  height: number,
+  durationMs: number,
+  card: RateCardPrices,
+  bytes: number | null,
+): { minutes: number; durationIdr: bigint; chargedIdr: bigint; ceilingBound: boolean } {
+  const minutes = billableMinutes(durationMs);
+  const { num, den } = videoMultiplier(width, height);
+  // Products may exceed 2^53 even when the final IDR charge is small.
+  const durationIdr = ceilDivide(
+    BigInt(minutes) * integer(card.videoPerMinuteIdr, "video minute price") * BigInt(num),
+    BigInt(den),
+  );
+  const ceiling = byteCeiling(bytes, card);
+  const ceilingBound = ceiling !== null && ceiling < durationIdr;
+  return { minutes, durationIdr, chargedIdr: ceilingBound ? ceiling! : durationIdr, ceilingBound };
 }
 
 export function priceVideo(
@@ -141,53 +187,42 @@ export function priceVideo(
   card: RateCardPrices,
   bytes: number | null = null,
 ): number {
-  const minutes = billableMinutes(durationMs);
-  const { num, den } = videoMultiplier(width, height);
-  // ceil(minutes × unit × num / den) in the integer domain — exact for
-  // odd unit prices (e.g. 1001 × 1.5 → 3003, no float drift).
-  const units = minutes * card.videoPerMinuteIdr * num;
-  const durationAmount = Math.trunc((units + den - 1) / den);
-  // Item amount = min(duration amount, byte ceiling). A 0 rate disables the
-  // cap; a null-bytes row prices at its duration amount (ceiling not applied).
-  const ceiling = videoByteCeiling(bytes, card);
-  return ceiling === null ? durationAmount : Math.min(durationAmount, ceiling);
+  return persistedInteger(videoAmounts(width, height, durationMs, card, bytes).chargedIdr, "video charge");
 }
 
-/**
- * Progressive bytes charge (billing spec: "Pricing calculation"), exact
- * integers only. Free band `bytes_free_gb` GB, then four brackets whose
- * upper bounds are the rate-card columns `bytes_bracket_1..3_gb` (decimal GB):
- *   rate 1 → (max(free, 0), b1]  GB   rate 2 → (max(b1, free), b2] GB
- *   rate 3 → (max(b2, free), b3] GB   rate 4 → (max(b3, free), ∞)  GB
- * A bracket whose upper boundary is ≤ the free band is EMPTY (charges 0).
- * Per bracket: ceil(rate × bytes_in_bracket / 10⁹) with integer byte
- * counts — one ceil per bracket, no float accumulation. A zero rate makes
- * the bracket free.
- */
-export function bytesChargeIdr(bytes: number, card: RateCardPrices): number {
-  if (!Number.isFinite(bytes) || bytes <= 0) return 0;
-  const free = Math.max(card.bytesFreeGb, 0) * BYTES_PER_GB;
-  if (bytes <= free) return 0;
+/** Byte allocations exclude the free band; even zero-rate bands retain quantities. */
+export function bytesPerBracket(
+  bytes: number,
+  card: RateCardPrices,
+): [number, number, number, number] {
+  const size = integer(bytes, "billable bytes");
+  const gb = BigInt(BYTES_PER_GB);
+  const free = integer(card.bytesFreeGb, "free GB") * gb;
   const bounds = [card.bytesBracket1Gb, card.bytesBracket2Gb, card.bytesBracket3Gb].map(
-    (gb) => Math.max(gb, 0) * BYTES_PER_GB,
+    (value) => integer(value, "bracket GB") * gb,
   );
-  const brackets: Array<{ lower: number; upper: number; rate: number }> = [
-    { lower: 0, upper: bounds[0], rate: card.bytesRate1Idr },
-    { lower: bounds[0], upper: bounds[1], rate: card.bytesRate2Idr },
-    { lower: bounds[1], upper: bounds[2], rate: card.bytesRate3Idr },
-    { lower: bounds[2], upper: Number.POSITIVE_INFINITY, rate: card.bytesRate4Idr },
-  ];
-  let total = 0;
-  for (const { lower, upper, rate } of brackets) {
-    // Empty bracket: upper boundary at/below the free band, or no overlap.
-    if (upper <= free) continue;
-    const lo = Math.max(lower, free);
-    if (bytes <= lo) continue; // bracket starts beyond the billable bytes
-    const inBracket = Math.min(bytes, upper) - lo;
-    if (inBracket <= 0 || rate === 0) continue;
-    total += Math.trunc((rate * inBracket + BYTES_PER_GB - 1) / BYTES_PER_GB);
+  if (bounds[0] > bounds[1] || bounds[1] > bounds[2]) {
+    throw new PricingError("bytes bracket bounds must be non-decreasing");
   }
-  return total;
+  const allocations: [number, number, number, number] = [0, 0, 0, 0];
+  for (let i = 0; i < 4; i += 1) {
+    const lower = i === 0 ? 0n : bounds[i - 1];
+    const lo = lower > free ? lower : free;
+    const upper = i === 3 || bounds[i] > size ? size : bounds[i];
+    allocations[i] = persistedInteger(upper > lo ? upper - lo : 0n, "bracket bytes");
+  }
+  return allocations;
+}
+
+/** One exact ceil per progressive bracket, never floating-point products. */
+export function bytesChargeIdr(bytes: number, card: RateCardPrices): number {
+  const rates = [card.bytesRate1Idr, card.bytesRate2Idr, card.bytesRate3Idr, card.bytesRate4Idr];
+  const allocations = bytesPerBracket(bytes, card);
+  let total = 0n;
+  for (let i = 0; i < 4; i += 1) {
+    total += ceilDivide(integer(rates[i], "bracket rate") * BigInt(allocations[i]), BigInt(BYTES_PER_GB));
+  }
+  return persistedInteger(total, "bytes charge");
 }
 
 /** True when the mime prefix is a priced media kind. */
@@ -198,41 +233,133 @@ export function isVideoMime(mime: string): boolean {
   return mime.startsWith("video/");
 }
 
+interface QuoteItemQuantities {
+  /** Photo counts: (0,12] / (12,50] / (50,∞) MP. */
+  photos: [number, number, number];
+  /** Video counts and billable minutes: ≤720 / 721–2159 / ≥2160 (short side). */
+  videos: [number, number, number];
+  videoMinutes: [number, number, number];
+  videoCeilingBound: number;
+  /** Decimal bytes, not GB, in the four priced brackets. */
+  bytesBrackets: [number, number, number, number];
+}
+
 /**
- * Quote totals as the exact integer sum over fully-priceable rows:
- * amount = fixed fee + items (photos + capped videos) + bytes charge.
- * Throws on incomplete rows — callers must filter flags before pricing.
+ * v1 quantities remain readable but cannot reconstruct per-video rounding/caps.
+ * v2 also freezes the pinned prices and sums of individually rounded duration
+ * charges and final capped charges per tier. Photos × pinned prices +
+ * videoChargedIdr reproduces items_idr. Historical JSON is never backfilled.
  */
-export function computeQuoteTotals(rows: PriceableEntry[], card: RateCardPrices): QuoteTotals {
-  let photoCount = 0;
-  let videoCount = 0;
-  let bytes = 0;
-  let itemsIdr = 0;
-  for (const row of rows) {
-    if (isPhotoMime(row.mime)) {
-      photoCount += 1;
-      itemsIdr += pricePhoto(row.width, row.height, card);
-    } else if (isVideoMime(row.mime)) {
-      if (row.durationMs === null) {
-        throw new Error("video entry missing duration_ms is not priceable");
-      }
-      videoCount += 1;
-      itemsIdr += priceVideo(row.width, row.height, row.durationMs, card, row.bytes);
-    } else {
-      throw new Error(`entry with mime ${row.mime} is not priceable`);
+export type QuoteItemBreakdown = QuoteItemQuantities & (
+  | { v: 1 }
+  | {
+      v: 2;
+      rateCard: RateCardPrices;
+      videoDurationIdr: [number, number, number];
+      videoChargedIdr: [number, number, number];
     }
-    // Null-bytes rows contribute 0 to the billable total (spec).
-    bytes += row.bytes ?? 0;
+);
+
+function numberTuple(values: [bigint, bigint, bigint], label: string): [number, number, number] {
+  return values.map((value) => persistedInteger(value, label)) as [number, number, number];
+}
+
+/** One calculation supplies both frozen totals and their item explanation. */
+export function computeQuotePrice(
+  rows: PriceableEntry[],
+  card: RateCardPrices,
+): { totals: QuoteTotals; breakdown: QuoteItemBreakdown & { v: 2 } } {
+  for (const [key, value] of Object.entries(card)) integer(value, key);
+  const photos: [bigint, bigint, bigint] = [0n, 0n, 0n];
+  const videos: [bigint, bigint, bigint] = [0n, 0n, 0n];
+  const videoMinutes: [bigint, bigint, bigint] = [0n, 0n, 0n];
+  const videoDurationIdr: [bigint, bigint, bigint] = [0n, 0n, 0n];
+  const videoChargedIdr: [bigint, bigint, bigint] = [0n, 0n, 0n];
+  let videoCeilingBound = 0n;
+  let bytes = 0n;
+  let itemsIdr = 0n;
+  for (const row of rows) {
+    bytes += row.bytes === null ? 0n : integer(row.bytes, "bytes");
+    if (isPhotoMime(row.mime)) {
+      photos[photoBucket(row.width, row.height) - 1] += 1n;
+      itemsIdr += BigInt(pricePhoto(row.width, row.height, card));
+    } else if (isVideoMime(row.mime)) {
+      if (row.durationMs === null) throw new PricingError("video entry missing duration_ms is not priceable");
+      const amounts = videoAmounts(row.width, row.height, row.durationMs, card, row.bytes);
+      const shortest = Math.min(row.width, row.height);
+      const tier = shortest <= 720 ? 0 : shortest <= 2159 ? 1 : 2;
+      videos[tier] += 1n;
+      videoMinutes[tier] += BigInt(amounts.minutes);
+      videoDurationIdr[tier] += amounts.durationIdr;
+      videoChargedIdr[tier] += amounts.chargedIdr;
+      if (amounts.ceilingBound) videoCeilingBound += 1n;
+      itemsIdr += amounts.chargedIdr;
+    } else {
+      throw new PricingError(`entry with mime ${row.mime} is not priceable`);
+    }
   }
-  const fixedFeeIdr = card.fixedJobFeeIdr;
-  const bytesIdr = bytesChargeIdr(bytes, card);
+  const billableBytes = persistedInteger(bytes, "billable bytes");
+  const fixedFeeIdr = integer(card.fixedJobFeeIdr, "fixed fee");
+  const bytesIdr = bytesChargeIdr(billableBytes, card);
   return {
-    photoCount,
-    videoCount,
-    bytes,
-    fixedFeeIdr,
-    itemsIdr,
-    bytesIdr,
-    amountIdr: fixedFeeIdr + itemsIdr + bytesIdr,
+    totals: {
+      photoCount: persistedInteger(photos.reduce((sum, value) => sum + value, 0n), "photo count"),
+      videoCount: persistedInteger(videos.reduce((sum, value) => sum + value, 0n), "video count"),
+      bytes: billableBytes,
+      fixedFeeIdr: persistedInteger(fixedFeeIdr, "fixed fee"),
+      itemsIdr: persistedInteger(itemsIdr, "items charge"),
+      bytesIdr,
+      amountIdr: persistedInteger(fixedFeeIdr + itemsIdr + BigInt(bytesIdr), "quote amount"),
+    },
+    breakdown: {
+      v: 2,
+      rateCard: { ...card },
+      photos: numberTuple(photos, "photo count"),
+      videos: numberTuple(videos, "video count"),
+      videoMinutes: numberTuple(videoMinutes, "video minutes"),
+      videoDurationIdr: numberTuple(videoDurationIdr, "video duration charge"),
+      videoChargedIdr: numberTuple(videoChargedIdr, "video charge"),
+      videoCeilingBound: persistedInteger(videoCeilingBound, "ceiling count"),
+      bytesBrackets: bytesPerBracket(billableBytes, card),
+    },
   };
+}
+
+export function computeQuoteTotals(rows: PriceableEntry[], card: RateCardPrices): QuoteTotals {
+  return computeQuotePrice(rows, card).totals;
+}
+
+export function buildItemBreakdown(rows: PriceableEntry[], card: RateCardPrices): QuoteItemBreakdown {
+  return computeQuotePrice(rows, card).breakdown;
+}
+
+/** Null/unknown/malformed payloads are absent detail, never a guessed explanation. */
+export function parseItemBreakdown(raw: string | null): QuoteItemBreakdown | null {
+  if (raw === null) return null;
+  try {
+    const b = JSON.parse(raw);
+    const safe = (value: unknown): value is number =>
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    const tuple = (value: unknown, length: number): value is number[] =>
+      Array.isArray(value) && value.length === length && value.every(safe);
+    if (!b || (b.v !== 1 && b.v !== 2)) return null;
+    if (!tuple(b.photos, 3) || !tuple(b.videos, 3) || !tuple(b.videoMinutes, 3)) return null;
+    if (!tuple(b.bytesBrackets, 4) || !safe(b.videoCeilingBound)) return null;
+    if (b.v === 2) {
+      if (!tuple(b.videoDurationIdr, 3) || !tuple(b.videoChargedIdr, 3)) return null;
+      if (b.videoChargedIdr.some((value: number, i: number) => value > b.videoDurationIdr[i])) return null;
+      const rateKeys: (keyof RateCardPrices)[] = [
+        "photoBucket1Idr", "photoBucket2Idr", "photoBucket3Idr", "videoPerMinuteIdr",
+        "fixedJobFeeIdr", "videoCeilingPerGbIdr", "bytesFreeGb", "bytesBracket1Gb",
+        "bytesBracket2Gb", "bytesBracket3Gb", "bytesRate1Idr", "bytesRate2Idr",
+        "bytesRate3Idr", "bytesRate4Idr",
+      ];
+      if (!b.rateCard || !rateKeys.every((key) => safe(b.rateCard[key]))) return null;
+      if (b.rateCard.bytesBracket1Gb > b.rateCard.bytesBracket2Gb ||
+          b.rateCard.bytesBracket2Gb > b.rateCard.bytesBracket3Gb) return null;
+    }
+    return b as QuoteItemBreakdown;
+  } catch {
+    return null;
+  }
 }
