@@ -294,7 +294,7 @@ export async function advanceInspection(
       d.run(
         sql.raw(`
           UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}',
-            lease_expires_at='${leaseExpires}', failed_reason=NULL, updated_at=datetime('now')
+            lease_expires_at='${leaseExpires}', failed_reason=NULL, updated_at='${nowIso}'
           WHERE id=${row.id} AND type='source' AND inspection_state='${retryMetadata ? "failed" : "idle"}'
             AND (${observedSourceGuard(row)}) AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')
             AND (status IS NULL OR status != 'cancelled')
@@ -413,6 +413,15 @@ export async function advanceInspection(
         }
         folderId = ref.fileId;
       } catch (err) {
+        // A transient failure resolving the folder must not park the
+        // source in `failed` (outside every cron tier): nothing has been
+        // claimed yet, so leaving the state untouched keeps it claimable —
+        // tier 2 retries never-inspected sources automatically, and a
+        // human Retry re-attempts a failed one. Deterministic errors
+        // (permission/invalid/token) still fail the run for a human.
+        if (err instanceof DriveApiError && err.kind === "transient") {
+          return finish("busy", "Transient Drive error resolving the folder; the source remains claimable");
+        }
         return failSource(deps, d, budget, row.id, null, err, { observed: row });
       }
     }
@@ -424,12 +433,12 @@ export async function advanceInspection(
   const claimSql = newPass
     ? `UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}', lease_expires_at='${leaseExpires}',
          pass_started_at='${nowIso}', folder_queue='${esc(JSON.stringify([folderId]))}',
-         next_page_token=NULL, failed_reason=NULL, folders_walked=0, updated_at=datetime('now')
+         next_page_token=NULL, failed_reason=NULL, folders_walked=0, updated_at='${nowIso}'
        WHERE id=${row.id} AND type='source' AND inspection_state IN ('idle','failed')
          AND (${observedSourceGuard(row)}) AND (status IS NULL OR status != 'cancelled')
          AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')`
     : `UPDATE links SET inspection_state='running', lease_owner='${leaseOwner}', lease_expires_at='${leaseExpires}',
-         failed_reason=NULL, updated_at=datetime('now')
+         failed_reason=NULL, updated_at='${nowIso}'
        WHERE id=${row.id} AND type='source' AND url='${esc(row.url)}'
          AND (status IS NULL OR status != 'cancelled') AND (
          (inspection_state='running' AND (lease_owner IS NULL OR lease_expires_at <= '${nowIso}')) OR inspection_state='failed'
@@ -509,6 +518,7 @@ export async function advanceInspection(
 
   let exitedOnBudget = false;
   let retryListingPage = false;
+  let transientPause = false;
   while (pages < MAX_PAGES_PER_INVOCATION) {
     if (!token && queue.length === 0) break; // tree walk finished
     // Reserve enough room for this page's reconcile (dedupe read + ledger
@@ -533,6 +543,16 @@ export async function advanceInspection(
       page = await budget.drive(deps.drive, () =>
         deps.drive.listFiles(folder, { pageToken: token, incrementalCursor: cursor }));
     } catch (err) {
+      // A transient listing failure (429/5xx/408/quota) is not a source
+      // failure. Park the run at its checkpoint with the lease released so
+      // cron's tier 1 (leaseless running) retries the same page on a later
+      // tick — the same tolerance the pending_metadata poll path already
+      // applies. Deterministic errors (permission/invalid/token) still fail
+      // the run for a human.
+      if (err instanceof DriveApiError && err.kind === "transient") {
+        transientPause = true;
+        break;
+      }
       return failTree(err);
     }
     pages += 1;
@@ -638,9 +658,11 @@ export async function advanceInspection(
     "checkpointed",
     retryListingPage
       ? "Ledger changed during listing — continue to retry the page"
-      : exitedOnBudget
-        ? "Subrequest budget reached — continue to resume"
-        : "Invocation page budget reached — continue to resume",
+      : transientPause
+        ? "Transient Drive error — checkpointed; cron will resume the same page"
+        : exitedOnBudget
+          ? "Subrequest budget reached — continue to resume"
+          : "Invocation page budget reached — continue to resume",
   );
 }
 

@@ -7,7 +7,7 @@ import linkRoutes from "./routes/links";
 import meRoutes from "./routes/me";
 import auditRoutes from "./routes/audit";
 import billingRoutes from "./routes/billing";
-import inspectionRoutes from "./routes/inspection";
+import inspectionRoutes, { cronAdvanceOne } from "./routes/inspection";
 import { errorHandler, notFoundHandler } from "./middleware/error";
 import { sessionMiddleware } from "./middleware/session";
 import { originValidation } from "./middleware/origin";
@@ -45,6 +45,19 @@ app.route("/api/links", linkRoutes);
 app.route("/api/me", meRoutes);
 app.route("/api/audit", auditRoutes);
 app.route("/api/billing", billingRoutes);
+// LOCAL-DEV CRON TICK — `vite dev` (Cloudflare vite plugin) serves the
+// fetch handler but never invokes the scheduled one, so the automatic
+// quotation pipeline (first-pass walks, metadata polls, re-issues) cannot
+// run locally without this. Enabled ONLY by DEV_CRON_TICK=1, a var that
+// exists solely in .dev.vars (never a production secret). Unauthenticated
+// by design: it simulates the cron actor exactly like the production
+// trigger — the same one-source-per-tick, priority-ordered advance.
+// Registered before the admin-gated mount so it matches first.
+app.post("/api/inspection/cron-tick", async (c) => {
+  if (c.env.DEV_CRON_TICK !== "1") return c.notFound();
+  const advanced = await cronAdvanceOne(c.env);
+  return c.json({ ok: true, advanced });
+});
 app.route("/api/inspection", inspectionRoutes);
 
 app.notFound(notFoundHandler);

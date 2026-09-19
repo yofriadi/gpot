@@ -18,7 +18,11 @@ it("8.10 migrations void and audit legacy drafts without changing amounts, then 
     env.DB.prepare("ALTER TABLE ledger_entries DROP COLUMN metadata_polled_at"),
   ]);
   const id = await createSource(await createCustomer(), "migration");
-  await env.DB.prepare("UPDATE links SET last_completed_inspection_at='2026-08-01 00:00:00' WHERE id=?").bind(id).run();
+  // Model a reachable pre-0010 state: a paid quote whose coverage was later
+  // voided by billable growth. recordPayment sets billing_ok=1; the coverage
+  // clear (ledgerInvalidationBatch) always sets billing_ok=0 together with
+  // billing_unsettled=1, so paid + !billing_ok implies billing_unsettled=1.
+  await env.DB.prepare("UPDATE links SET last_completed_inspection_at='2026-08-01 00:00:00', billing_ok=0, billing_unsettled=1 WHERE id=?").bind(id).run();
   await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,width,height,drive_modified_time,metered_at)
     VALUES (?, 'photo','p.jpg','image/jpeg',1000,100,100,'2026-08-01','2026-08-01 00:00:00')`).bind(id).run();
   for (const status of ["draft", "paid", "void"]) {

@@ -159,14 +159,23 @@ inspectionRoutes.post("/sources/:id/retry", (c) => runAdvance(c, "retry"));
  * tick, claimed by (priority, updated_at ASC) — released/expired leases,
  * then first-pass walks, then metadata polls, then database-only pricing
  * (including a completed billable source awaiting its first quote).
+ * Returns what the tick did (source, claim reason, outcome) for
+ * observability, or null when there was nothing to advance.
  */
-export async function cronAdvanceOne(env: Env): Promise<void> {
-  if (!oauthConfigured(env)) return; // nothing to do without credentials
+export interface CronTickResult {
+  id: number;
+  reason: CronClaimReason;
+  outcome: string;
+  message: string;
+}
+
+export async function cronAdvanceOne(env: Env): Promise<CronTickResult | null> {
+  if (!oauthConfigured(env)) return null; // nothing to do without credentials
   const admin = await resolveAdminActor(env.DB);
-  if (!admin) return;
+  if (!admin) return null;
   const nowMs = Date.now();
   const candidate = await pickCronCandidate(env.DB, nowMs);
-  if (candidate === null) return;
+  if (candidate === null) return null;
   const drive = new HttpDriveClient((count) => getAccessToken(env, count));
   // Dispatch on the claim reason (design D5): an expired lease resumes the
   // stalled pass; a never-completed first pass walks the tree; the held
@@ -194,6 +203,7 @@ export async function cronAdvanceOne(env: Env): Promise<void> {
       .bind(candidate.id)
       .run();
   }
+  return { id: candidate.id, reason: candidate.reason, outcome: result.outcome, message: result.message };
 }
 
 export default inspectionRoutes;

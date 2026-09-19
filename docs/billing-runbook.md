@@ -97,9 +97,9 @@ A rejected metadata-only poll releases its lease back to **idle** under this glo
 
 ### 4.3 Quota / 5xx (transient) failure
 
-**Symptom:** Source state `failed` with a "retryable" reason; checkpoint retained.
+**Symptom:** No failure at all — a transient Drive error (during a listing page, or while resolving an `open?id=` link before the first claim) now **checkpoints the run claimably** instead of parking it in `failed`: mid-walk the state stays `running` with the lease released and the checkpoint retained (cron's tier-1 scan retries the interrupted page); pre-claim the source is simply left untouched (cron's first-pass tier retries the resolution).
 
-**Fix:** Click **Retry**. The run re-claims the same pass and continues from the checkpoint (the completed-pass cursor never advanced). The 5-minute cron also resumes claimable runs automatically.
+**Fix:** Wait for the next cron tick, or click **Continue** to resume the same pass immediately — the run re-claims the current page token, discovered folder queue, and completed-folder count, including progress committed earlier in the interrupted invocation. The completed-pass cursor never advanced. (The state is not `failed`, so **Retry** reports "nothing to retry" — that is correct.) Metadata-only polls retain unresolved entries and rotate attempted rows; transient quota/5xx errors stop that poll's fetch loop but commit prior resolutions for the next tick. Quota-related Drive 403s are transient, not sharing failures.
 
 ### 4.4 Stuck lease
 

@@ -122,7 +122,14 @@ export const auditLog = sqliteTable("audit_log", {
   createdAt: text("created_at")
     .notNull()
     .default(sql`(datetime('now'))`),
-});
+}, (t) => [
+  // Latest-row lookups by (entity_type, entity_id, action) — inspection fail
+  // markers (cron load, every tick), quote.void/quote.issue detail reads
+  // (auto-issue batches, billing panel). The trailing id serves
+  // ORDER BY id DESC LIMIT 1 as an index-ordered seek instead of a scan of
+  // this append-only table.
+  index("audit_log_entity").on(t.entityType, t.entityId, t.action, t.id),
+]);
 
 export type UserRow = typeof users.$inferSelect;
 export type LinkRow = typeof links.$inferSelect;
@@ -268,6 +275,11 @@ export const quotes = sqliteTable(
     uniqueIndex("quotes_one_active_per_source")
       .on(t.sourceLinkId)
       .where(sql`status IN ('draft', 'issued')`),
+    // Every status-resolved lookup: paid-coverage and stale checks in the
+    // invalidation batches, void-prior captures, the admin link list, the
+    // billing panel, and the customer entries poll. Without it these can
+    // only use the partial unique index (draft/issued) or scan.
+    index("quotes_source_status").on(t.sourceLinkId, t.status),
   ],
 );
 
@@ -285,7 +297,13 @@ export const payments = sqliteTable("payments", {
   recordedAt: text("recorded_at")
     .notNull()
     .default(sql`(datetime('now'))`),
-});
+}, (t) => [
+  // paidCoverageSql's inner MAX(p.id) per quote runs inside EVERY ledger-write
+  // invalidation batch (listing flush, poll flush, completion); the panel
+  // joins by quote_id too. (quote_id, id) makes both a seek instead of a
+  // payments scan that grows with total historical payments.
+  index("payments_quote").on(t.quoteId, t.id),
+]);
 
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
 export type RateCardRow = typeof rateCards.$inferSelect;

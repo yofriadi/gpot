@@ -240,10 +240,13 @@ it("a later-page failure persists the current token, discovered folders, and com
     return list(folderId, opts);
   };
   const failure = await advanceInspection(await makeDeps(drive, T0), id, "inspect");
-  expect(failure.outcome).toBe("failed");
+  // Transient Drive errors checkpoint claimably instead of failing the
+  // source: the run stays `running` with no lease, so cron tier 1 or
+  // Continue retries the same page without a human.
+  expect(failure.outcome).toBe("checkpointed");
   expect(failure.pages).toBe(2);
-  expect(await sourceRow(id)).toMatchObject({ next_page_token: "1", folder_queue: '["child"]', folders_walked: 1, last_completed_inspection_at: null, pass_started_at: stamp(T0), lease_owner: null });
-  expect((await advanceInspection(await makeDeps(drive, T0 + HOUR), id, "retry")).outcome).toBe("completed");
+  expect(await sourceRow(id)).toMatchObject({ inspection_state: "running", next_page_token: "1", folder_queue: '["child"]', folders_walked: 1, last_completed_inspection_at: null, pass_started_at: stamp(T0), lease_owner: null });
+  expect((await advanceInspection(await makeDeps(drive, T0 + HOUR), id, "continue")).outcome).toBe("completed");
   expect(requests).toEqual([
     { folder: root, token: null }, { folder: "child", token: null },
     { folder: "child", token: "1" }, { folder: "child", token: "1" },

@@ -26,4 +26,8 @@ export interface Env {
   RESEND_API_KEY?: string;
   /** Email transport selector: "resend" (production default) | "test". */
   EMAIL_TRANSPORT?: "resend" | "test";
+  /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
+   *  /api/inspection/cron-tick route (vite dev never fires the scheduled
+   *  handler). Exists solely in .dev.vars — NEVER set in production. */
+  DEV_CRON_TICK?: "1";
 }

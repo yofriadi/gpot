@@ -33,6 +33,25 @@ it("Retry resolves and walks an open-id reinspection that failed before claiming
     .toEqual([{ drive_file_id: "a" }, { drive_file_id: "growth" }]);
 });
 
+it("a transient Drive error resolving an open-id source stays claimable instead of failing", async () => {
+  const drive = new FakeDrive();
+  const root = crypto.randomUUID();
+  drive.setRoot(root, [photo("a", "a.jpg", 100, 100, iso(T0 - DAY))]);
+  const id = await createSource(await createCustomer(), root);
+  await env.DB.prepare("UPDATE links SET url=? WHERE id=?").bind(`https://drive.google.com/open?id=${root}`, id).run();
+  // Pre-claim folder resolution hits a 429: nothing was claimed yet, so the
+  // source must stay idle/claimable (cron tier 2 retries it) rather than
+  // being parked in `failed` outside every cron tier.
+  drive.nextError = new DriveApiError("transient", 429, "quota");
+  const result = await advanceInspection(await makeDeps(drive, T0), id, "inspect");
+  expect(result.outcome).toBe("busy");
+  expect(await firstRow("SELECT inspection_state, failed_reason, lease_owner FROM links WHERE id=?", id))
+    .toMatchObject({ inspection_state: "idle", failed_reason: null, lease_owner: null });
+  expect(await allRows("SELECT id FROM audit_log WHERE action='inspection.fail' AND entity_id=?", String(id))).toEqual([]);
+  // The next tick resolves the folder and completes the pass.
+  expect((await advanceInspection(await makeDeps(drive, T0 + DAY), id, "inspect")).outcome).toBe("completed");
+});
+
 it("cached clients can create, reload and issue a recovery draft while new clients hide it", async () => {
   const drive = new FakeDrive();
   const root = crypto.randomUUID();

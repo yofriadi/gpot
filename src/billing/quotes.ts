@@ -541,7 +541,10 @@ export type AutoIssueResult =
   | { result: "noop:billing_ok" }
   | { result: "noop:not_inspected" }
   | { result: "noop:cancelled" }
-  | { result: "retry:concurrent_change" };
+  | { result: "retry:concurrent_change" }
+  // The guarded batch already committed durably; only the post-commit
+  // diagnostic read failed. Never fail an invocation that succeeded.
+  | { result: "unknown:committed" };
 
 export interface AutoIssueOptions {
   nowMs: number;
@@ -639,16 +642,33 @@ export async function planAutoIssue(
       result: "issued", quoteId: inserted.id, amountIdr: inserted.amountIdr,
       unresolvedCount: inputs.pendingCount,
     };
-    const r = await d1.prepare(`SELECT l.status, l.billing_ok AS billingOk,
-      l.last_completed_inspection_at AS cursor,
-      (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE}) AS billable,
-      (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1) AS pending,
-      (SELECT COUNT(*) FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued') AS activeIssued
-      FROM links l WHERE l.id=?`).bind(sourceId).first<{
-        status: string | null; billingOk: number; cursor: string | null;
-        billable: number; pending: number; activeIssued: number;
-      }>();
-    opts.onSubrequests?.(1);
+    let r: {
+      status: string | null; billingOk: number; cursor: string | null;
+      billable: number; pending: number; activeIssued: number;
+    } | null;
+    try {
+      r = await d1.prepare(`SELECT l.status, l.billing_ok AS billingOk,
+        l.last_completed_inspection_at AS cursor,
+        (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE}) AS billable,
+        (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1) AS pending,
+        (SELECT COUNT(*) FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued') AS activeIssued
+        FROM links l WHERE l.id=?`).bind(sourceId).first<{
+          status: string | null; billingOk: number; cursor: string | null;
+          billable: number; pending: number; activeIssued: number;
+        }>();
+    } catch {
+      // Diagnostic-only read AFTER the issue/invalidation batch committed;
+      // the write outcome is already durable. Throwing here would 500 a
+      // committed, quote-issuing pass and, in the metadata path, hold the
+      // lease until its TTL because the release batch would never run.
+      return { result: "unknown:committed" };
+    } finally {
+      // The attempt consumed a real D1 read whether or not it returned;
+      // count it exactly once on both paths (RESERVE_METADATA_PASS assumes
+      // this read is accounted, and the walk's page reserve must not be
+      // inflated by a double count).
+      opts.onSubrequests?.(1);
+    }
     if (r?.status === "cancelled") return { result: "noop:cancelled" };
     if (!r || r.billable === 0) return { result: "noop:empty" };
     if (r.activeIssued > 0) return { result: "noop:active_quote" };

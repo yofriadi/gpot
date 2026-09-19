@@ -289,6 +289,20 @@ describe("lease and snapshot consistency", () => {
     expect(await audits(id, "quote.issue")).toHaveLength(0);
   });
 
+  it("the label diagnostic read is counted exactly once on the noop path", async () => {
+    const { id } = await source([]);
+    let subrequests = 0;
+    const result = await autoIssueQuote(env.DB, id, {
+      nowMs: T0, actor, trigger: "auto",
+      onSubrequests: (n) => { subrequests += n; },
+    });
+    expect(result.result).toBe("noop:empty");
+    // planAutoIssue's inputs read + the label diagnostic read +
+    // autoIssueQuote's own batch count — one count per real subrequest,
+    // no double count for the label read and none lost when it throws.
+    expect(subrequests).toBe(3);
+  });
+
   it("9.2 payment rechecks coverage at commit, even when pre-read saw issued", async () => {
     const { id } = await source();
     const [q] = await quotes(id);
@@ -344,7 +358,10 @@ describe("lease and snapshot consistency", () => {
       }
       return original(...args);
     };
-    expect((await advanceInspection(await makeDeps(drive, T0 + 2 * DAY), id, "inspect")).outcome).toBe("failed");
+    expect((await advanceInspection(await makeDeps(drive, T0 + 2 * DAY), id, "inspect")).outcome).toBe("checkpointed");
+    // The transient 503 no longer fails the source: it stays claimable
+    // (running, lease released) so cron retries the interrupted walk.
+    expect(await sourceRow(id)).toMatchObject({ inspection_state: "running", lease_owner: null, billing_ok: 0 });
     expect((await quotes(id))[0].status).toBe("paid");
     expect(await audits(id, "gate.clear")).toHaveLength(1);
   });

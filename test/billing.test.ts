@@ -369,7 +369,7 @@ describe("Drive inspection", () => {
     expect(st!.failed_reason).toContain(admin.email);
   });
 
-  it("quota/5xx failure retains the checkpoint; Retry continues the same pass", async () => {
+  it("quota/5xx failure checkpoints claimably; Continue (or cron tier 1) resumes the same pass", async () => {
     drive.pageSize = 1;
     const children = [];
     for (let i = 0; i < 7; i++) {
@@ -389,15 +389,19 @@ describe("Drive inspection", () => {
       source,
       "continue",
     );
-    expect(second.outcome).toBe("failed");
+    expect(second.outcome).toBe("checkpointed");
+    expect(second.message).toMatch(/Transient Drive error/);
     let st = await linkState(source);
-    expect(st!.inspection_state).toBe("failed");
+    // A transient Drive failure no longer parks the run in `failed` (outside
+    // every cron tier): it stays claimable — running with no lease — so the
+    // next cron tick retries the same page without a human.
+    expect(st).toMatchObject({ inspection_state: "running", lease_owner: null });
     // Checkpoint retained — cursor never advances on partial failure.
     expect(st!.folder_queue).toBe(stMid!.folder_queue);
     expect(st!.last_completed_inspection_at).toBeNull();
 
-    const retry = await advanceInspection(await makeDeps(drive, T0 + 120_000), source, "retry");
-    expect(retry.outcome).toBe("completed");
+    const resumed = await advanceInspection(await makeDeps(drive, T0 + 120_000), source, "continue");
+    expect(resumed.outcome).toBe("completed");
     st = await linkState(source);
     expect(st!.inspection_state).toBe("idle");
     expect((await ledgerRows(source)).length).toBe(7);
