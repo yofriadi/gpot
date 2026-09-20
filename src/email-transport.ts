@@ -2,10 +2,13 @@
  * Login-code email transport (openspec add-email-code-login design D5/D7).
  *
  * Contract: `sendLoginCode(env, email, code)` — dispatches the code or
- * throws. Two implementations selected by the `EMAIL_TRANSPORT` var:
+ * Two implementations selected by the `EMAIL_TRANSPORT` var:
  *
  *  - "resend" (production default): POST to the Resend API with the
  *    secret-held RESEND_API_KEY; throws on missing key or non-2xx.
+ *  - "console" (local dev): no external call, no write. Logs the code to
+ *    the terminal (vite dev / wrangler tail) so manual phone-through-
+ *    tunnel testing needs no D1 query and no inbox.
  *  - "test": no external call. Records each send as a row in the
  *    `login_code_sends` D1 table so the suite can read "what the user would
  *    have received" from the shared test D1 (design D7: SELF and the test
@@ -13,6 +16,7 @@
  *    module state written inside SELF is invisible to tests — D1 is the
  *    single source of truth). Writes only happen in this test mode, so the
  *    table stays empty forever in production.
+ *
  *
  * Failure handling is fail-closed (design D5): the caller inserts the code
  * row first, then dispatches, and deletes the row if dispatch throws — a
@@ -64,6 +68,14 @@ export const resendTransport: LoginCodeTransport = async (env, email, code) => {
 };
 
 /**
+ * Console transport: local development only. Logs the code to the terminal
+ * so `vite dev` + phone-through-tunnel testing needs no D1 round-trip.
+ */
+export const consoleTransport: LoginCodeTransport = async (_env, email, code) => {
+  console.log(`[email] login code for ${email}: ${code} (expires in 10 min)`);
+};
+
+/**
  * Test transport: no external call. Records the send in D1 (test-only write
  * path; production never selects this transport).
  */
@@ -98,6 +110,7 @@ let warnedUnknownTransport = false;
 export function loginCodeTransport(env: Env): LoginCodeTransport {
   const mode = env.EMAIL_TRANSPORT;
   if (mode === "test") return testTransport;
+  if (mode === "console") return consoleTransport;
   if (mode !== undefined && mode !== "resend" && !warnedUnknownTransport) {
     warnedUnknownTransport = true;
     console.warn(`[email] unknown EMAIL_TRANSPORT "${mode}"; falling back to resend`);

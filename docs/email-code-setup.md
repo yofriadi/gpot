@@ -13,13 +13,13 @@ Login codes are sent through the Resend API from the Worker (`src/email-transpor
 1. Create a Resend account (free tier: 100 emails/day, 3,000/month — ~30× expected volume).
 2. In the Resend dashboard, add a **domain**: `gpot.web.id`.
 3. Resend shows the DNS records to add — put them in the existing Cloudflare DNS zone for `gpot.web.id`, copying each value **verbatim from the dashboard** (Resend sends through AWS SES, so values differ from older Resend guides):
-   - **DKIM** — TXT record at `resend._domainkey` (dashboard: *Domain Verification*): the `p=…` public-key value. Status must show **verified** before the domain can send.
-   - **SPF + bounce MX** — on the `send` **subdomain**, not the apex (dashboard: *Enable Sending*): TXT `send` = `v=spf1 include:amazonses.com ~all`, MX `send` = the dashboard's `feedback-smtp.<region>.amazonses.com` (priority 10). Do **not** use `include:_spf.resend.com` — that value belongs to a different setup and will never verify. If an SPF TXT already exists on a host, merge includes rather than adding a second TXT record.
+   - **DKIM** — TXT record at `resend._domainkey` (dashboard: _Domain Verification_): the `p=…` public-key value. Status must show **verified** before the domain can send.
+   - **SPF + bounce MX** — on the `send` **subdomain**, not the apex (dashboard: _Enable Sending_): TXT `send` = `v=spf1 include:amazonses.com ~all`, MX `send` = the dashboard's `feedback-smtp.<region>.amazonses.com` (priority 10). Do **not** use `include:_spf.resend.com` — that value belongs to a different setup and will never verify. If an SPF TXT already exists on a host, merge includes rather than adding a second TXT record.
    - **DMARC** — TXT record at `_dmarc`: `v=DMARC1; p=none; rua=mailto:<operator inbox>`. Resend labels it optional, but publish it anyway: Gmail weighs a missing DMARC policy as a spam signal, and on 2026-09-12 — with DKIM and SPF verified but no DMARC — every login code to Gmail landed in the spam folder.
-4. Wait for Resend's **Verified** state (usually minutes; DNS propagation can take up to a few hours). In the dashboard, *Domain Verification* (DKIM) and *Enable Sending* (SPF/MX) must both show verified; Resend shows no DMARC status — confirm it yourself: `dig TXT _dmarc.gpot.web.id`.
+4. Wait for Resend's **Verified** state (usually minutes; DNS propagation can take up to a few hours). In the dashboard, _Domain Verification_ (DKIM) and _Enable Sending_ (SPF/MX) must both show verified; Resend shows no DMARC status — confirm it yourself: `dig TXT _dmarc.gpot.web.id`.
 
 > Why a verified apex domain: Resend's shared `onresend.com` subdomain works instantly but mails from a domain you don't control reputation-wise; codes are more likely to land in spam. The verified `gpot.web.id` sender maximizes inbox placement.
-> **If codes land in Gmail spam anyway** (SPF/DKIM/DMARC can all pass and Gmail may still junk the first sends — a brand-new domain has zero reputation history): have the recipient mark the message **Report not spam**, a direct per-sender training signal, stronger than any DNS change. For this admin-provisioned portal a Gmail filter `from:gpot.web.id` → *Never send to spam* is a legitimate belt-and-braces measure. Placement typically stabilizes after the first few legitimate sends; the `rua` DMARC address receives weekly aggregate reports to confirm SPF/DKIM keep passing.
+> **If codes land in Gmail spam anyway** (SPF/DKIM/DMARC can all pass and Gmail may still junk the first sends — a brand-new domain has zero reputation history): have the recipient mark the message **Report not spam**, a direct per-sender training signal, stronger than any DNS change. For this admin-provisioned portal a Gmail filter `from:gpot.web.id` → _Never send to spam_ is a legitimate belt-and-braces measure. Placement typically stabilizes after the first few legitimate sends; the `rua` DMARC address receives weekly aggregate reports to confirm SPF/DKIM keep passing.
 
 ## 2. Store the API key (Worker secret — never in wrangler.toml or D1)
 
@@ -41,6 +41,7 @@ The code sends from `login@gpot.web.id` (`RESEND_SENDER` in `src/email-transport
 ## 4. Transport selection (`EMAIL_TRANSPORT` var)
 
 - **Production:** leave unset (or `"resend"`) — the default. An unknown value falls back to Resend with a startup warning.
+- **`"console"` (local dev only):** no provider call, no write — logs the plaintext code to the terminal (`vite dev` output). Handy for manual testing through a tunnel: request a code on the phone, read it in the dev terminal. The test config pins `EMAIL_TRANSPORT="test"` independently (`vitest.config.ts` bindings), so what `.dev.vars` holds here cannot leak into the suite.
 - **`"test"` (never in production):** skips the provider and records sends in the `login_code_sends` D1 table. Used only by the automated suite (`wrangler.test.toml`); in production that table stays empty forever and `login_codes` never stores a plaintext code (only a salted SHA-256 hash).
 
 ## 5. Deploy + production smoke test

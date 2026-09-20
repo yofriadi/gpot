@@ -24,8 +24,8 @@ export interface Env {
   // --- Email-code login (openspec add-email-code-login) ---------------------
   /** Resend API key (Worker secret; NEVER in wrangler.toml or D1). */
   RESEND_API_KEY?: string;
-  /** Email transport selector: "resend" (production default) | "test". */
-  EMAIL_TRANSPORT?: "resend" | "test";
+  /** Email transport selector: "resend" (production default) | "console" (local dev) | "test". */
+  EMAIL_TRANSPORT?: "resend" | "console" | "test";
   /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */

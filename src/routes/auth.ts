@@ -101,7 +101,13 @@ auth.post("/login/verify", async (c) => {
   });
   setCookie(c, SESSION_COOKIE, token, {
     httpOnly: true,
-    secure: true,
+    // Secure cookies need HTTPS: browsers store them on http://localhost
+    // (secure-context exception) but silently drop them on any other
+    // http:// host — which kills phone-through-tunnel local testing (verify
+    // answers 200, the cookie never sticks, /api/auth/me 401s). APP_ORIGIN
+    // is pinned only in production (wrangler secret put APP_ORIGIN), so it
+    // doubles as the deployed-origin signal for the flag.
+    secure: c.env.APP_ORIGIN !== undefined,
     sameSite: "Lax",
     path: "/",
     maxAge: SESSION_TTL_SECONDS,
