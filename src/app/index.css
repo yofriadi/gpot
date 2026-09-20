@@ -4,75 +4,124 @@
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/figtree";
 
-@custom-variant dark (&:is(.dark *));
+/*
+ * Material Design 3 theme (static, build-time — zero runtime JS).
+ *
+ * Source: material-shadcn (https://material-shadcn.vercel.app) — seed
+ * #FBBC04 (warm Google-Photos yellow), variant TONAL_SPOT, contrast 0,
+ * generated with the material-shadcn devDependency. Regenerate and diff
+ * against the values below with:
+ *   node --loader ./scripts/m3-extensionless-loader.mjs scripts/gen-theme.mjs
+ *
+ * The shadcn token names are kept (--background, --primary, --card, …) so
+ * every installed shadcn primitive adopts the palette with zero component
+ * changes. The material-shadcn registry `sidebar-background` maps to --sidebar.
+ *
+ * Status-surface container tokens (not part of the shadcn token set) from the
+ * same seed/scheme — utilities exist via the --color-* entries in
+ * @theme inline below:
+ *   --tertiary-container / --on-tertiary-container     (awaiting payment)
+ *   --secondary-container / --on-secondary-container   (backing up; equals
+ *     the shadcn --secondary pair — M3 secondaryContainer is what
+ *     material-shadcn maps --secondary to)
+ *   --error-container-muted / --on-error-container-muted (cancelled — the M3
+ *     errorContainer roles with OKLCH chroma halved for a muted error tone)
+ *   light:  --error-container-muted: oklch(0.918 0.021 25.2) /
+ *           --on-error-container-muted: oklch(0.417 0.085 27.4)
+ *   dark:   --error-container-muted: oklch(0.417 0.085 27.4) /
+ *           --on-error-container-muted: oklch(0.918 0.021 25.2)
+ */
 
-:root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+/* Dark mode follows the system: nothing in the app applies a `.dark` class,
+ * so the previous class-based variant is replaced with a media-query one
+ * (pure CSS, no runtime toggler). */
+@custom-variant dark {
+  @media (prefers-color-scheme: dark) {
+    @slot;
+  }
 }
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.87 0 0);
-  --chart-2: oklch(0.556 0 0);
-  --chart-3: oklch(0.439 0 0);
-  --chart-4: oklch(0.371 0 0);
-  --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+:root {
+  --background: oklch(0.983 0.011 63.4);
+  --foreground: oklch(0.224 0.016 84.5);
+  --card: oklch(0.966 0.021 72.2);
+  --card-foreground: oklch(0.224 0.016 84.5);
+  --popover: oklch(0.966 0.021 72.2);
+  --popover-foreground: oklch(0.224 0.016 84.5);
+  --primary: oklch(0.486 0.096 84.8);
+  --primary-foreground: oklch(1 0 89.9);
+  --secondary: oklch(0.914 0.054 81.8);
+  --secondary-foreground: oklch(0.398 0.045 83.1);
+  --muted: oklch(0.914 0.027 78.2);
+  --muted-foreground: oklch(0.397 0.023 83);
+  --accent: oklch(0.949 0.062 138.7);
+  --accent-foreground: oklch(0.217 0.054 143.5);
+  --destructive: oklch(0.506 0.193 27.7);
+  --border: oklch(0.828 0.026 78.9);
+  --input: oklch(0.828 0.026 78.9);
+  --ring: oklch(0.486 0.096 84.8);
+  --chart-1: oklch(0.554 0.1 84.1);
+  --chart-2: oklch(0.657 0.106 85.1);
+  --chart-3: oklch(0.76 0.111 84.2);
+  --chart-4: oklch(0.45 0.092 84.4);
+  --chart-5: oklch(0.864 0.115 84);
+  --tertiary-container: oklch(0.907 0.062 139.3);
+  --on-tertiary-container: oklch(0.391 0.057 141.9);
+  --secondary-container: oklch(0.914 0.054 81.8);
+  --on-secondary-container: oklch(0.398 0.045 83.1);
+  --error-container-muted: oklch(0.918 0.021 25.2);
+  --on-error-container-muted: oklch(0.417 0.085 27.4);
+  --radius: 0.625rem;
+  --sidebar: oklch(0.948 0.021 72.1);
+  --sidebar-foreground: oklch(0.224 0.016 84.5);
+  --sidebar-primary: oklch(0.486 0.096 84.8);
+  --sidebar-primary-foreground: oklch(1 0 89.9);
+  --sidebar-accent: oklch(0.907 0.062 139.3);
+  --sidebar-accent-foreground: oklch(0.217 0.054 143.5);
+  --sidebar-border: oklch(0.828 0.026 78.9);
+  --sidebar-ring: oklch(0.486 0.096 84.8);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.189 0.017 84.3);
+    --foreground: oklch(0.914 0.021 74.7);
+    --card: oklch(0.224 0.016 84.5);
+    --card-foreground: oklch(0.914 0.021 74.7);
+    --popover: oklch(0.224 0.016 84.5);
+    --popover-foreground: oklch(0.914 0.021 74.7);
+    --primary: oklch(0.83 0.114 84.1);
+    --primary-foreground: oklch(0.311 0.064 83.3);
+    --secondary: oklch(0.398 0.045 83.1);
+    --secondary-foreground: oklch(0.914 0.054 81.8);
+    --muted: oklch(0.397 0.023 83);
+    --muted-foreground: oklch(0.828 0.026 78.9);
+    --accent: oklch(0.262 0.055 142.3);
+    --accent-foreground: oklch(0.907 0.062 139.3);
+    --destructive: oklch(0.838 0.089 26.8);
+    --border: oklch(0.397 0.023 83);
+    --input: oklch(0.397 0.023 83);
+    --ring: oklch(0.83 0.114 84.1);
+    --chart-1: oklch(0.554 0.1 84.1);
+    --chart-2: oklch(0.657 0.106 85.1);
+    --chart-3: oklch(0.76 0.111 84.2);
+    --chart-4: oklch(0.45 0.092 84.4);
+    --chart-5: oklch(0.864 0.115 84);
+    --tertiary-container: oklch(0.391 0.057 141.9);
+    --on-tertiary-container: oklch(0.907 0.062 139.3);
+    --secondary-container: oklch(0.398 0.045 83.1);
+    --on-secondary-container: oklch(0.914 0.054 81.8);
+    --error-container-muted: oklch(0.417 0.085 27.4);
+    --on-error-container-muted: oklch(0.918 0.021 25.2);
+    --sidebar: oklch(0.242 0.016 79.4);
+    --sidebar-foreground: oklch(0.914 0.021 74.7);
+    --sidebar-primary: oklch(0.83 0.114 84.1);
+    --sidebar-primary-foreground: oklch(0.311 0.064 83.3);
+    --sidebar-accent: oklch(0.304 0.056 142.5);
+    --sidebar-accent-foreground: oklch(0.907 0.062 139.3);
+    --sidebar-border: oklch(0.397 0.023 83);
+    --sidebar-ring: oklch(0.83 0.114 84.1);
+  }
 }
 
 @theme inline {
@@ -109,6 +158,12 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  --color-tertiary-container: var(--tertiary-container);
+  --color-on-tertiary-container: var(--on-tertiary-container);
+  --color-secondary-container: var(--secondary-container);
+  --color-on-secondary-container: var(--on-secondary-container);
+  --color-error-container-muted: var(--error-container-muted);
+  --color-on-error-container-muted: var(--on-error-container-muted);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -116,15 +171,6 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
-  --animate-loading-slide: loading-slide 1.4s ease-in-out infinite;
-  @keyframes loading-slide {
-    0% {
-      transform: translateX(-100%);
-    }
-    100% {
-      transform: translateX(300%);
-    }
-  }
 }
 
 @layer base {

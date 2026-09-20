@@ -38,7 +38,7 @@ export const links = sqliteTable(
     type: text("type", { enum: ["source", "gp_share"] }).notNull(),
     url: text("url").notNull(),
     title: text("title").notNull(),
-    note: text("note"),
+    description: text("description"),
     // Only meaningful for source links; gp_share links carry no status.
     status: text("status", { enum: ["backing_up", "backed_up", "cancelled"] }),
     // Required for source links: the customer who shared it. Null for gp_share.

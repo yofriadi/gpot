@@ -34,7 +34,7 @@ export interface LinkRow {
   type: LinkType;
   url: string;
   title: string;
-  note: string | null;
+  description: string | null;
   status: SourceStatus | null;
   customerId: number | null;
   customer: { id: number; name: string | null; email: string | null } | null;
@@ -58,7 +58,7 @@ export interface LinkMutationResult {
   type: LinkType;
   url: string;
   title: string;
-  note: string | null;
+  description: string | null;
   status: SourceStatus | null;
   customerId: number | null;
   sourceLinkId: number | null;
@@ -77,14 +77,22 @@ export interface AuditEntry {
   actorName: string | null;
 }
 
-export interface MySource {
+/**
+ * One customer album (album-portal spec): a submitted source link presented
+ * as an album — all traced share links (index 0 is the primary/newest share),
+ * a derived status, and the latest issued quote's frozen stats/breakdown.
+ * Stats/breakdown are null until a quote is issued; cancelled albums expose
+ * no share links (cancellation revokes access).
+ */
+export interface Album {
   id: number;
-  url: string;
   title: string;
-  note: string | null;
-  status: SourceStatus;
+  description: string | null;
   createdAt: string;
+  status: "backing_up" | "awaiting_payment" | "completed" | "cancelled";
   shareLinks: ShareLinkRef[];
+  stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
+  breakdown: QuoteItemBreakdown | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -243,15 +251,6 @@ export interface AdvanceResult {
   subrequests: number;
 }
 
-export interface CustomerBillingEntry {
-  sourceId: number;
-  title: string;
-  photoCount: number;
-  videoCount: number;
-  latestIssuedAmountIdr: number | null;
-  state: "not_quoted_yet" | "unpaid" | "awaiting_updated_quote" | "paid";
-}
-
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -327,9 +326,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  mySources: () => request<{ sources: MySource[] }>("/api/me/sources"),
-  submitSource: (payload: { url: string; title: string; note?: string }) =>
-    request<MySource>("/api/me/sources", { method: "POST", body: JSON.stringify(payload) }),
+  mySources: () => request<{ sources: Album[] }>("/api/me/sources"),
+  submitSource: (payload: { url: string; title: string; description?: string }) =>
+    request<Album>("/api/me/sources", { method: "POST", body: JSON.stringify(payload) }),
   audit: (before?: number) =>
     request<{ entries: AuditEntry[]; nextCursor: number | null }>(
       `/api/audit${before ? `?before=${before}` : ""}`,
@@ -393,6 +392,4 @@ export const api = {
     request<AdvanceResult>(`/api/inspection/sources/${sourceId}/continue`, { method: "POST" }),
   retryInspection: (sourceId: number) =>
     request<AdvanceResult>(`/api/inspection/sources/${sourceId}/retry`, { method: "POST" }),
-
-  myBilling: () => request<{ entries: CustomerBillingEntry[] }>("/api/me/billing"),
 };

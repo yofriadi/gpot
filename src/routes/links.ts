@@ -48,10 +48,10 @@ function parseTitle(value: unknown): string {
   return value;
 }
 
-function parseNote(value: unknown): string | null {
+function parseDescription(value: unknown): string | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string" || value.length > 1000) {
-    throw new ValidationError("note must be at most 1000 chars");
+    throw new ValidationError("description must be at most 1000 chars");
   }
   return value;
 }
@@ -256,7 +256,7 @@ linkRoutes.get("/", async (c) => {
     type: row.type,
     url: row.url,
     title: row.title,
-    note: row.note,
+    description: row.description,
     status: row.status,
     customerId: row.customerId,
     customer: row.customerId
@@ -305,7 +305,7 @@ linkRoutes.post("/", async (c) => {
   let status: SourceStatus | null = null;
   let sourceLinkId: number | null = null;
   let title: string;
-  let note: string | null = null;
+  let description: string | null = null;
 
   if (type === "source") {
     if (body?.customer_id === undefined || body?.customer_id === null) {
@@ -314,7 +314,7 @@ linkRoutes.post("/", async (c) => {
     customerId = parseId(body.customer_id, "customer_id");
     await resolveCustomer(c.env, customerId);
     title = parseTitle(body?.title);
-    note = parseNote(body?.note);
+    description = parseDescription(body?.description);
     status = "backing_up";
   } else {
     if (body?.status !== undefined && body?.status !== null) {
@@ -323,8 +323,8 @@ linkRoutes.post("/", async (c) => {
     if (body?.customer_id !== undefined && body?.customer_id !== null) {
       throw new ValidationError("gp_share links do not have an owning customer");
     }
-    if (body?.note !== undefined && body?.note !== null && body.note !== "") {
-      throw new ValidationError("gp_share links carry no note");
+    if (body?.description !== undefined && body?.description !== null && body.description !== "") {
+      throw new ValidationError("gp_share links carry no description");
     }
     if (body?.source_link_id === undefined || body?.source_link_id === null) {
       throw new ValidationError("source_link_id is required for gp_share links");
@@ -342,7 +342,7 @@ linkRoutes.post("/", async (c) => {
   const d = db(c.env);
   const insert = d
     .insert(links)
-    .values({ type, url, title, note, status, customerId, sourceLinkId })
+    .values({ type, url, title, description, status, customerId, sourceLinkId })
     .returning();
 
   const statements = [
@@ -419,7 +419,7 @@ async function assertUrlEditable(env: Env, sourceId: number): Promise<void> {
   }
 }
 
-/** Edit title, note, and URL on source links; status changes are audited. */
+/** Edit title, description, and URL on source links; status changes are audited. */
 linkRoutes.patch("/:id", async (c) => {
   const id = parseId(c.req.param("id"), "link id");
   const existing = await db(c.env).select().from(links).where(eq(links.id, id)).get();
@@ -438,12 +438,12 @@ linkRoutes.patch("/:id", async (c) => {
       detail.title = { from: existing.title, to: title };
     }
   }
-  if (body?.note !== undefined) {
-    if (existing.type !== "source") throw new ValidationError("note applies only to source links");
-    const note = parseNote(body.note);
-    if (note !== existing.note) {
-      updates.note = note;
-      detail.note = { from: existing.note, to: note };
+  if (body?.description !== undefined) {
+    if (existing.type !== "source") throw new ValidationError("description applies only to source links");
+    const description = parseDescription(body.description);
+    if (description !== existing.description) {
+      updates.description = description;
+      detail.description = { from: existing.description, to: description };
     }
   }
   if (body?.url !== undefined) {

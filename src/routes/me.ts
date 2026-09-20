@@ -1,11 +1,16 @@
 import { Hono } from "hono";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
-import { links } from "../db/schema";
+import { links, quotes } from "../db/schema";
 import { auditStatement } from "../audit";
-import { customerBillingEntries } from "../billing/quotes";
+import {
+  customerBillingEntries,
+  deriveBillingState,
+  type CustomerBillingState,
+} from "../billing/quotes";
+import { parseItemBreakdown, type QuoteItemBreakdown } from "../billing/pricing";
 import { ValidationError } from "../middleware/error";
-import type { Env, SessionUser } from "../types";
+import type { Env, SessionUser, SourceStatus } from "../types";
 
 const meRoutes = new Hono<{ Bindings: Env; Variables: { user?: SessionUser } }>();
 
@@ -17,41 +22,102 @@ meRoutes.use("*", async (c, next) => {
   await next();
 });
 
+// ---------------------------------------------------------------------------
+// Album DTO derivation (album-portal spec)
+// ---------------------------------------------------------------------------
+
+export type AlbumStatus = "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+
+interface ShareLinkRef {
+  id: number;
+  title: string;
+  url: string;
+}
+
 /**
- * The customer portal feed: the customer's own source links (the folders they
- * shared for backup), each carrying the gp_share links traced to it. Hard-
- * scoped to the session user id — no client-supplied user id is ever trusted
- * (design D4) and no unbounded IN-lists are built. Traced shares are visible
- * immediately (no assignment step). Cancelled sources are hidden from every
- * customer feed (customer-portal spec), so none appear here and their traced
- * shares are never listed.
+ * Derives the customer-facing album status by composing the source link's
+ * status and share-link presence with the billing state model (reusing the
+ * exported `deriveBillingState` — single source of truth with the billing
+ * capability):
+ *
+ *  - `cancelled`        ← source status is cancelled
+ *  - `awaiting_payment` ← billing state `unpaid` OR `awaiting_updated_quote`
+ *                         (from the customer's seat both mean money owed)
+ *  - `completed`        ← a share exists AND billing state is `paid`
+ *  - `backing_up`       ← otherwise (incl. delivered-but-not-quoted: the
+ *                         share URL is still exposed; the detail action keys
+ *                         off share presence, not the label alone)
+ */
+export function deriveAlbumStatus(
+  sourceStatus: SourceStatus | null,
+  hasShare: boolean,
+  billingState: CustomerBillingState,
+): AlbumStatus {
+  if (sourceStatus === "cancelled") return "cancelled";
+  if (billingState === "unpaid" || billingState === "awaiting_updated_quote") {
+    return "awaiting_payment";
+  }
+  if (hasShare && billingState === "paid") return "completed";
+  return "backing_up";
+}
+
+/** A share link row as it appears in the album DTO (all traced shares). */
+interface ShareRow extends ShareLinkRef {
+  sourceLinkId: number | null;
+}
+
+/** Latest non-void issued quote fields needed by the album DTO. */
+interface QuoteSummary {
+  sourceLinkId: number;
+  status: string;
+  photoCount: number;
+  videoCount: number;
+  amountIdr: number;
+  itemBreakdownJson: string | null;
+}
+
+/**
+ * The customer album feed (album-portal spec): one album per source link the
+ * customer submitted, each carrying its description, all traced `gp_share`
+ * links (newest share first — index 0 is the album's primary share URL), a
+ * derived album status, and the latest non-void issued quote's frozen
+ * counts/amount/breakdown. Hard-scoped to the session user id — no
+ * client-supplied user id is ever trusted (design D4) and no unbounded
+ * IN-lists are built.
+ *
+ * Cancelled albums REMAIN in the feed (superseding the old hide-on-cancel
+ * rule): they keep their price data but expose no share links — cancellation
+ * revokes share visibility, preserving the guarantee that a `gp_share` link
+ * whose source is cancelled never appears in any customer feed.
  */
 meRoutes.get("/sources", async (c) => {
   const user = c.get("user")!;
+  const d = db(c.env);
 
-  const sources = await db(c.env)
+  const sources = await d
     .select({
       id: links.id,
-      url: links.url,
       title: links.title,
-      note: links.note,
+      description: links.description,
       status: links.status,
+      billingUnsettled: links.billingUnsettled,
       createdAt: links.createdAt,
     })
     .from(links)
-    .where(and(eq(links.type, "source"), eq(links.customerId, user.id), ne(links.status, "cancelled")))
+    .where(and(eq(links.type, "source"), eq(links.customerId, user.id)))
     .orderBy(desc(links.createdAt), desc(links.id));
 
   if (sources.length === 0) return c.json({ sources: [] });
 
-  // Shares traced to this customer's sources, any status. The IN-list
+  // Shares traced to this customer's sources, any status, newest first so
+  // the first entry per album is the primary (superseding) share. The IN-list
   // is chunked like the admin list: D1 caps bound parameters per statement.
-  const shares: { id: number; title: string; url: string; sourceLinkId: number | null }[] = [];
+  const shares: ShareRow[] = [];
   const CHUNK = 50;
   const sourceIds = sources.map((s) => s.id);
   for (let i = 0; i < sourceIds.length; i += CHUNK) {
     shares.push(
-      ...(await db(c.env)
+      ...(await d
         .select({
           id: links.id,
           title: links.title,
@@ -64,29 +130,89 @@ meRoutes.get("/sources", async (c) => {
             eq(links.type, "gp_share"),
             inArray(links.sourceLinkId, sourceIds.slice(i, i + CHUNK)),
           ),
-        )),
+        )
+        .orderBy(desc(links.id))),
     );
   }
 
-  const sharesBySource = new Map<number, { id: number; title: string; url: string }[]>();
+  // Latest non-void issued quote per source — the same selection rule the
+  // billing feed uses, so awaiting-payment albums still show price. Chunked
+  // like the share lookup; the first row per source (newest first) wins.
+  const quoteRows: QuoteSummary[] = [];
+  for (let i = 0; i < sourceIds.length; i += CHUNK) {
+    quoteRows.push(
+      ...(await d
+        .select({
+          sourceLinkId: quotes.sourceLinkId,
+          status: quotes.status,
+          photoCount: quotes.photoCount,
+          videoCount: quotes.videoCount,
+          amountIdr: quotes.amountIdr,
+          itemBreakdownJson: quotes.itemBreakdownJson,
+        })
+        .from(quotes)
+        .where(
+          and(
+            inArray(quotes.sourceLinkId, sourceIds.slice(i, i + CHUNK)),
+            ne(quotes.status, "void"),
+            sql`${quotes.issuedAt} IS NOT NULL`,
+          ),
+        )
+        .orderBy(desc(quotes.issuedAt), desc(quotes.id))),
+    );
+  }
+
+  const sharesBySource = new Map<number, ShareLinkRef[]>();
   for (const s of shares) {
     const key = s.sourceLinkId!;
     const list = sharesBySource.get(key) ?? [];
     list.push({ id: s.id, title: s.title, url: s.url });
     sharesBySource.set(key, list);
   }
+  const latestQuoteBySource = new Map<number, QuoteSummary>();
+  for (const q of quoteRows) {
+    if (!latestQuoteBySource.has(q.sourceLinkId)) latestQuoteBySource.set(q.sourceLinkId, q);
+  }
 
   return c.json({
-    sources: sources.map((s) => ({
-      ...s,
-      shareLinks: sharesBySource.get(s.id) ?? [],
-    })),
+    sources: sources.map((s) => {
+      const shares = sharesBySource.get(s.id) ?? [];
+      const latest = latestQuoteBySource.get(s.id) ?? null;
+      const cancelled = s.status === "cancelled";
+      const billingState = deriveBillingState(
+        latest ? { status: latest.status } : null,
+        s.billingUnsettled === 1,
+      );
+      return {
+        id: s.id,
+        // ALWAYS the source link's submitted title — share titles default to
+        // their own URL and must never surface as album titles.
+        title: s.title,
+        description: s.description,
+        createdAt: s.createdAt,
+        status: deriveAlbumStatus(s.status, shares.length > 0, billingState),
+        shareLinks: cancelled ? [] : shares,
+        // Frozen values of the latest issued quote: displayed counts always
+        // match the displayed price. Null until a quote is issued.
+        stats: latest
+          ? {
+              photoCount: latest.photoCount,
+              videoCount: latest.videoCount,
+              amountIdr: latest.amountIdr,
+            }
+          : null,
+        breakdown: latest ? parseItemBreakdown(latest.itemBreakdownJson) : null,
+      };
+    }),
   });
 });
 
 /**
  * A customer submits their own Drive folder for backup: stored as a source
- * link owned by the session user, starting at `backing_up`.
+ * link owned by the session user, starting at `backing_up`. Responds with the
+ * same album DTO as the feed (fresh submission: derived `backing_up` status,
+ * no shares, no quote) so the list can prepend it and request/response stay
+ * symmetric.
  */
 meRoutes.post("/sources", async (c) => {
   const user = c.get("user")!;
@@ -105,18 +231,18 @@ meRoutes.post("/sources", async (c) => {
   if (typeof title !== "string" || title.length === 0 || title.length > 200) {
     throw new ValidationError("title is required (1..200 chars)");
   }
-  let note: string | null = null;
-  if (body?.note !== undefined && body?.note !== null && body.note !== "") {
-    if (typeof body.note !== "string" || body.note.length > 1000) {
-      throw new ValidationError("note must be at most 1000 chars");
+  let description: string | null = null;
+  if (body?.description !== undefined && body?.description !== null && body.description !== "") {
+    if (typeof body.description !== "string" || body.description.length > 1000) {
+      throw new ValidationError("description must be at most 1000 chars");
     }
-    note = body.note;
+    description = body.description;
   }
 
   const d = db(c.env);
   const insert = d
     .insert(links)
-    .values({ type: "source", url, title, note, status: "backing_up", customerId: user.id })
+    .values({ type: "source", url, title, description, status: "backing_up", customerId: user.id })
     .returning();
   const audit = auditStatement(d, user, {
     action: "link.create",
@@ -130,15 +256,17 @@ meRoutes.post("/sources", async (c) => {
   const row = rows[0];
   if (!row) throw new ValidationError("Could not create source link");
 
+  const billingState = deriveBillingState(null, row.billingUnsettled === 1);
   return c.json(
     {
       id: row.id,
-      url: row.url,
       title: row.title,
-      note: row.note,
-      status: row.status,
+      description: row.description,
       createdAt: row.createdAt,
-      shareLinks: [],
+      status: deriveAlbumStatus(row.status, false, billingState),
+      shareLinks: [] as ShareLinkRef[],
+      stats: null as { photoCount: number; videoCount: number; amountIdr: number } | null,
+      breakdown: null as QuoteItemBreakdown | null,
     },
     201,
   );
@@ -149,6 +277,10 @@ meRoutes.post("/sources", async (c) => {
  * visibility"): item counts, latest issued quote amount, and the derived
  * four-state payment state — no source URLs, no admin-facing detail. Read-
  * only: customers have no billing mutation capability.
+ *
+ * Deliberate staged cleanup (design D8): the album feed above supersedes this
+ * endpoint for the customer UI; it is kept (with its server tests) until a
+ * later change removes it.
  */
 meRoutes.get("/billing", async (c) => {
   const user = c.get("user")!;

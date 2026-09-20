@@ -459,7 +459,7 @@ function LinksTab({
                       {link.title}
                     </a>
                     <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
-                    {link.note && <p className="mt-1 text-xs text-muted-foreground">{link.note}</p>}
+                    {link.description && <p className="mt-1 text-xs text-muted-foreground">{link.description}</p>}
                     {link.type === "source" && (
                       <InspectionControls sourceId={link.id} url={link.url} onChanged={load} />
                     )}
@@ -704,7 +704,7 @@ function AddLinkDialog({
   const [customerId, setCustomerId] = useState("");
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
-  const [note, setNote] = useState("");
+  const [description, setDescription] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -718,7 +718,7 @@ function AddLinkDialog({
         customer_id: Number(customerId),
         url,
         title,
-        note: note || null,
+        description: description || null,
       });
       onDone();
     } catch (err) {
@@ -776,8 +776,8 @@ function AddLinkDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="add-link-note">Note (optional)</Label>
-          <Input id="add-link-note" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Label htmlFor="add-link-description">Description (optional)</Label>
+          <Input id="add-link-description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
         <FieldError id="add-link-error">{error}</FieldError>
         <p className="text-xs text-muted-foreground/70">
@@ -803,7 +803,7 @@ function AddLinkDialog({
   );
 }
 
-/** Edit a source link: title, URL, note. The owning customer is immutable. */
+/** Edit a source link: title, URL, description. The owning customer is immutable. */
 function EditSourceDialog({
   link,
   onClose,
@@ -815,7 +815,7 @@ function EditSourceDialog({
 }) {
   const [title, setTitle] = useState(link.title);
   const [url, setUrl] = useState(link.url);
-  const [note, setNote] = useState(link.note ?? "");
+  const [description, setDescription] = useState(link.description ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -824,7 +824,7 @@ function EditSourceDialog({
     setBusy(true);
     setError(null);
     try {
-      await api.updateLink(link.id, { title, url, note: note || null });
+      await api.updateLink(link.id, { title, url, description: description || null });
       onDone();
     } catch (err) {
       setError(msg(err));
@@ -864,8 +864,8 @@ function EditSourceDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="edit-source-note">Note (optional)</Label>
-          <Input id="edit-source-note" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Label htmlFor="edit-source-description">Description (optional)</Label>
+          <Input id="edit-source-description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
         <FieldError id="edit-source-error">{error}</FieldError>
         {link.customer && (

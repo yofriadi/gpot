@@ -92,6 +92,13 @@
       "when": 1789747985355,
       "tag": "0012_hot_path_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1789829098986,
+      "tag": "0013_note_to_description",
+      "breakpoints": true
     }
   ]
 }
