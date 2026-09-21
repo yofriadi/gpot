@@ -1,20 +1,13 @@
 "use client";
 
 import * as React from "react";
-import {
-  Dialog as DialogPrimitive,
-  Heading,
-  ModalOverlay as ModalOverlayPrimitive,
-  Modal as ModalPrimitive,
-  Text,
-  type DialogProps as DialogPrimitiveProps,
-  type ModalOverlayProps as ModalOverlayPrimitiveProps,
-} from "react-aria-components";
+import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
+import { IconX } from "@tabler/icons-react";
 
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { IconX } from "@tabler/icons-react";
 
+/** Close affordance: the styled `Button` composed into `Dialog.Close`. */
 function DialogClose({
   className,
   variant = "outline",
@@ -23,35 +16,38 @@ function DialogClose({
 }: React.ComponentProps<typeof Button>) {
   return (
     <Button
-      slot="close"
       data-slot="dialog-close"
       variant={variant}
       size={size}
       className={cn(className)}
+      render={<DialogPrimitive.Close />}
       {...props}
     />
   );
 }
 
+/**
+ * Dimmed scrim behind the panel; click it to dismiss.
+ *
+ * `forceRender` matters for nested dialogs: Base UI skips `Dialog.Backdrop`
+ * entirely when the Root is nested (`enabled: forceRender || !nested`), which
+ * would leave the nested panel with no scrim AND no outside-press dismissal
+ * (its `outsidePress` only fires on its own backdrop element).
+ */
 function DialogOverlay({
   className,
-  children,
   ...props
-}: Omit<ModalOverlayPrimitiveProps, "className" | "children"> & {
-  className?: string;
-  children: React.ReactNode;
-}) {
+}: Omit<DialogPrimitive.Backdrop.Props, "className"> & { className?: string }) {
   return (
-    <ModalOverlayPrimitive
+    <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
+      forceRender
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/30 duration-100 data-entering:animate-in data-entering:fade-in-0 data-exiting:animate-out data-exiting:fade-out-0 supports-backdrop-filter:backdrop-blur-sm",
+        "fixed inset-0 isolate z-50 bg-black/30 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 supports-backdrop-filter:backdrop-blur-sm",
         className,
       )}
       {...props}
-    >
-      {children}
-    </ModalOverlayPrimitive>
+    />
   );
 }
 
@@ -64,32 +60,44 @@ function Dialog({
   "aria-labelledby": ariaLabelledBy,
   "aria-describedby": ariaDescribedBy,
   ...props
-}: Omit<ModalOverlayPrimitiveProps, "className" | "children"> &
-  Pick<React.ComponentProps<typeof ModalPrimitive>, "isDismissable"> &
-  Pick<DialogPrimitiveProps, "aria-label" | "aria-labelledby" | "aria-describedby"> & {
+}: Omit<DialogPrimitive.Root.Props, "children"> &
+  Pick<React.ComponentProps<"div">, "aria-label" | "aria-labelledby" | "aria-describedby"> & {
+    /** Extra classes for the panel itself (`Dialog.Popup`). */
     className?: string;
     children: React.ReactNode;
     showCloseButton?: boolean;
+    /** `false` blocks dismissal by outside press (Escape still closes). */
+    isDismissable?: boolean;
   }) {
-  // Aria labelling/description props belong on the role="dialog" element:
-  // react-aria filters overlay props onto the underlay <div>, where they are
-  // silently dropped by assistive tech. Route them to DialogPrimitive, whose
-  // useDialog honors props['aria-describedby'] on the dialog itself.
+  // Animation hooks: Base UI's `data-starting-style` is cleared one frame after
+  // mount (and is never emitted at all for a Root that mounts already-open, as
+  // ours do), so tw-animate-css keyframe animations must hang off `data-open` /
+  // `data-closed` instead — those track the whole open/close lifetime, and
+  // Base UI waits for `getAnimations()` before unmounting.
+  //
+  // aria props are only spread when defined: Base UI generates
+  // aria-labelledby/-describedby from `Dialog.Title`/`Dialog.Description`, and
+  // its prop merge assigns unconditionally — an explicit `undefined` would
+  // erase the generated id and leave the dialog without an accessible name.
+  //
+  // `isDismissable={false}` only blocks outside presses — Escape always closes
+  // a modal dialog in Base UI (use AlertDialog for a truly forced choice).
+  const ariaProps = {
+    ...(ariaLabel === undefined ? null : { "aria-label": ariaLabel }),
+    ...(ariaLabelledBy === undefined ? null : { "aria-labelledby": ariaLabelledBy }),
+    ...(ariaDescribedBy === undefined ? null : { "aria-describedby": ariaDescribedBy }),
+  };
   return (
-    <DialogOverlay isDismissable={isDismissable} {...props}>
-      <ModalPrimitive
-        data-slot="dialog-content"
-        className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 rounded-[min(var(--radius-4xl),24px)] bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none data-entering:animate-in data-entering:fade-in-0 data-entering:zoom-in-95 data-exiting:animate-out data-exiting:fade-out-0 data-exiting:zoom-out-95 sm:max-w-md dark:ring-foreground/10",
-          className,
-        )}
-      >
-        <DialogPrimitive
-          data-slot="dialog"
-          className="[display:inherit] [gap:inherit] outline-none"
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledBy}
-          aria-describedby={ariaDescribedBy}
+    <DialogPrimitive.Root disablePointerDismissal={!isDismissable} {...props}>
+      <DialogPrimitive.Portal>
+        <DialogOverlay />
+        <DialogPrimitive.Popup
+          data-slot="dialog-content"
+          className={cn(
+            "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 rounded-[min(var(--radius-4xl),24px)] bg-popover p-6 text-sm text-popover-foreground shadow-xl ring-1 ring-foreground/5 duration-100 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 sm:max-w-md dark:ring-foreground/10",
+            className,
+          )}
+          {...ariaProps}
         >
           {children}
           {showCloseButton && (
@@ -102,9 +110,9 @@ function Dialog({
               <span className="sr-only">Close</span>
             </DialogClose>
           )}
-        </DialogPrimitive>
-      </ModalPrimitive>
-    </DialogOverlay>
+        </DialogPrimitive.Popup>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 
@@ -114,10 +122,12 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   );
 }
 
-function DialogTitle({ className, ...props }: Omit<React.ComponentProps<typeof Heading>, "slot">) {
+function DialogTitle({
+  className,
+  ...props
+}: Omit<DialogPrimitive.Title.Props, "className"> & { className?: string }) {
   return (
-    <Heading
-      slot="title"
+    <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn("font-heading text-base leading-none font-medium", className)}
       {...props}
@@ -128,10 +138,9 @@ function DialogTitle({ className, ...props }: Omit<React.ComponentProps<typeof H
 function DialogDescription({
   className,
   ...props
-}: Omit<React.ComponentProps<typeof Text>, "slot">) {
+}: Omit<DialogPrimitive.Description.Props, "className"> & { className?: string }) {
   return (
-    <Text
-      slot="description"
+    <DialogPrimitive.Description
       data-slot="dialog-description"
       className={cn(
         "text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground",
@@ -142,12 +151,4 @@ function DialogDescription({
   );
 }
 
-export {
-  type DialogPrimitiveProps,
-  Dialog,
-  DialogClose,
-  DialogDescription,
-  DialogHeader,
-  DialogOverlay,
-  DialogTitle,
-};
+export { Dialog, DialogClose, DialogDescription, DialogHeader, DialogOverlay, DialogTitle };

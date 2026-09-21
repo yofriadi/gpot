@@ -131,7 +131,7 @@ export function ErrorState({
       message={message}
       action={
         onRetry ? (
-          <Button variant="outline" onPress={onRetry}>
+          <Button variant="outline" onClick={onRetry}>
             {retryLabel ?? "Retry"}
           </Button>
         ) : undefined

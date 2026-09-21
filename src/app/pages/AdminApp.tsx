@@ -57,7 +57,7 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
             <Button
               key={t}
               variant="ghost"
-              onPress={() => setTab(t)}
+              onClick={() => setTab(t)}
               className={`h-auto rounded-t-lg rounded-b-none px-4 py-2 capitalize ${
                 tab === t
                   ? "border-b-2 border-foreground text-foreground"
@@ -106,7 +106,7 @@ function UsersTab() {
     <section className="space-y-4">
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-foreground">Customers</h2>
-        <Button onPress={() => setCreating(true)}>Add customer</Button>
+        <Button onClick={() => setCreating(true)}>Add customer</Button>
       </div>
       <FieldError>{error}</FieldError>
       {users === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
@@ -128,7 +128,7 @@ function UsersTab() {
                   <td className="px-4 py-3 text-foreground/80">{u.name}</td>
                   <td className="px-4 py-3 text-muted-foreground">{u.createdAt}</td>
                   <td className="px-4 py-3 text-right">
-                    <Button variant="outline" onPress={() => setEditing(u)}>
+                    <Button variant="outline" onClick={() => setEditing(u)}>
                       Edit name
                     </Button>
                   </td>
@@ -190,7 +190,7 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -225,13 +225,13 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           <Button
             type="button"
             variant="outline"
-            onPress={() => {
+            onClick={() => {
               onClose();
             }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Create
           </Button>
         </div>
@@ -269,7 +269,7 @@ function EditUserDialog({
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -293,13 +293,13 @@ function EditUserDialog({
           <Button
             type="button"
             variant="outline"
-            onPress={() => {
+            onClick={() => {
               onClose();
             }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Save
           </Button>
         </div>
@@ -396,7 +396,7 @@ function LinksTab({
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-semibold text-foreground">Links</h2>
-        <Button onPress={() => setAddingLink(true)}>Add link</Button>
+        <Button onClick={() => setAddingLink(true)}>Add link</Button>
       </div>
 
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
@@ -535,7 +535,7 @@ function LinksTab({
                       ))}
                       {link.status !== "cancelled" && (
                         <li>
-                          <Button variant="ghost" size="sm" onPress={() => setAddingShareFor(link)}>
+                          <Button variant="ghost" size="sm" onClick={() => setAddingShareFor(link)}>
                             + Add GP share link
                           </Button>
                         </li>
@@ -547,11 +547,11 @@ function LinksTab({
                       {link.status !== "cancelled" && link.shareLinks.length === 0 && (
                         <StatusCancel link={link} onDone={load} onError={(m) => setError(m)} />
                       )}
-                      <Button variant="outline" onPress={() => setEditingSource(link)}>
+                      <Button variant="outline" onClick={() => setEditingSource(link)}>
                         Edit
                       </Button>
                       {link.type === "source" && (
-                        <Button variant="outline" onPress={() => setBillingSource(link)}>
+                        <Button variant="outline" onClick={() => setBillingSource(link)}>
                           Billing
                         </Button>
                       )}
@@ -575,8 +575,8 @@ function LinksTab({
         <div className="flex justify-center">
           <Button
             variant="outline"
-            isDisabled={loadingMoreLinks}
-            onPress={() => {
+            disabled={loadingMoreLinks}
+            onClick={() => {
               if (!nextLinksCursor || loadingMoreLinks) return;
               setLoadingMoreLinks(true);
               const gen = loadRef.current;
@@ -678,8 +678,8 @@ function StatusCancel({
   return (
     <Button
       variant="ghost"
-      onPress={cancel}
-      isDisabled={busy}
+      onClick={cancel}
+      disabled={busy}
       className="text-destructive hover:text-destructive"
     >
       {busy ? "Cancelling…" : "Cancel"}
@@ -730,7 +730,7 @@ function AddLinkDialog({
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -788,13 +788,13 @@ function AddLinkDialog({
           <Button
             type="button"
             variant="outline"
-            onPress={() => {
+            onClick={() => {
               onClose();
             }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Create
           </Button>
         </div>
@@ -835,7 +835,7 @@ function EditSourceDialog({
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -877,13 +877,13 @@ function EditSourceDialog({
           <Button
             type="button"
             variant="outline"
-            onPress={() => {
+            onClick={() => {
               onClose();
             }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Save
           </Button>
         </div>
@@ -929,7 +929,7 @@ function AddShareDialog({
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
@@ -961,13 +961,13 @@ function AddShareDialog({
           <Button
             type="button"
             variant="outline"
-            onPress={() => {
+            onClick={() => {
               onClose();
             }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Create
           </Button>
         </div>
@@ -1064,7 +1064,7 @@ function AuditTab() {
       )}
       {nextCursor !== null && entries !== null && (
         <div className="flex justify-center">
-          <Button variant="outline" onPress={loadMore} isDisabled={loadingMore}>
+          <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
             {loadingMore ? "Loading…" : "Load older entries"}
           </Button>
         </div>

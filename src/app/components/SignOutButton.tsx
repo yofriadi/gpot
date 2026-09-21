@@ -31,7 +31,7 @@ export function SignOutButton({ onDone }: { onDone: () => void }) {
           {error}
         </span>
       )}
-      <Button variant="outline" onPress={handlePress} isDisabled={busy}>
+      <Button variant="outline" onClick={handlePress} disabled={busy}>
         {busy ? "Signing out…" : "Sign out"}
       </Button>
     </span>

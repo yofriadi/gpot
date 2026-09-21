@@ -137,12 +137,12 @@ export function LoginPage({ onLogin }: Props) {
         <FieldError id="login-error">{error}</FieldError>
 
         {step === "email" ? (
-          <Button type="submit" isDisabled={busy} className="w-full">
+          <Button type="submit" disabled={busy} className="w-full">
             {busy ? "Sending code…" : "Send code"}
           </Button>
         ) : (
           <>
-            <Button type="submit" isDisabled={busy || code.length !== 6} className="w-full">
+            <Button type="submit" disabled={busy || code.length !== 6} className="w-full">
               {busy ? "Signing in…" : "Sign in"}
             </Button>
             <div className="flex items-center justify-between text-sm">

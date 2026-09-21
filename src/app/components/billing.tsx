@@ -180,8 +180,8 @@ export function InspectionControls({
           <Button
             variant="outline"
             size="xs"
-            isDisabled={busy}
-            onPress={() => advance(() => api.continueInspection(sourceId))}
+            disabled={busy}
+            onClick={() => advance(() => api.continueInspection(sourceId))}
           >
             <IconRefresh data-icon="inline-start" /> Continue
           </Button>
@@ -189,8 +189,8 @@ export function InspectionControls({
           <Button
             variant="outline"
             size="xs"
-            isDisabled={busy}
-            onPress={() => advance(() => api.retryInspection(sourceId))}
+            disabled={busy}
+            onClick={() => advance(() => api.retryInspection(sourceId))}
           >
             <IconPlayerPlay data-icon="inline-start" /> Retry
           </Button>
@@ -198,8 +198,8 @@ export function InspectionControls({
           <Button
             variant="outline"
             size="xs"
-            isDisabled={busy}
-            onPress={() => advance(() => api.inspectSource(sourceId))}
+            disabled={busy}
+            onClick={() => advance(() => api.inspectSource(sourceId))}
           >
             <IconPlayerPlay data-icon="inline-start" /> Inspect
           </Button>
@@ -265,8 +265,8 @@ export function InspectionPauseBanner() {
       <Button
         variant="outline"
         size="sm"
-        isDisabled={busy}
-        onPress={async () => {
+        disabled={busy}
+        onClick={async () => {
           setBusy(true);
           try {
             await api.clearInspectionPause();
@@ -323,10 +323,9 @@ export function BillingPanelDialog({
   const pinnedCards = view?.pinnedCards ?? new Map<number, RateCard>();
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(o) => !o && onClose()}
       className="sm:max-w-xl"
-      aria-describedby={undefined}
     >
       <DialogHeader>
         <DialogTitle>Billing — {title}</DialogTitle>
@@ -439,7 +438,7 @@ export function BillingPanelDialog({
               <FrozenQuoteDetail quote={quote} pinnedCard={pinnedCards.get(quote.rateCardVersion)} />
               <div className="mt-2 flex flex-wrap gap-1">
                 {quote.status === "issued" && (
-                  <Button size="xs" variant="secondary" onPress={() => setPaying(true)}>
+                  <Button size="xs" variant="secondary" onClick={() => setPaying(true)}>
                     Record payment
                   </Button>
                 )}
@@ -519,7 +518,7 @@ export function BillingPanelDialog({
           {/* needs_review resolution flow */}
           {panel.ledger.needsReview > 0 && (
             <div>
-              <Button variant="ghost" size="sm" onPress={() => setShowReview((s) => !s)}>
+              <Button variant="ghost" size="sm" onClick={() => setShowReview((s) => !s)}>
                 {showReview ? "Hide" : "Review"} {panel.ledger.needsReview} needs-review{" "}
                 {panel.ledger.needsReview === 1 ? "entry" : "entries"}
               </Button>
@@ -559,7 +558,7 @@ export function BillingPanelDialog({
   );
 }
 
-/** Payment dialog: amount is validated to equal the quote (React Aria Dialog). */
+/** Payment dialog: amount is validated to equal the quote (shared `Dialog`). */
 function PaymentDialog({
   quote,
   onClose,
@@ -596,7 +595,7 @@ function PaymentDialog({
 
   return (
     <Dialog
-      isOpen
+      open
       onOpenChange={(o) => !o && onClose()}
       aria-describedby={error ? "pay-error" : undefined}
     >
@@ -635,10 +634,10 @@ function PaymentDialog({
         </Field>
         <FieldError id="pay-error">{error}</FieldError>
         <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onPress={onClose}>
+          <Button type="button" variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Record payment
           </Button>
         </div>
@@ -687,8 +686,8 @@ function ReviewRow({
           <Button
             size="xs"
             variant="outline"
-            isDisabled={busy}
-            onPress={() => resolve({ resolution: "exclude" })}
+            disabled={busy}
+            onClick={() => resolve({ resolution: "exclude" })}
           >
             Exclude
           </Button>
@@ -696,8 +695,8 @@ function ReviewRow({
             <Button
               size="xs"
               variant="outline"
-              isDisabled={busy}
-              onPress={() => setMode((m) => (m === "backfill" ? "" : "backfill"))}
+              disabled={busy}
+              onClick={() => setMode((m) => (m === "backfill" ? "" : "backfill"))}
             >
               Backfill
             </Button>
@@ -740,7 +739,7 @@ function ReviewRow({
               <Input required value={duration} onChange={(e) => setDuration(e.target.value)} />
             </Field>
           )}
-          <Button size="xs" type="submit" isDisabled={busy}>
+          <Button size="xs" type="submit" disabled={busy}>
             <IconCircleCheck /> Save
           </Button>
         </form>
@@ -949,7 +948,7 @@ export function RateCardEditor() {
         </p>
         <FieldError>{error}</FieldError>
         <div>
-          <Button type="submit" isDisabled={busy}>
+          <Button type="submit" disabled={busy}>
             Save as new version
           </Button>
         </div>

@@ -6,8 +6,8 @@ import { cn } from "@/lib/utils";
 /**
  * M3 outlined text field: the label rests inside the field like a placeholder
  * and floats up to the top border (notch) when the field is focused or
- * filled — Google's outlined text-field pattern (48px dense height). Built on the react-aria
- * Input/Label primitives; controlled (`value`/`onChange`).
+ * filled — Google's outlined text-field pattern (48px dense height). Built on the Base UI
+ * Input primitive and a plain `<label>`; controlled (`value`/`onChange`).
  */
 export function TextField({
   label,

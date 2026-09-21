@@ -1,6 +1,6 @@
 # Purpose
 
-Design-system foundation and canonical shared components built on React Aria Components and Tailwind CSS tokens.
+Design-system foundation and canonical shared components built on Base UI and Tailwind CSS tokens.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ The app SHALL provide a shadcn/ui foundation installed by the shadcn CLI using t
 
 ### Requirement: Canonical shared component set
 
-The app SHALL provide a canonical set of reusable components under `src/app/components/ui/` covering every primitive currently in use: `button`, `dialog`, `input`, `label`, `badge`, `checkbox`, and a native `select`, plus a form-field/error convention (re-created as `Field`/`FieldError`/`NativeSelect`, superseding both the attempt's hand-authored versions and the legacy-era `Field`/`inputClass`/`ErrorText`). Each component SHALL be a thin wrapper around a React Aria Components primitive (where one exists) styled with `class-variance-authority` variants and composed via `cn()`, and SHALL accept a consumer `className` that merges with its own classes.
+The app SHALL provide a canonical set of reusable components under `src/app/components/ui/` covering every primitive currently in use: `button`, `dialog`, `input`, `label`, `badge`, and a native `select`, plus a form-field/error convention (re-created as `Field`/`FieldError`/`NativeSelect`, superseding both the attempt's hand-authored versions and the legacy-era `Field`/`inputClass`/`ErrorText`). Each component SHALL be a thin wrapper around a Base UI primitive (where one exists — `label` is a plain `<label>` and `NativeSelect` a plain `<select>`, neither of which needs one) styled with `class-variance-authority` variants and composed via `cn()`, and SHALL accept a consumer `className` that merges with its own classes.
 
 #### Scenario: Button variants and sizes
 
@@ -69,7 +69,7 @@ The app SHALL provide a canonical set of reusable components under `src/app/comp
 
 ### Requirement: Accessible dialogs
 
-Dialogs SHALL be built on React Aria Components (`ModalOverlay`/`Modal`/`Dialog`) and SHALL provide correct accessibility behavior: focus is trapped within the dialog while open, pressing Escape or clicking outside the dialog closes it, the dialog exposes `role="dialog"`, and focus returns to the previously-focused element on close (the app's dialogs are conditionally mounted without a trigger). Modality is conveyed by React Aria's `aria-hidden` on outside content rather than an `aria-modal` attribute (a deliberate react-aria omission for WebKit compatibility); `aria-describedby` passed to the dialog wrapper lands on the `role="dialog"` element. Dialogs SHALL remain controlled via an open-state prop and an `onOpenChange` callback. The close control SHALL use an icon from the preset's icon library (Tabler) rather than a text character.
+Dialogs SHALL be built on Base UI (`Dialog.Root`/`Portal`/`Backdrop`/`Popup`, the bottom sheet being the same primitives restyled as a bottom-pinned panel) and SHALL provide correct accessibility behavior: focus is trapped within the dialog while open, pressing Escape or clicking outside the dialog closes it, the dialog exposes `role="dialog"`, and focus returns to the previously-focused element on close (the app's dialogs are conditionally mounted without a trigger). Modality is conveyed by `aria-hidden` on outside content plus focus guards and a document scroll lock; Base UI does not emit `aria-modal`. `aria-labelledby`/`aria-describedby` are generated from `Dialog.Title`/`Dialog.Description`; an explicit value passed to the dialog wrapper overrides the generated id on the `role="dialog"` element, and the wrapper SHALL omit undefined aria props rather than pass them through, because Base UI's prop merge assigns unconditionally and an explicit `undefined` would erase the generated id and leave the dialog without an accessible name. A dialog rendered inside another dialog's subtree SHALL keep its own scrim: `Dialog.Backdrop` is skipped for nested roots unless `forceRender` is set, and outside-press dismissal only fires on the dialog's own backdrop element. Dialogs SHALL remain controlled via an open-state prop (`open`) and an `onOpenChange` callback. The close control SHALL use an icon from the preset's icon library (Tabler) rather than a text character.
 
 #### Scenario: Escape closes dialog
 

@@ -5,7 +5,7 @@ import { cn } from "@/lib/utils";
 
 /**
  * Field wires its control to the field error: the error id flows to the control
- * via context, so `Input`/`NativeSelect`/`Checkbox` inside a Field carry
+ * via context, so `Input`/`NativeSelect` inside a Field carry
  * `aria-invalid` and `aria-describedby` pointing at the error element. If the
  * control lives outside a Field (e.g. LoginPage inputs), pass
  * `aria-invalid`/`aria-describedby` on it directly — the props win over context.

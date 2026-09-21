@@ -1,9 +1,8 @@
-import type * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
   Button as ButtonPrimitive,
   type ButtonProps as ButtonPrimitiveProps,
-} from "react-aria-components";
+} from "@base-ui/react/button";
 
 import { cn } from "@/lib/utils";
 
@@ -42,13 +41,17 @@ const buttonVariants = cva(
   },
 );
 
+/**
+ * Base UI Button: a real `<button>`, so `disabled`/`type`/`:active` are native.
+ * Compose it into other primitives with the `render` prop, e.g.
+ * `<Button render={<Dialog.Close />} />` or `<Button render={<a href="…" />}>`.
+ */
 function Button({
   className,
   variant = "default",
   size = "default",
   ...props
 }: Omit<ButtonPrimitiveProps, "className"> &
-  React.RefAttributes<HTMLButtonElement> &
   VariantProps<typeof buttonVariants> & {
     className?: string;
   }) {

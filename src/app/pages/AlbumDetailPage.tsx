@@ -311,13 +311,13 @@ function AlbumActionButton({ album }: { album: Album }) {
       );
     case "cancelled":
       return (
-        <Button isDisabled className={cn(PILL, "bg-muted text-muted-foreground")}>
+        <Button disabled className={cn(PILL, "bg-muted text-muted-foreground")}>
           Cancelled
         </Button>
       );
     case "progress":
       return (
-        <Button isDisabled aria-live="polite" className={cn(PILL, "bg-secondary-container text-on-secondary-container")}>
+        <Button disabled aria-live="polite" className={cn(PILL, "bg-secondary-container text-on-secondary-container")}>
           <span className="animate-pulse">Backing up…</span>
         </Button>
       );

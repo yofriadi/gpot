@@ -10,7 +10,7 @@ links traced to them. Runs entirely on Cloudflare free tier: Workers, D1, KV.
 - **API**: Hono on the same Cloudflare Worker (`/api/*`), mounted in `src/index.ts`
 - **DB**: Cloudflare D1 via Drizzle ORM (`src/db/schema.ts`, `migrations/`)
 - **Sessions**: KV (`SESSIONS` binding), 30-day non-rolling sessions
-- **UI**: shadcn/ui components on React Aria Components + Tailwind CSS v4
+- **UI**: shadcn/ui-style components on Base UI + Tailwind CSS v4
   (neutral theme, `src/app/components/ui/`)
 
 ## Setup
@@ -74,7 +74,7 @@ src/
   sessions.ts          KV session create/resolve/destroy
   audit.ts             append-only audit writes
   app/                 TanStack Start app (routes/, pages/, components/, api client)
-  app/components/ui/   shadcn/ui primitives on React Aria (button, dialog, input, label, badge, field)
+  app/components/ui/   shadcn/ui-style primitives on Base UI (button, dialog, input, label, badge, field)
 scripts/seed.mjs       idempotent admin seeding
 migrations/            D1 SQL migrations (drizzle-kit generated)
 ```

@@ -140,9 +140,9 @@ export function AlbumListPage() {
           ))}
       </main>
 
-      <Fab label="Back up a folder" onPress={() => setSheetOpen(true)} />
+      <Fab label="Back up a folder" onClick={() => setSheetOpen(true)} />
 
-      <SubmitSheet isOpen={sheetOpen} onOpenChange={setSheetOpen} onCreated={onCreated} />
+      <SubmitSheet open={sheetOpen} onOpenChange={setSheetOpen} onCreated={onCreated} />
     </div>
   );
 }
@@ -153,11 +153,11 @@ export function AlbumListPage() {
  * inline validation errors keep the sheet open.
  */
 function SubmitSheet({
-  isOpen,
+  open,
   onOpenChange,
   onCreated,
 }: {
-  isOpen: boolean;
+  open: boolean;
   onOpenChange: (open: boolean) => void;
   onCreated: (album: Album) => void;
 }) {
@@ -192,11 +192,11 @@ function SubmitSheet({
 
   return (
     <BottomSheet
-      isOpen={isOpen}
-      onOpenChange={(open) => {
+      open={open}
+      onOpenChange={(nextOpen) => {
         // Dismissing clears any stale submit error before a reopen.
-        if (!open) setError(null);
-        onOpenChange(open);
+        if (!nextOpen) setError(null);
+        onOpenChange(nextOpen);
       }}
       aria-label="Back up a folder"
     >
@@ -241,11 +241,16 @@ function SubmitSheet({
             type="button"
             variant="ghost"
             className="h-10 px-5 text-sm"
-            onPress={() => onOpenChange(false)}
+            onClick={() => {
+              // Match the sheet's own onOpenChange: dismissing clears a stale
+              // submit error so a reopen starts clean.
+              setError(null);
+              onOpenChange(false);
+            }}
           >
             Cancel
           </Button>
-          <Button type="submit" isDisabled={busy} className="h-10 px-6 text-sm">
+          <Button type="submit" disabled={busy} className="h-10 px-6 text-sm">
             {busy ? "Adding…" : "Add"}
           </Button>
         </div>
