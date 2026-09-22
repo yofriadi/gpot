@@ -8,12 +8,27 @@ export const Route = createFileRoute("/")({
 
 function LandingPage() {
   return (
-    <div className="min-h-screen bg-background">
+    // `viewport-fit=cover` is a document-level meta (see `routes/__root.tsx`),
+    // so it applies here too — and this page manages no insets of its own.
+    // Without the padding the footer sits under the home indicator. Resolves to
+    // 0 where `env()` is 0, so desktop is unchanged.
+    //
+    // BOTTOM ONLY, and that is a known limit: in landscape the notch produces
+    // `safe-area-inset-left`/`-right` (44–59px), not bottom, and nothing in this
+    // app consumes those — so the header's `px-4` sits inside the notch inset on
+    // a phone held sideways. Accepted residual, recorded in design D7; the album
+    // portal is the only in-scope surface and it is portrait-first.
+    <div className="min-h-screen bg-background pb-[env(safe-area-inset-bottom)]">
       <header className="border-b border-border">
         <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
           <span className="text-lg font-semibold text-foreground">Photo Backup Portal</span>
           <a
             href="/login"
+            // A button-styled anchor, so it declares a `data-slot` and the base
+            // layer treats it as a control (no text selection, no iOS long-press
+            // callout). Without the attribute the `a[data-slot]` rule skips it
+            // and it stays selectable — see the note above that rule.
+            data-slot="sign-in-link"
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary/80"
           >
             Sign in

@@ -82,7 +82,18 @@ export function TextField({
       <Label
         htmlFor={id}
         className={cn(
-          "pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 rounded px-1 text-sm leading-none font-normal text-muted-foreground transition-all duration-150 select-none",
+          // Named properties, not a blanket all-property transition: the only
+          // things that change as the label floats are its color, its `top`
+          // offset and its font size. `-translate-y-1/2` is constant (the label
+          // is always centered on whatever `top` it currently has), so the list
+          // is knowable statically. `top` and `font-size` DO trigger layout —
+          // naming the properties bounds the work to three known ones instead of
+          // every property on the element; it is not a claim that nothing here
+          // relayouts. The cost is acceptable because the label is a single
+          // absolutely-positioned leaf with `pointer-events-none` and no
+          // dependents. The alternative (`translate` plus a fixed font size)
+          // would change the M3 notch treatment.
+          "pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 rounded px-1 text-sm leading-none font-normal text-muted-foreground transition-[color,top,font-size] duration-(--duration-press) ease-(--ease-out) select-none",
           // Floated: sits on the border as the field title (M3 label-small).
           floated && "top-0 text-xs",
           focused && "text-primary",

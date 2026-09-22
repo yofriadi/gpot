@@ -2,6 +2,8 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { Album } from "../api";
 import { api, ApiError } from "../api";
+import { readAlbums, writeAlbums } from "../albums-cache";
+import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
 
 import { BottomSheet } from "@/components/ui/bottom-sheet";
@@ -57,20 +59,51 @@ function formatStats(stats: NonNullable<Album["stats"]>): string {
 function AlbumCard({
   album,
   className,
+  entering = false,
 }: {
   album: Album;
   className?: string;
+  /**
+   * One-shot entrance for a card that was just created. Never set on a refetch,
+   * a revalidation or back navigation — see `justCreatedId` in `AlbumListPage`.
+   */
+  entering?: boolean;
 }) {
   return (
     <Link
       to="/albums/$id"
       params={{ id: String(album.id) }}
+      // Marks this card as a control rather than a content link, so the base
+      // layer's `a[data-slot]` selection-suppression rule applies to it (see
+      // `index.css`). Not a reduced-motion hook: that block's press reset is
+      // element-level (`a:active`), so it needs no attribute.
+      data-slot="album-card"
+      // Shared element: this card's surface is the "old" half of the container
+      // transform into the detail page's full-bleed hero. The name is
+      // namespaced by album id and must be unique in the document — see
+      // `view-transition.ts`.
+      style={albumSurfaceTransition(album.id)}
       className={cn(
-        "flex min-h-20 w-full flex-col gap-1 p-4 shadow-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/30",
+        // Press feedback begins on touch-down rather than on lift, now that the
+        // platform baseline has removed the browser's tap highlight. `scale` is
+        // named explicitly — Tailwind v4 emits `scale-*` as the independent
+        // `scale` property, so a `transform`-based list would not animate it —
+        // and a scale cannot shift layout, so the group's `gap-1` and the
+        // position-based radii from `grouped-card-list.tsx` are unchanged while
+        // pressed.
+        "flex min-h-20 w-full flex-col gap-1 p-4 shadow-sm outline-none transition-[scale,background-color] duration-(--duration-press) ease-(--ease-out) focus-visible:ring-3 focus-visible:ring-ring/30 active:scale-[0.99]",
+        entering && "animate-album-enter",
         className,
       )}
     >
-      <p className="font-heading text-lg leading-tight font-medium">{album.title}</p>
+      {/* Shared element: the detail page renders the same string in its `h1`,
+          so the title flies and scales from here into the heading. */}
+      <p
+        style={albumTitleTransition(album.id)}
+        className="font-heading text-lg leading-tight font-medium"
+      >
+        {album.title}
+      </p>
       {album.description && (
         <p className="text-sm leading-snug opacity-80 line-clamp-3">
           {album.description}
@@ -86,9 +119,21 @@ function AlbumCard({
 }
 
 export function AlbumListPage() {
-  const [albums, setAlbums] = useState<Album[] | null>(null);
+  // Initialized from the album cache so that returning here from a detail page
+  // renders the cards in the same commit as the navigation. Without this the
+  // list remounts as `null` → `LoadingState`, the view transition snapshots a
+  // spinner, the returning hero has no card to pair with, and the restored
+  // scroll offset lands against an empty page. The fetch below is therefore a
+  // background revalidation, not the first load. See `albums-cache.ts`.
+  const [albums, setAlbums] = useState<Album[] | null>(() => readAlbums());
   const [error, setError] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // Id of an album created during this page lifetime, so its card gets exactly
+  // one entrance animation. Component state on purpose: it resets when the list
+  // remounts, so back navigation — which renders every card from the cache —
+  // never replays the entrance, and neither does a background revalidation
+  // (React keeps the card mounted, so the CSS animation does not restart).
+  const [justCreatedId, setJustCreatedId] = useState<number | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -102,19 +147,37 @@ export function AlbumListPage() {
     void load();
   }, [load]);
 
+  // The single place the cache is written: an effect, so it runs only after
+  // commit and only on the client. Writing at each `setAlbums` call site instead
+  // would (a) risk a write during render if it ever landed inside a state
+  // updater, and (b) force every caller to derive the next array outside React,
+  // which reintroduces stale-closure bugs — see `onCreated` below.
+  useEffect(() => {
+    if (albums !== null) writeAlbums(albums);
+  }, [albums]);
+
   const onCreated = (album: Album) => {
     // The POST returns the same album DTO — prepend it to the list (and a
-    // populated list replaces the failed-load error state).
+    // populated list replaces the failed-load error state). The functional
+    // updater is load-bearing: `SubmitSheet.submit` awaits the POST and then
+    // calls this callback from the render closure it was created in, so a
+    // background revalidation can land in between. Reading `albums` out of that
+    // closure would prepend onto a stale list and drop whatever the
+    // revalidation had just brought in. The cache is updated by the effect
+    // above, after commit.
     setAlbums((prev) => [album, ...(prev ?? [])]);
     setError(null);
+    setJustCreatedId(album.id);
   };
 
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-dvh bg-background">
       <main className="mx-auto w-full max-w-md px-4 pb-28">
         {/* One-handed reachability: title in the top area, first album card
-            begins ≈ 25% of the viewport height. */}
-        <h1 className="pt-[15vh] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
+            begins ≈ 25% of the viewport height. `dvh`, not `vh`: this page has
+            bottom-fixed UI (the FAB), and `vh` is the largest viewport, so it
+            overflows by the height of the collapsed browser chrome. */}
+        <h1 className="pt-[15dvh] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
           Your Shared Album
         </h1>
 
@@ -133,7 +196,11 @@ export function AlbumListPage() {
                 keyOf={(a) => a.id}
                 surfaceOf={(a) => STATUS_SURFACE[a.status]}
                 renderItem={(album, slot) => (
-                  <AlbumCard album={album} className={cn(slot.radiusClass, slot.surfaceClass)} />
+                  <AlbumCard
+                    album={album}
+                    entering={album.id === justCreatedId}
+                    className={cn(slot.radiusClass, slot.surfaceClass)}
+                  />
                 )}
               />
             </section>

@@ -11,7 +11,18 @@ links traced to them. Runs entirely on Cloudflare free tier: Workers, D1, KV.
 - **DB**: Cloudflare D1 via Drizzle ORM (`src/db/schema.ts`, `migrations/`)
 - **Sessions**: KV (`SESSIONS` binding), 30-day non-rolling sessions
 - **UI**: shadcn/ui-style components on Base UI + Tailwind CSS v4
-  (neutral theme, `src/app/components/ui/`)
+  (neutral theme, `src/app/components/ui/`). The bottom sheet is a Base UI
+  `Drawer` with real drag-to-dismiss, not a restyled `Dialog`. Motion has one
+  token system — every duration and easing curve in `src/app` comes from the
+  scale in `src/app/index.css`. The sole off-scale exception is the retained
+  `animate-pulse` utility — the backup status loop and the loading-state
+  illustration; a zero-length transition that suppresses easing
+  while a drag gesture is live is also permitted, but that is not a duration
+  choice. Transitions name their properties rather than using a
+  blanket all-property transition, and one `prefers-reduced-motion` policy
+  degrades motion rather than removing feedback.
+  List ↔ album-detail navigation animates through the native View Transitions
+  API, driven by the router (`src/app/router.tsx`).
 
 ## Setup
 

@@ -1,4 +1,5 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
+import { clearAlbums } from "../albums-cache";
 import { LoginPage } from "../pages/LoginPage";
 import { resolveRouteMe } from "../route-auth";
 
@@ -18,6 +19,14 @@ export const Route = createFileRoute("/login")({
 function LoginRoute() {
   const navigate = useNavigate();
   return (
-    <LoginPage onLogin={(me) => navigate({ to: me.role === "admin" ? "/admin" : "/dashboard" })} />
+    <LoginPage
+      onLogin={(me) => {
+        // Session boundary: clear any album cache left over from a previous
+        // customer before the new list renders. This is an event handler, so it
+        // is already client-only and needs no SSR guard.
+        clearAlbums();
+        navigate({ to: me.role === "admin" ? "/admin" : "/dashboard" });
+      }}
+    />
   );
 }

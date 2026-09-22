@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { Album } from "../api";
 import { api } from "../api";
+import { readAlbums, writeAlbums } from "../albums-cache";
+import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ScrollRegion } from "@/components/ui/scroll-region";
@@ -14,57 +16,126 @@ import { monthYearLabel } from "@/components/ui/sticky-month-header";
  * status-as-action button. No back/close control in v1 (browser back
  * suffices).
  *
- * Data is fetched client-side (`api.mySources()`, like every customer page)
- * and the album selected by numeric id: a non-numeric, unknown, or
- * foreign-owned id renders not-found without revealing existence.
+ * Data is read synchronously from the client-side album cache and revalidated
+ * in the background (`api.mySources()`, like every customer page), so arriving
+ * here from the list renders real content in the same commit as the navigation
+ * — a view transition snapshots the committed DOM, so a `LoadingState` here is
+ * what would animate. The album is selected by numeric id: a non-numeric,
+ * unknown, or foreign-owned id renders not-found without revealing existence.
  */
 export function AlbumDetailPage({ id }: { id: string }) {
-  const [albums, setAlbums] = useState<Album[] | null>(null);
+  // See `albums-cache.ts`: the cache is navigation continuity, not a source of
+  // truth, and the fetch below still runs as a background revalidation.
+  const [albums, setAlbums] = useState<Album[] | null>(() => readAlbums());
   const [error, setError] = useState<string | null>(null);
+  // Whether the first background revalidation has settled. Needed because a
+  // NON-EMPTY cache that lacks this id must not render not-found immediately:
+  // the album may have been created on another device, or the cache may be from
+  // an earlier session. Small integer ids collide easily, and showing not-found
+  // then swapping to content is worse than a spinner.
+  const [revalidated, setRevalidated] = useState(false);
 
   const load = useCallback(() => {
     setError(null);
+    // Reset alongside the error. Without this, a Retry from the "warm cache
+    // lacks this id and the fetch failed" state falls straight through to the
+    // not-found view: `revalidated` is still true from the attempt that failed
+    // and `error` was just cleared, so neither the loading guard nor the error
+    // branch catches the render, and an unconfirmed not-found is asserted while
+    // the retry is still in flight.
+    setRevalidated(false);
     return api
       .mySources()
       .then((res) => setAlbums(res.sources))
-      .catch(() => setError("Could not load this album"));
+      .catch(() => setError("Could not load this album"))
+      .finally(() => setRevalidated(true));
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
 
+  // The single place the cache is written: an effect, so it runs only after
+  // commit and only on the client. Never inside a state updater, which can run
+  // during render.
+  useEffect(() => {
+    if (albums !== null) writeAlbums(albums);
+  }, [albums]);
+
   // Strict decimal ids only — Number("1e3")/Number(" 12 ") would otherwise
   // pass; any non-conforming id is rejected without waiting for data.
   const numericId = /^\d+$/.test(id) ? Number(id) : NaN;
   if (!Number.isInteger(numericId) || numericId <= 0) return <NotFoundView />;
 
-  if (error) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-background">
-        <ErrorState message={error} onRetry={() => void load()} />
-      </div>
-    );
-  }
+  const retry = () => void load();
+
+  // Cold load with an empty cache: the error state with retry, or the loading
+  // state — exactly as before this change. The error branch is gated on
+  // `albums === null` on purpose. Now that the state is cache-initialized, an
+  // unguarded `if (error)` would let one transient revalidation failure replace
+  // already-rendered content with a full-page error; the list page guards the
+  // same way. Revalidation therefore never flashes a loading state over
+  // content, because `albums` stays non-null throughout.
   if (albums === null) {
     return (
-      <div className="grid min-h-screen place-items-center bg-background">
-        <LoadingState message="Loading album…" />
-      </div>
+      <StateFrame>
+        {error ? (
+          <ErrorState message={error} onRetry={retry} />
+        ) : (
+          <LoadingState message="Loading album…" />
+        )}
+      </StateFrame>
     );
   }
 
   // Unknown or foreign id → the same not-found view (no existence leak).
   const album = albums.find((a) => a.id === numericId);
-  if (!album) return <NotFoundView />;
+  if (!album) {
+    // Stale cache without this id: hold the loading state until the first
+    // revalidation settles rather than asserting a not-found we have not
+    // confirmed.
+    if (!revalidated) {
+      return (
+        <StateFrame>
+          <LoadingState message="Loading album…" />
+        </StateFrame>
+      );
+    }
+    // The revalidation failed and the cache has nothing for this id, so "not
+    // yours" and "could not check" are indistinguishable — offer a retry rather
+    // than a not-found view the data does not support.
+    if (error) {
+      return (
+        <StateFrame>
+          <ErrorState message={error} onRetry={retry} />
+        </StateFrame>
+      );
+    }
+    return <NotFoundView />;
+  }
 
   return <AlbumDetailView album={album} />;
 }
 
-/** Mirrors the router's root not-found presentation. */
+/**
+ * Centered full-viewport frame for the loading and error states. These keep
+ * `min-h-screen` rather than `dvh` deliberately: none of them has bottom-fixed
+ * UI, so the largest-viewport unit is the correct one there. The bottom inset is
+ * here because `viewport-fit=cover` is document-level and this frame manages no
+ * insets of its own — same reasoning as the four page roots.
+ */
+function StateFrame({ children }: { children: ReactNode }) {
+  return (
+    <div className="grid min-h-screen place-items-center bg-background pb-[env(safe-area-inset-bottom)]">
+      {children}
+    </div>
+  );
+}
+
+/** Mirrors the router's root not-found presentation, inset padding included. */
 function NotFoundView() {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/40 text-muted-foreground">
+    <div className="flex min-h-screen items-center justify-center bg-muted/40 pb-[env(safe-area-inset-bottom)] text-muted-foreground">
       Not found.
     </div>
   );
@@ -120,6 +191,13 @@ function AlbumIllustration({ id }: { id: number }) {
       aria-hidden="true"
       viewBox="0 0 100 70"
       preserveAspectRatio="xMidYMid slice"
+      // Shared element: the "new" half of the container transform from the
+      // tapped album card. The name is namespaced by album id and must be
+      // unique in the document — see `view-transition.ts`. Scaling the group
+      // scales the rendered bitmap, so the artwork does not re-rasterize
+      // crisply until the transition ends; acceptable for a decorative
+      // illustration, and the reason the title is its own pair.
+      style={albumSurfaceTransition(id)}
       className="h-[38dvh] w-full shrink-0"
     >
       <rect x="0" y="0" width="100" height="70" className={cn(background)} />
@@ -293,7 +371,23 @@ function AlbumActionButton({ album }: { album: Album }) {
           href={action.url}
           target="_blank"
           rel="noopener noreferrer"
-          className={cn(PILL, "bg-primary text-primary-foreground shadow-lg transition-transform active:scale-95")}
+          // Marks this anchor as a control rather than a content link: the base
+          // layer's `user-select: none` / `-webkit-touch-callout: none` rule
+          // selects `a[data-slot]`, so the admin tables' links stay selectable
+          // and keep iOS's long-press "Copy Link", while this pill does not.
+          data-slot="album-action-link"
+          // `active:translate-y-px`, not `scale-95`. The three `Button` variants
+          // of this control already inherit the 1px press nudge from
+          // `button.tsx`, and a 5% scale on a pill this wide reads as a large
+          // jump rather than as feedback. All four states therefore share one
+          // idiom, and only this raw `<a>` needed changing — the Buttons need
+          // nothing, the nudge being in their base. `transition-transform`
+          // covers it: Tailwind v4 expands that utility to
+          // `transform, translate, scale, rotate`.
+          className={cn(
+            PILL,
+            "bg-primary text-primary-foreground shadow-lg transition-transform duration-(--duration-press) ease-(--ease-out) active:translate-y-px",
+          )}
         >
           Open in Google Photos
         </a>
@@ -317,7 +411,18 @@ function AlbumActionButton({ album }: { album: Album }) {
       );
     case "progress":
       return (
-        <Button disabled aria-live="polite" className={cn(PILL, "bg-secondary-container text-on-secondary-container")}>
+        <Button
+          disabled
+          aria-live="polite"
+          className={cn(PILL, "bg-secondary-container text-on-secondary-container")}
+        >
+          {/* DECISION (task 7.3): the 2s pulse is KEPT. It is the only signal
+              that a backup is still in progress — the button is disabled and
+              its label is static — so removing it would leave this state with
+              no cue at all. A slow looping oscillation is a vestibular trigger,
+              so the single reduced-motion policy in `index.css` neutralizes
+              `.animate-pulse` outright rather than shortening it; the label and
+              the muted container color still convey the state. */}
           <span className="animate-pulse">Backing up…</span>
         </Button>
       );
@@ -343,7 +448,12 @@ function AlbumDetailView({ album }: { album: Album }) {
             </p>
           )}
         </div>
-        <h1 className="pt-1 font-heading text-2xl font-semibold text-foreground">
+        {/* Shared element: the "new" half of the title morph from the album
+            card. Same id-namespaced naming convention as the card side. */}
+        <h1
+          style={albumTitleTransition(album.id)}
+          className="pt-1 font-heading text-2xl font-semibold text-foreground"
+        >
           {album.title}
         </h1>
         {album.description && (
@@ -366,7 +476,9 @@ function AlbumDetailView({ album }: { album: Album }) {
         <PriceBreakdown album={album} />
       </ScrollRegion>
 
-      <div className="flex shrink-0 justify-center px-6 py-4">
+      {/* Safe-area bottom padding clears the home indicator now that
+          `viewport-fit=cover` is set; `pt-4` keeps the previous top gap. */}
+      <div className="flex shrink-0 justify-center px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <AlbumActionButton album={album} />
       </div>
     </div>

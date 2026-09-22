@@ -79,7 +79,12 @@ export function LoginPage({ onLogin }: Props) {
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4">
+    // `viewport-fit=cover` is a document-level meta (see `routes/__root.tsx`),
+    // so it applies here too — and this page manages no insets of its own. The
+    // card is vertically centred, so the padding lifts it clear of the home
+    // indicator rather than leaving it optically low. Resolves to 0 where
+    // `env()` is 0, so desktop is unchanged.
+    <div className="flex min-h-screen items-center justify-center bg-muted/40 px-4 pb-[env(safe-area-inset-bottom)]">
       <form
         onSubmit={step === "code" ? verify : submitEmail}
         className="w-full max-w-sm space-y-4 rounded-xl border border-border bg-card p-6 shadow-sm"

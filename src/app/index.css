@@ -1,8 +1,33 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/inter";
 @import "@fontsource-variable/figtree";
+
+/* Tailwind's automatic content detection scans every non-gitignored file in the
+   project, and this repo keeps Markdown that quotes class names in order to
+   explain what NOT to write — the OpenSpec change documents, and the animation
+   standards under `.agents/skills/`. Those prose strings were being compiled
+   into the production stylesheet: a shipped blanket all-property transition,
+   bare numeric duration utilities, and — worst — a usable `ease-in` utility
+   backed by one of the stock curves this codebase's motion standard rejects.
+   All of it invisible to task 3.6's `grep src/app` invariant, because none of
+   the strings live under `src/`.
+
+   So detection is turned OFF above and pointed at real source here, rather than
+   blocklisting directories one at a time: an allowlist cannot regress when
+   somebody adds another prose directory. `src/` holds only `.ts`, `.tsx` and
+   `.css`, and there is no HTML entry point anywhere outside `dist/`, so this
+   glob is complete.
+
+   The flip side is worth knowing, and it is asymmetric — verified by probe,
+   not assumed. The oxide scanner strips comments from `.css` files but NOT from
+   `.ts`/`.tsx`, so a utility named in a component comment IS a real candidate
+   and does get compiled into production CSS, while one named in a comment in
+   this file does not. That is why the component comments describe forbidden
+   utilities in prose instead of naming them, and why the comments here may name
+   them freely — line 12 above does, and generates nothing. */
+@source "../**/*.{ts,tsx,css}";
 
 /*
  * Material Design 3 theme (static, build-time — zero runtime JS).
@@ -171,6 +196,50 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+
+  /* Motion tokens (ui-components spec, "Motion foundation tokens") — the one
+     set every animation and transition in `src/app` consumes. Registering them
+     in `@theme` is what puts the variables in the cascade; the `utility-(var)`
+     shorthand used in components does not depend on that registration, but the
+     cascade does. Tailwind v4 tree-shakes unreferenced theme variables, so
+     each token below is referenced by at least one utility or raw-CSS rule.
+
+    DELIBERATE OVERRIDE: Tailwind v4's default theme already defines its own
+   `--ease-out` and `--ease-in-out`, so the two below redefine those stock
+   curve utility names app-wide. That is intended — the built-in curves are too
+   weak for UI motion — and it was a no-op when added, because no file in
+   `src/app` used those utilities by name.
+     If overriding the stock names ever stops being acceptable, rename these to
+     `--ease-ui-out`/`--ease-ui-in-out` instead. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  /* Byte-identical to `TRANSITIONS.EASE` in vaul's constants and to the curve
+     Base UI uses in its own drawer examples: the sheet's travel curve. */
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Five steps, not four: `--duration-fast` and `--duration-ui` give the 100ms
+     and 200ms literals already in the codebase a home on the scale, and
+     anything off the scale is an ad-hoc duration. Nothing lands above 500ms. */
+  --duration-fast: 100ms;
+  --duration-press: 120ms;
+  --duration-ui: 200ms;
+  --duration-page: 350ms;
+  --duration-sheet: 450ms;
+
+  /* The new-album card entrance (task 7.4). Registered here rather than
+     hand-written in a component so that it takes both its duration and its
+     curve from the scale above — and so the `animate-album-enter` utility that
+     `AlbumListPage` applies actually exists: Tailwind generates `animate-*`
+     utilities from this namespace, and the matching `@keyframes album-enter`
+     lives further down this file. The reduced-motion block neutralizes it by
+     class name. */
+  /* `backwards`, not `both`: `both` would retain the final keyframe's
+     `translate: 0 0` on that card for as long as the list stays mounted, and a
+     non-`none` individual transform property establishes a stacking context and
+     a containing block — so one card would paint differently from its siblings
+     forever. `backwards` covers the pre-start frame without keeping the end
+     state; the card's resting `opacity`/`translate` are already `1`/`none`. */
+  --animate-album-enter: album-enter var(--duration-ui) var(--ease-out) backwards;
 }
 
 @layer base {
@@ -186,5 +255,288 @@
   }
   html {
     @apply font-sans;
+    /* Mobile platform baseline: no gray tap flash competing with the
+       components' own `:active` states, and no landscape font inflation. */
+    -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+  }
+  /* Pull-to-refresh would reload the SSR page mid-drag. `-y` ONLY: the
+     two-axis shorthand would also set `overscroll-behavior-x: none`, which is
+     how a page suppresses the browser's own swipe-back gesture — and the
+     album-portal spec requires the iOS edge swipe and the Android back gesture
+     to keep working and to receive the back-direction transition. The inner
+     scrollers (the sheet popup, `ScrollRegion`) already use
+     `overscroll-contain`, so nothing here needs `contain`. */
+  html,
+  body {
+    overscroll-behavior-y: none;
+  }
+  /* `touch-action: manipulation` is safe on every interactive element: it only
+     drops the double-tap-zoom wait, which is never a useful affordance on a
+     control, and pinch-zoom still works. */
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+  /* Selection suppression is deliberately narrower. An `<a>` counts as a
+     control only when it declares a `data-slot` — how this codebase marks a
+     component — so the album card and the detail page's "Open in Google Photos"
+     pill are non-selectable, while the admin tables' content links stay
+     selectable and keep iOS's long-press "Copy Link" menu. Those links carry
+     source titles an admin may legitimately want to copy, and a blanket rule
+     here would strip the affordance from a page this change does not own.
+     Both sit in `@layer base`, so a `select-text` utility still wins. */
+  button,
+  [role="button"],
+  a[data-slot] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * List ↔ detail view transitions (album-portal spec).
+ *
+ * The router drives `document.startViewTransition` — see `router.tsx` for the
+ * direction types and the feature gates. This is the styling half. Two element
+ * pairs carry the morph (the card surface into the detail hero, the card title
+ * into the detail heading); their names live in `view-transition.ts`.
+ *
+ * Unlayered, and above the reduced-motion block, so that block wins every tie
+ * on specificity. Neither half is inside `@layer base`: unlayered declarations
+ * outrank Tailwind's layers, which is what lets the motion policy override the
+ * component utilities it neutralizes.
+ * ------------------------------------------------------------------------- */
+
+/* The shared-element pair. Styled through `view-transition-class`, not a name
+   pattern: `<pt-name-selector>` accepts only `*` or a full `<custom-ident>`, so
+   `::view-transition-old(album-*)` would fail to parse and be dropped silently.
+   `.album-shared` is also named explicitly in the reduced-motion block below,
+   because this rule is more specific than that block's `*` selector. */
+::view-transition-group(.album-shared) {
+  animation-duration: var(--duration-page);
+  animation-timing-function: var(--ease-in-out);
+}
+/* No `::view-transition-old/new(.album-shared)` rule: the default cross-fade
+   inside the group is what makes the container transform read as one surface
+   changing shape rather than two elements swapping. */
+
+/* Everything else on the page: a cross-fade plus a small direction-aware
+   translate, so forward and back read as the same path in opposite directions.
+
+   Support gate worth recording rather than rediscovering on a device: the
+   router only passes transition *types* when
+   `CSS.supports('selector(:active-view-transition-type(a))')`. On Chrome/Edge
+   111–124 and Safari/iOS 18.0–18.1 the transition still runs but carries no
+   type, so the four directional rules below never match and forward and back
+   look identical. Accepted degradation — not a bug to chase. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: var(--duration-page);
+  animation-timing-function: var(--ease-in-out);
+  animation-fill-mode: both;
+}
+::view-transition-old(root) {
+  animation-name: vt-root-fade-out;
+}
+::view-transition-new(root) {
+  animation-name: vt-root-fade-in;
+}
+:root:active-view-transition-type(forward)::view-transition-old(root) {
+  animation-name: vt-root-out-forward;
+}
+:root:active-view-transition-type(forward)::view-transition-new(root) {
+  animation-name: vt-root-in-forward;
+}
+:root:active-view-transition-type(back)::view-transition-old(root) {
+  animation-name: vt-root-out-back;
+}
+:root:active-view-transition-type(back)::view-transition-new(root) {
+  animation-name: vt-root-in-back;
+}
+
+@keyframes vt-root-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes vt-root-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes vt-root-out-forward {
+  to {
+    opacity: 0;
+    translate: 0 -12px;
+  }
+}
+@keyframes vt-root-in-forward {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+@keyframes vt-root-out-back {
+  to {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+@keyframes vt-root-in-back {
+  from {
+    opacity: 0;
+    translate: 0 -12px;
+  }
+}
+
+/* The FAB is `position: fixed`, so it would be baked into BOTH snapshots and
+   slide along with the page content under the directional translate above —
+   wrong for chrome that is supposed to stay put. `fab.tsx` documents
+   `view-transition-name: none` as the invariant; this rule is the mechanism
+   that actually enforces it.
+
+   The narrowed `transition-property` is load-bearing, not tidiness. `fab.tsx`
+   lists `opacity` among its transitioned properties so the FAB fades back in
+   when this rule stops matching at the end of a back transition. But CSS
+   Transitions reads `transition-property` from the AFTER-change style, and
+   `:active-view-transition` already matches at the style recalc that precedes
+   the old-state capture — so were `opacity` transitioned at that moment, the
+   FAB would begin a 1→0 fade and still be opaque in the captured snapshot,
+   defeating this rule on every forward navigation. Excluding it here makes the
+   hide instantaneous, while the later reveal — governed by the component's own
+   list once this rule stops matching — still fades. This block is unlayered, so
+   it outranks the utilities-layer `transition-property` it narrows. */
+:root:active-view-transition [data-slot="fab"] {
+  opacity: 0;
+  transition-property: box-shadow, scale;
+}
+
+/* New-album card entrance: one short opacity fade plus an 8px rise, fired on
+   first mount only (see `justCreatedId` in `AlbumListPage`). This is the flow's
+   one delight-budget moment, so it stays small and takes both its duration and
+   its curve from the token scale. `backwards` fill — see the note on
+   `--animate-album-enter` above for why not `both` — so the card never paints
+   at full opacity in the frame before the animation starts. Neutralized by the
+   reduced-motion block below. */
+@keyframes album-enter {
+  from {
+    opacity: 0;
+    translate: 0 8px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+ * Reduced motion — ONE policy for the whole app (design D6).
+ *
+ * Deliberately unlayered and last in this file: unlayered declarations outrank
+ * everything inside Tailwind's `base`/`utilities` layers, so this block wins
+ * over the component utilities it neutralizes without needing `!important`.
+ *
+ * What it removes is *movement*, not feedback: slides, scales and container
+ * transforms become short opacity changes. What it keeps is direct
+ * manipulation — dragging the sheet still follows the finger, because a drag
+ * is an input rather than an animation; only its release transition shortens.
+ *
+ * Some selectors forward-reference hooks defined elsewhere:
+ * `[data-slot="bottom-sheet"]` / `-overlay` (components/ui/bottom-sheet.tsx),
+ * `.animate-album-enter` (pages/AlbumListPage.tsx),
+ * `.album-shared` and the `vt-root-*` keyframes (view-transition section above).
+ * ------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  /* View transitions: a near-zero group duration kills the container transform
+     (the shared-element morph) while keeping the old→new swap coherent — a `0s`
+     duration would skip the fill and let both snapshots flash. `.album-shared`
+     is listed explicitly because its own rule is more specific than `*` and
+     would otherwise win on specificity. */
+  ::view-transition-group(*),
+  ::view-transition-group(.album-shared) {
+    animation-duration: 1ms;
+    animation-timing-function: linear;
+  }
+  /* The root pair becomes a short cross-fade: the direction-independent
+     keyframes, no translate, a fraction of the page duration. Note the
+     pseudo-element attaches directly to the root element — a descendant
+     combinator here is not the documented form. */
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: var(--duration-fast);
+    animation-timing-function: linear;
+  }
+  :root:active-view-transition-type(forward)::view-transition-old(root),
+  :root:active-view-transition-type(back)::view-transition-old(root) {
+    animation-name: vt-root-fade-out;
+  }
+  :root:active-view-transition-type(forward)::view-transition-new(root),
+  :root:active-view-transition-type(back)::view-transition-new(root) {
+    animation-name: vt-root-fade-in;
+  }
+
+  /* Bottom sheet: the off-screen slide becomes an opacity fade. The resting
+     transform is NOT reset — `--drawer-swipe-movement-y` is the live drag
+     position, and keeping it means a swipe dismissal still releases from where
+     the finger left the sheet instead of snapping back first. */
+  [data-slot="bottom-sheet"] {
+    transition-property: transform, opacity;
+    transition-duration: var(--duration-ui);
+  }
+  [data-slot="bottom-sheet"][data-starting-style],
+  [data-slot="bottom-sheet"][data-ending-style] {
+    transform: translateY(var(--drawer-swipe-movement-y, 0px));
+    opacity: 0;
+  }
+  /* `:not([data-swiping])` is load-bearing. This block is unlayered, so it
+     outranks the utilities layer regardless of specificity — including the
+     Backdrop's zero-length `data-swiping` transition, which is what keeps the
+     scrim glued to the finger. Without the negation, reduced motion would make
+     the scrim ease 200ms *behind* a live drag, and the policy is explicit that
+     dragging is direct manipulation and only the RELEASE is shortened. The
+     Popup needs no such guard: Base UI sets `transition: none` inline on it
+     while swiping (`useSwipeDismiss.mjs:194`), and an inline style beats
+     unlayered CSS. The Backdrop gets no inline transition, so it needs this. */
+  [data-slot="bottom-sheet-overlay"]:not([data-swiping]) {
+    transition-duration: var(--duration-ui);
+  }
+
+  /* Press feedback: drop the scale and the nudge, keep the color change.
+     Tailwind v4 emits `scale-*` / `translate-y-*` as the independent `scale`
+     and `translate` properties, so those are what get reset. These selectors
+     are element-level rather than `data-slot`-level so that a future
+     button-styled anchor which forgets the attribute is still covered; today
+     the detail page's raw `<a>` pill and the admin share-link anchor both carry
+     one. Resetting a property an element never sets is a no-op, and because
+     this block is unlayered it outranks the `utilities` layer even at this
+     lower specificity. */
+  button:active,
+  a:active,
+  [role="button"]:active {
+    scale: none;
+    translate: none;
+  }
+
+  /* The admin dialogs' `zoom-in-95` / `zoom-out-95` are scales too, and the
+     spec requires transform-based movement — slides, scales, container
+     transforms — to be replaced by a cross-fade or removed. tw-animate-css
+     reads these two variables when it builds its `enter`/`exit` keyframes and
+     defaults both to 1, so setting them here drops the zoom and keeps the
+     existing `fade-in-0`/`fade-out-0` with no extra rules. */
+  [data-slot="dialog-content"] {
+    --tw-enter-scale: 1;
+    --tw-exit-scale: 1;
+  }
+
+  /* The two animations that do not come from the token scale: the "Backing
+     up…" status loop (a slow 2s oscillation is a vestibular trigger) and the
+     new-album card entrance. Both are neutralized rather than shortened — the
+     state each signals is already carried by text and color. */
+  .animate-pulse,
+  .animate-album-enter {
+    animation: none;
   }
 }

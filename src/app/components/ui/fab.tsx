@@ -31,7 +31,34 @@ export function Fab({
       data-slot="fab"
       aria-label={label}
       className={cn(
-        "fixed right-4 bottom-4 z-40 grid size-18 place-items-center rounded-[22px] bg-tertiary-container text-on-tertiary-container shadow-lg outline-none transition-all select-none hover:shadow-xl focus-visible:ring-3 focus-visible:ring-ring/30 active:scale-95",
+        // `bottom-[max(1rem,env(safe-area-inset-bottom))]` clears the home
+        // indicator once `viewport-fit=cover` lands (see `routes/__root.tsx`);
+        // where `env()` is 0 it resolves to the previous `bottom-4`.
+        // `[view-transition-name:none]` STATES the invariant — the FAB must not
+        // form a named group — but it is not the mechanism: `none` is the
+        // property's initial value, nothing else names this element, and the
+        // property does not inherit, so the declaration is a documented no-op.
+        // What actually keeps the FAB out of the transition is
+        // `:root:active-view-transition [data-slot="fab"] { opacity: 0 }` in
+        // `index.css`; without it this `position: fixed` element would be baked
+        // into BOTH root snapshots and slide with the page content, which the
+        // album-portal spec forbids for fixed chrome.
+        //
+        // IF THE DEVICE PASS FINDS THE FAB SMEARED: whether
+        // `:active-view-transition` matches at old-state capture time is
+        // implementation-timing dependent. The timing-independent alternative is
+        // the opposite of this — give the FAB its OWN `view-transition-name`, so
+        // it forms a group whose old and new rects are identical (it is `fixed`,
+        // so it cannot move) and it holds still while the root animates
+        // underneath. That trades a hide for a cross-fade on mount/unmount, and
+        // is a design change, so it is not taken preemptively.
+        // `scale`, not `transform`: Tailwind v4 emits `scale-95` as the
+        // independent `scale` property, so naming `transform` would leave the
+        // press scale unanimated. `opacity` is in the list only so the FAB fades
+        // back in when `:active-view-transition` stops matching at the end of a
+        // back transition — otherwise it is the one element that snaps while
+        // everything else settles.
+        "fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-40 [view-transition-name:none] grid size-18 place-items-center rounded-[22px] bg-tertiary-container text-on-tertiary-container shadow-lg outline-none transition-[box-shadow,scale,opacity] duration-(--duration-press) ease-(--ease-out) select-none hover:shadow-xl focus-visible:ring-3 focus-visible:ring-ring/30 active:scale-95",
         className,
       )}
       {...props}

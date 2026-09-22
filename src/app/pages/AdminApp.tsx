@@ -43,7 +43,11 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
   const [tab, setTab] = useState<Tab>("links");
 
   return (
-    <div className="min-h-screen bg-muted/40">
+    // `viewport-fit=cover` is a document-level meta (see `routes/__root.tsx`),
+    // so it applies here too — and this page manages no insets of its own. The
+    // padding keeps the last audit row and the "Load more links" control off the
+    // home indicator. Resolves to 0 where `env()` is 0, so desktop is unchanged.
+    <div className="min-h-screen bg-muted/40 pb-[env(safe-area-inset-bottom)]">
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
           <h1 className="text-lg font-semibold text-foreground">Photo Backup Portal — Admin</h1>
@@ -527,6 +531,13 @@ function LinksTab({
                             href={s.url}
                             target="_blank"
                             rel="noopener noreferrer"
+                            // A button-styled anchor, so it declares a
+                            // `data-slot` and the base layer treats it as a
+                            // control. This is the exact analogue of the album
+                            // detail page's "Open in Google Photos" pill;
+                            // without the attribute the two identical controls
+                            // would be treated oppositely by `a[data-slot]`.
+                            data-slot="admin-share-link"
                             className={buttonVariants({ variant: "outline" })}
                           >
                             Open in Google Photos
