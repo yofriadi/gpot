@@ -50,7 +50,7 @@ The component set SHALL include a grouped card list in which cards within a grou
 
 ### Requirement: M3 FAB and modal bottom sheet
 
-The component set SHALL include a floating action button (72dp, squircle shape, centered icon) for bottom-right docked primary actions, and a modal bottom sheet component (rounded top corners, centered drag handle, dimmed scrim) built on the existing shadcn Dialog / react-aria primitives, suitable for containing the album submission form.
+The component set SHALL include a floating action button (72dp, squircle shape, centered icon) for bottom-right docked primary actions, and a modal bottom sheet component (rounded top corners, centered drag handle, dimmed scrim) built on the Base UI primitives the repo already wraps, suitable for containing the album submission form. The sheet's gesture behavior — swipe-to-dismiss, 1:1 drag tracking, backdrop fade, and the split between the positioning container and the scroller — is specified by the "Draggable bottom sheet" requirement in the `add-fluid-mobile-motion` change (Base UI `Drawer`), which supersedes the `Dialog`-based restyling described here.
 
 #### Scenario: FAB opens the sheet
 
