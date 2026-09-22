@@ -9,11 +9,14 @@
 // - audit atomicity and no-op suppression
 // - DB invariants (triggers) for link type/status/reference rules
 // - cancelled-filter semantics + cursor pagination
+// - album feed DTO: derived status, latest-issued-quote stats/breakdown,
+//   cancelled albums kept (price data, no share links), POST symmetry
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { SELF } from "./env";
 import { env } from "cloudflare:test";
 import { loginViaApi, requestLoginCode, latestLoginCode } from "./login-helper";
+import { stamp } from "../src/billing/time";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -31,6 +34,106 @@ async function login(email: string) {
 
 async function json(res: Response) {
   return (await res.json()) as Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------------------
+// Album feed DTO helpers (openspec redesign-customer-album-portal task 1.6)
+// ---------------------------------------------------------------------------
+
+/** The album DTO returned by both GET and POST /api/me/sources. */
+interface AlbumDto {
+  id: number;
+  title: string;
+  description: string | null;
+  createdAt: string;
+  status: "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+  shareLinks: { id: number; title: string; url: string }[];
+  stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
+  breakdown: Record<string, unknown> | null;
+}
+
+async function myAlbums(cookie: string): Promise<AlbumDto[]> {
+  const res = await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie } });
+  expect(res.status).toBe(200);
+  return (await json(res)).sources as AlbumDto[];
+}
+
+const QUOTE_T0 = Date.UTC(2026, 0, 1);
+/** `issued_at` stamps an hour apart, so quote ordering is unambiguous. */
+const atHour = (hour: number) => stamp(QUOTE_T0 + hour * 3_600_000);
+
+/** A frozen v2 item breakdown — the shape every current issue path writes. */
+const V2_BREAKDOWN = JSON.stringify({
+  v: 2,
+  photos: [2, 1, 0],
+  videos: [0, 1, 0],
+  videoMinutes: [0, 4, 0],
+  videoDurationIdr: [0, 4800, 0],
+  videoChargedIdr: [0, 4800, 0],
+  videoCeilingBound: 0,
+  bytesBrackets: [10, 5, 0, 0],
+  rateCard: {
+    photoBucket1Idr: 1000,
+    photoBucket2Idr: 2000,
+    photoBucket3Idr: 3000,
+    videoPerMinuteIdr: 1200,
+    fixedJobFeeIdr: 0,
+    videoCeilingPerGbIdr: 3000,
+    bytesFreeGb: 0,
+    bytesBracket1Gb: 30,
+    bytesBracket2Gb: 100,
+    bytesBracket3Gb: 400,
+    bytesRate1Idr: 6000,
+    bytesRate2Idr: 3000,
+    bytesRate3Idr: 2000,
+    bytesRate4Idr: 750,
+  },
+});
+
+/** A v1-era breakdown: quantities frozen, per-item charges never recorded. */
+const V1_BREAKDOWN = JSON.stringify({
+  v: 1,
+  photos: [1, 0, 0],
+  videos: [0, 0, 0],
+  videoMinutes: [0, 0, 0],
+  videoCeilingBound: 0,
+  bytesBrackets: [0, 0, 0, 0],
+});
+
+/**
+ * Inserts a quote row directly. The album feed only READS frozen quote values;
+ * the pricing and issue pipeline that writes them is covered by the billing
+ * tests. `issuedAt: null` models a draft that was never issued.
+ */
+async function seedQuote(q: {
+  sourceId: number;
+  status: "draft" | "issued" | "paid" | "stale" | "void";
+  issuedAt: string | null;
+  photoCount?: number;
+  videoCount?: number;
+  amountIdr?: number;
+  breakdown?: string | null;
+}): Promise<number> {
+  const card = await env.DB.prepare("SELECT MAX(version) AS v FROM rate_cards").first<{
+    v: number;
+  }>();
+  const res = await env.DB.prepare(
+    `INSERT INTO quotes (source_link_id, rate_card_version, photo_count, video_count,
+       bytes, amount_idr, status, issued_at, item_breakdown_json)
+     VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)`,
+  )
+    .bind(
+      q.sourceId,
+      card!.v,
+      q.photoCount ?? 0,
+      q.videoCount ?? 0,
+      q.amountIdr ?? 0,
+      q.status,
+      q.issuedAt,
+      q.breakdown ?? null,
+    )
+    .run();
+  return Number(res.meta.last_row_id);
 }
 
 let admin: { cookie: string; role: string; email: string; id: number };
@@ -633,12 +736,14 @@ describe("customer portal scoping", () => {
       body: JSON.stringify({
         url: `https://drive.google.com/f/${crypto.randomUUID()}`,
         title: "My folder",
-        note: "holiday",
+        description: "holiday",
       }),
     });
     expect(submit.status).toBe(201);
-    const src = (await json(submit)) as { id: number; status: string };
+    // POST answers with the album DTO, description included.
+    const src = (await json(submit)) as unknown as AlbumDto;
     expect(src.status).toBe("backing_up");
+    expect(src.description).toBe("holiday");
 
     // Admin adds a GP share traced to that source.
     const share = await json(
@@ -654,22 +759,18 @@ describe("customer portal scoping", () => {
     );
 
     // Traced share is visible immediately — no assignment step.
-    const mine = await json(
-      await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customer.cookie } }),
-    );
-    const sources = mine.sources as Record<string, unknown>[];
-    const mineSrc = sources.find((s) => s.id === src.id)!;
-    expect((mineSrc.shareLinks as { id: number }[]).map((s) => s.id)).toContain(share.id);
+    const mineSrc = (await myAlbums(customer.cookie)).find((s) => s.id === src.id)!;
+    expect(mineSrc.shareLinks.map((s) => s.id)).toContain(share.id as number);
+    // The album title is always the submitted source title — never the share
+    // URL that a title-less share link defaults to.
+    expect(mineSrc.title).toBe("My folder");
 
     // Other customers see nothing of it.
-    const other = await json(
-      await SELF.fetch("http://localhost/api/me/sources", {
-        headers: { cookie: otherCustomer.cookie },
-      }),
-    );
-    expect((other.sources as Record<string, unknown>[]).some((s) => s.id === src.id)).toBe(false);
+    expect((await myAlbums(otherCustomer.cookie)).some((s) => s.id === src.id)).toBe(false);
 
-    // Cancelled sources MUST NOT appear in any customer feed (spec: customer-portal).
+    // Cancelled albums REMAIN in the owning customer's feed (spec:
+    // album-portal "Status signaling via M3 surface color") — with their price
+    // data intact, but cancellation revokes share visibility.
     const cancelTarget = (await json(
       await SELF.fetch("http://localhost/api/me/sources", {
         method: "POST",
@@ -680,17 +781,45 @@ describe("customer portal scoping", () => {
         }),
       }),
     )) as { id: number };
-    await SELF.fetch(`http://localhost/api/links/${cancelTarget.id}`, {
+    // It was quoted before it was cancelled: the amount must survive.
+    await seedQuote({
+      sourceId: cancelTarget.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      photoCount: 3,
+      videoCount: 1,
+      amountIdr: 28_000,
+    });
+    const cancel = await SELF.fetch(`http://localhost/api/links/${cancelTarget.id}`, {
       method: "PATCH",
       headers: adminH,
       body: JSON.stringify({ status: "cancelled" }),
     });
-    const after = await json(
-      await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customer.cookie } }),
+    expect(cancel.status).toBe(200);
+    // A share traced to a cancelled source stays invisible to the customer.
+    const cancelledShare = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH,
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: cancelTarget.id,
+      }),
+    });
+    expect(cancelledShare.status).toBe(201);
+
+    const cancelledRow = (await myAlbums(customer.cookie)).find((s) => s.id === cancelTarget.id);
+    expect(cancelledRow).toMatchObject({
+      title: "Cancel me",
+      status: "cancelled",
+      shareLinks: [],
+      stats: { photoCount: 3, videoCount: 1, amountIdr: 28_000 },
+    });
+
+    // …and it is still nobody else's album.
+    expect((await myAlbums(otherCustomer.cookie)).some((s) => s.id === cancelTarget.id)).toBe(
+      false,
     );
-    const afterRows = after.sources as Record<string, unknown>[];
-    const cancelledRow = afterRows.find((s) => s.id === cancelTarget.id);
-    expect(cancelledRow).toBeUndefined();
 
     // Admins have no customer portal feed.
     const adminMe = await SELF.fetch("http://localhost/api/me/sources", {
@@ -715,6 +844,323 @@ describe("customer portal scoping", () => {
       headers: { ...withOrigin("http://localhost"), cookie: customer.cookie },
     });
     expect(del.status).toBe(403);
+  });
+});
+
+describe("album feed DTO (/api/me/sources)", () => {
+  const adminH = () => ({ ...withOrigin("http://localhost"), cookie: admin.cookie });
+  const custH = () => ({ ...withOrigin("http://localhost"), cookie: customer.cookie });
+
+  /** Customer submission through the portal endpoint (owner from the session). */
+  function submit(body: Record<string, unknown>) {
+    return SELF.fetch("http://localhost/api/me/sources", {
+      method: "POST",
+      headers: custH(),
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function newAlbum(title: string, extra: Record<string, unknown> = {}): Promise<AlbumDto> {
+    const res = await submit({
+      url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+      title,
+      ...extra,
+    });
+    expect(res.status).toBe(201);
+    return (await json(res)) as unknown as AlbumDto;
+  }
+
+  /** Admin traces a GP share to a source (which advances it to backed_up). */
+  async function addShare(sourceId: number, title?: string): Promise<number> {
+    const res = await SELF.fetch("http://localhost/api/links", {
+      method: "POST",
+      headers: adminH(),
+      body: JSON.stringify({
+        type: "gp_share",
+        url: `https://photos.app.goo.gl/${crypto.randomUUID()}`,
+        source_link_id: sourceId,
+        ...(title === undefined ? {} : { title }),
+      }),
+    });
+    expect(res.status).toBe(201);
+    return (await json(res)).id as number;
+  }
+
+  /** "Money is or was owed" — set by the billing pipeline, seeded here. */
+  async function markUnsettled(sourceId: number) {
+    await env.DB.prepare("UPDATE links SET billing_unsettled = 1 WHERE id = ?")
+      .bind(sourceId)
+      .run();
+  }
+
+  async function album(id: number): Promise<AlbumDto> {
+    const found = (await myAlbums(customer.cookie)).find((a) => a.id === id);
+    expect(found, `album ${id} is missing from the feed`).toBeTruthy();
+    return found!;
+  }
+
+  it("POST answers with the album DTO the feed returns (request/response symmetric)", async () => {
+    const created = await newAlbum("Bali 2026", { description: "holiday" });
+    expect(Object.keys(created).sort()).toEqual([
+      "breakdown",
+      "createdAt",
+      "description",
+      "id",
+      "shareLinks",
+      "stats",
+      "status",
+      "title",
+    ]);
+    expect(created).toMatchObject({
+      title: "Bali 2026",
+      description: "holiday",
+      status: "backing_up",
+      shareLinks: [],
+      stats: null,
+      breakdown: null,
+    });
+    expect(typeof created.createdAt).toBe("string");
+    // A fresh submission needs no refetch: the list can prepend this row.
+    expect(await album(created.id)).toEqual(created);
+  });
+
+  it("stores description (not the retired note key) and validates its shape", async () => {
+    expect((await newAlbum("Empty description", { description: "" })).description).toBeNull();
+    expect((await newAlbum("Retired note key", { note: "holiday" })).description).toBeNull();
+    expect(
+      (await newAlbum("Max length", { description: "x".repeat(1000) })).description,
+    ).toHaveLength(1000);
+
+    for (const description of ["x".repeat(1001), 42, {}]) {
+      const res = await submit({
+        url: `https://drive.google.com/f/${crypto.randomUUID()}`,
+        title: "Bad description",
+        description,
+      });
+      expect(res.status, `description ${typeof description}`).toBe(400);
+    }
+    // Every rejected submission created nothing.
+    expect(
+      (await myAlbums(customer.cookie)).filter((a) => a.title === "Bad description"),
+    ).toHaveLength(0);
+  });
+
+  it("derives album status from link status, share presence, and billing state", async () => {
+    const fresh = await newAlbum("No share, no quote");
+
+    // Backed up but never quoted: a share exists, billing is not in play yet.
+    const delivered = await newAlbum("Delivered, not quoted");
+    await addShare(delivered.id);
+
+    const quotedNoShare = await newAlbum("Quoted, not delivered");
+    await seedQuote({
+      sourceId: quotedNoShare.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      photoCount: 3,
+      videoCount: 1,
+      amountIdr: 25_000,
+    });
+
+    const quotedShared = await newAlbum("Quoted and delivered");
+    await addShare(quotedShared.id);
+    await seedQuote({
+      sourceId: quotedShared.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      photoCount: 5,
+      videoCount: 2,
+      amountIdr: 50_000,
+      breakdown: V2_BREAKDOWN,
+    });
+
+    // A stale latest quote still means money owed.
+    const stale = await newAlbum("Latest quote stale");
+    await addShare(stale.id);
+    await seedQuote({
+      sourceId: stale.id,
+      status: "stale",
+      issuedAt: atHour(1),
+      amountIdr: 40_000,
+    });
+
+    const settled = await newAlbum("Paid and settled");
+    await addShare(settled.id);
+    await seedQuote({
+      sourceId: settled.id,
+      status: "paid",
+      issuedAt: atHour(1),
+      amountIdr: 60_000,
+    });
+
+    // Paid, but the gate was cleared afterwards: owed again.
+    const unsettled = await newAlbum("Paid but unsettled");
+    await addShare(unsettled.id);
+    await seedQuote({
+      sourceId: unsettled.id,
+      status: "paid",
+      issuedAt: atHour(1),
+      amountIdr: 70_000,
+    });
+    await markUnsettled(unsettled.id);
+
+    // Settled but NOT delivered: `completed` requires a delivered share, so
+    // this stays backing_up (the detail action keys off share presence).
+    const paidNoShare = await newAlbum("Paid, no share yet");
+    await seedQuote({
+      sourceId: paidNoShare.id,
+      status: "paid",
+      issuedAt: atHour(1),
+      amountIdr: 80_000,
+    });
+
+    // A draft was never issued: no price, no payment state.
+    const draft = await newAlbum("Draft only");
+    await seedQuote({
+      sourceId: draft.id,
+      status: "draft",
+      issuedAt: null,
+      amountIdr: 999_999,
+    });
+
+    const expected: [number, AlbumDto["status"]][] = [
+      [fresh.id, "backing_up"],
+      [delivered.id, "backing_up"], // backed up but NOT quoted
+      [quotedNoShare.id, "awaiting_payment"],
+      [quotedShared.id, "awaiting_payment"],
+      [stale.id, "awaiting_payment"],
+      [settled.id, "completed"],
+      [unsettled.id, "awaiting_payment"],
+      [paidNoShare.id, "backing_up"],
+      [draft.id, "backing_up"],
+    ];
+    const feed = await myAlbums(customer.cookie);
+    for (const [id, status] of expected) {
+      expect(feed.find((a) => a.id === id)?.status, `album ${id}`).toBe(status);
+    }
+
+    // Without an issued quote the feed carries no price at all — the draft's
+    // amount never leaks.
+    for (const id of [fresh.id, delivered.id, draft.id]) {
+      const row = feed.find((a) => a.id === id)!;
+      expect(row.stats, `album ${id} stats`).toBeNull();
+      expect(row.breakdown, `album ${id} breakdown`).toBeNull();
+    }
+    // A quoted album carries that quote's frozen counts and amount.
+    expect(feed.find((a) => a.id === quotedShared.id)!.stats).toEqual({
+      photoCount: 5,
+      videoCount: 2,
+      amountIdr: 50_000,
+    });
+
+    // Newest first (created_at DESC, id DESC) so the list anchors at the latest.
+    const ids = feed.map((a) => a.id);
+    expect(ids).toEqual([...ids].sort((a, b) => b - a));
+  });
+
+  it("reads stats and breakdown from the latest non-void issued quote", async () => {
+    const superseded = await newAlbum("Superseded quotes");
+    await addShare(superseded.id);
+    await seedQuote({
+      sourceId: superseded.id,
+      status: "paid",
+      issuedAt: atHour(1),
+      photoCount: 1,
+      videoCount: 0,
+      amountIdr: 10_000,
+      breakdown: V2_BREAKDOWN,
+    });
+    // Newest issued_at, but void: the selection rule skips it.
+    await seedQuote({
+      sourceId: superseded.id,
+      status: "void",
+      issuedAt: atHour(3),
+      photoCount: 9,
+      videoCount: 9,
+      amountIdr: 999_999,
+    });
+    await seedQuote({
+      sourceId: superseded.id,
+      status: "issued",
+      issuedAt: atHour(2),
+      photoCount: 2,
+      videoCount: 1,
+      amountIdr: 50_000,
+      breakdown: V1_BREAKDOWN,
+    });
+
+    const unpaid = await album(superseded.id);
+    // An UNPAID quote still yields stats and breakdown: the card shows price.
+    expect(unpaid.status).toBe("awaiting_payment");
+    expect(unpaid.stats).toEqual({ photoCount: 2, videoCount: 1, amountIdr: 50_000 });
+    expect(unpaid.breakdown).toMatchObject({ v: 1, photos: [1, 0, 0] });
+
+    // A later paid quote supersedes the earlier issued one.
+    const laterPaid = await newAlbum("Paid after issue");
+    await addShare(laterPaid.id);
+    await seedQuote({
+      sourceId: laterPaid.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      amountIdr: 20_000,
+    });
+    await seedQuote({
+      sourceId: laterPaid.id,
+      status: "paid",
+      issuedAt: atHour(2),
+      photoCount: 7,
+      videoCount: 3,
+      amountIdr: 30_000,
+      breakdown: V2_BREAKDOWN,
+    });
+    const settled = await album(laterPaid.id);
+    expect(settled.status).toBe("completed");
+    expect(settled.stats).toEqual({ photoCount: 7, videoCount: 3, amountIdr: 30_000 });
+    expect(settled.breakdown).toMatchObject({ v: 2, photos: [2, 1, 0] });
+  });
+
+  it("degrades honestly when a quote froze no usable item breakdown", async () => {
+    // Legacy pre-freeze row: counts and amount survive, per-item detail does not.
+    const legacy = await newAlbum("Pre-freeze quote");
+    await seedQuote({
+      sourceId: legacy.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      photoCount: 4,
+      videoCount: 2,
+      amountIdr: 15_000,
+      breakdown: null,
+    });
+    const legacyRow = await album(legacy.id);
+    expect(legacyRow.stats).toEqual({ photoCount: 4, videoCount: 2, amountIdr: 15_000 });
+    expect(legacyRow.breakdown).toBeNull();
+
+    // An unrecognized or malformed payload is absent detail, never a guess.
+    for (const breakdown of [JSON.stringify({ v: 3, photos: [1, 0, 0] }), "not json"]) {
+      const unreadable = await newAlbum("Unreadable breakdown");
+      await seedQuote({
+        sourceId: unreadable.id,
+        status: "issued",
+        issuedAt: atHour(1),
+        amountIdr: 16_000,
+        breakdown,
+      });
+      const row = await album(unreadable.id);
+      expect(row.stats?.amountIdr, breakdown).toBe(16_000);
+      expect(row.breakdown, breakdown).toBeNull();
+    }
+  });
+
+  it("lists every traced share newest-first and never surfaces share titles", async () => {
+    const twoShares = await newAlbum("Two shares");
+    const first = await addShare(twoShares.id); // title defaults to the share URL
+    const second = await addShare(twoShares.id, "Superseding share");
+
+    const row = await album(twoShares.id);
+    // The album title is the submitted source title, not a share URL.
+    expect(row.title).toBe("Two shares");
+    expect(row.shareLinks.map((s) => s.id)).toEqual([second, first]);
+    expect(row.shareLinks[0].url).toMatch(/^https:\/\/photos\.app\.goo\.gl\//);
   });
 });
 
