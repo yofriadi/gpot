@@ -16,4 +16,5 @@ export const oauthUnset: Record<string, string> = {
   GOOGLE_CLIENT_ID: "",
   GOOGLE_CLIENT_SECRET: "",
   GOOGLE_REFRESH_TOKEN: "",
+  DEV_MOCK_DRIVE: "",
 };

@@ -8,6 +8,7 @@ import { deriveQuotationState, type QuotationState } from "../billing/quotation-
 import { requireAdmin } from "../middleware/auth";
 import { ConflictError, HttpError, NotFoundError, ValidationError } from "../middleware/error";
 import type { Env, LinkType, SessionUser, SourceStatus } from "../types";
+import { kickSourceInspectionInBackground } from "./inspection";
 
 const linkRoutes = new Hono<{ Bindings: Env; Variables: { user?: SessionUser } }>();
 
@@ -384,6 +385,16 @@ linkRoutes.post("/", async (c) => {
   const rows = created as unknown as (typeof links.$inferSelect)[];
   const row = rows[0];
   if (!row) throw new HttpError(500, "Internal server error");
+
+  // Share-triggered first-pass kick (design D2/D3): recording the backup share is
+  // when an admin-created source becomes inspectable, so start its first pass
+  // in the background. The guard inside makes this a no-op for a source that is
+  // already running, failed, inspected, or cancelled, and the response returned
+  // below is never delayed by — or made to fail because of — Drive work.
+  if (type === "gp_share" && sourceLinkId !== null) {
+    kickSourceInspectionInBackground(c, sourceLinkId, "share");
+  }
+
   return c.json(row, 201);
 });
 

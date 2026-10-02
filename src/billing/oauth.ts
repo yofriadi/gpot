@@ -31,6 +31,7 @@ interface TokenCache {
 let cache: TokenCache | null = null;
 
 export function oauthConfigured(env: Env): boolean {
+  if (env.DEV_MOCK_DRIVE === "1") return true;
   return Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET && env.GOOGLE_REFRESH_TOKEN);
 }
 
@@ -39,6 +40,7 @@ export async function getAccessToken(env: Env, onSubrequest?: () => void): Promi
   if (cache && cache.expiresAtMs > Date.now() + EXPIRY_SKEW_MS) {
     return cache.accessToken;
   }
+  if (env.DEV_MOCK_DRIVE === "1") return "dev-mock-access-token";
   if (!oauthConfigured(env)) {
     throw new OAuthTokenRejected(
       "GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REFRESH_TOKEN secrets are not set",

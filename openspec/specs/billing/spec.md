@@ -34,7 +34,7 @@ Inspection SHALL recurse into subfolders of the shared folder (breadth-first), m
 
 ### Requirement: Leased inspection advancement
 
-An invocation SHALL advance a source's inspection only after winning a lease claim: a single conditional UPDATE setting the running state with a fresh lease owner and expiry, succeeding only when no unexpired lease exists. All checkpoint and resolution writes SHALL carry the lease owner so a run that lost its lease writes nothing. Expired leases SHALL be reclaimable by a new claim. Runs SHALL be advanced by admin actions ("Inspect", "Continue", "Retry") via short HTTP calls and by a scheduled Cron trigger; one Cron tick SHALL advance at most one source.
+An invocation SHALL advance a source's inspection only after winning a lease claim: a single conditional UPDATE setting the running state with a fresh lease owner and expiry, succeeding only when no unexpired lease exists. All checkpoint and resolution writes SHALL carry the lease owner so a run that lost its lease writes nothing. Expired leases SHALL be reclaimable by a new claim. Runs SHALL be advanced by admin actions ("Inspect", "Continue", "Retry") via short HTTP calls, by the submission- and share-triggered first-pass kick, and by a scheduled Cron trigger; one Cron tick SHALL advance at most one source (the oldest claimable first).
 
 The Cron claimable set SHALL include, in explicit priority order:
 

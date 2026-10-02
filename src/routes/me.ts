@@ -11,6 +11,7 @@ import {
 import { parseItemBreakdown, type QuoteItemBreakdown } from "../billing/pricing";
 import { ValidationError } from "../middleware/error";
 import type { Env, SessionUser, SourceStatus } from "../types";
+import { kickSourceInspectionInBackground } from "./inspection";
 
 const meRoutes = new Hono<{ Bindings: Env; Variables: { user?: SessionUser } }>();
 
@@ -255,6 +256,12 @@ meRoutes.post("/sources", async (c) => {
   const rows = results[0] as unknown as (typeof links.$inferSelect)[];
   const row = rows[0];
   if (!row) throw new ValidationError("Could not create source link");
+
+  // Submission-triggered first-pass kick (design D2/D3): start inspecting in the
+  // background so the quote appears without an admin click or a Cron tick. The
+  // response built below never waits on Drive, and a kick failure is logged,
+  // never surfaced to the customer.
+  kickSourceInspectionInBackground(c, row.id, "submission");
 
   const billingState = deriveBillingState(null, row.billingUnsettled === 1);
   return c.json(

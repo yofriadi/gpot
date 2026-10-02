@@ -1,8 +1,9 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import type { Album } from "../api";
 import { api, ApiError } from "../api";
 import { readAlbums, writeAlbums } from "../albums-cache";
+import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
 
@@ -135,17 +136,53 @@ export function AlbumListPage() {
   // (React keeps the card mounted, so the CSS animation does not restart).
   const [justCreatedId, setJustCreatedId] = useState<number | null>(null);
 
-  const load = useCallback(() => {
-    setError(null);
+  // Bumped on every local mutation so a background response that was already
+  // in flight can be recognised as predating it — see `load` below.
+  const epoch = useRef(0);
+
+  // `silent` is for the background poll in `useAlbumRevalidation`. A silent
+  // revalidation only ever swaps in a successfully fetched list: it never sets
+  // the error state, so one failed poll cannot replace rendered content. It
+  // resolves `true` when the request succeeded and `false` when it did not,
+  // which is what the hook counts to back off after repeated failures.
+  const load = useCallback((opts?: { silent?: boolean }): Promise<boolean> => {
+    const silent = opts?.silent === true;
+    if (!silent) setError(null);
+    const startedAt = epoch.current;
     return api
       .mySources()
-      .then((res) => setAlbums(res.sources))
-      .catch(() => setError("Could not load your albums"));
+      .then((res) => {
+        // Drop a silent response older than the last local mutation: its list
+        // was built server-side before that mutation, so applying it would
+        // delete the album `onCreated` just prepended — and write the stale
+        // list to the cache, so back/forward navigation would render it too.
+        // Because `justCreatedId` is never cleared, the card would then replay
+        // its entrance animation when a later poll brought it back. Non-silent
+        // loads are user-initiated (mount, Retry) and keep replacing state
+        // exactly as before.
+        if (!(silent && startedAt !== epoch.current)) {
+          setAlbums(res.sources);
+          // A success is authoritative, so it also clears an error left by an
+          // earlier failure rather than letting it outlive the data.
+          setError(null);
+        }
+        return true;
+      })
+      .catch(() => {
+        if (!silent) setError("Could not load your albums");
+        return false;
+      });
   }, []);
+
+  const silentReload = useCallback(() => load({ silent: true }), [load]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The submission kick can quote a folder seconds after the POST; without
+  // this the new price waits for a reload. See `use-album-revalidation.ts`.
+  useAlbumRevalidation(albums, silentReload);
 
   // The single place the cache is written: an effect, so it runs only after
   // commit and only on the client. Writing at each `setAlbums` call site instead
@@ -157,6 +194,12 @@ export function AlbumListPage() {
   }, [albums]);
 
   const onCreated = (album: Album) => {
+    // Invalidate any in-flight background revalidation FIRST. Its response was
+    // built before this insert, so applying it would drop the new card; the
+    // epoch bump is what lets `load` recognise and discard it. Note this is the
+    // reverse ordering from the one the comment below defends against — a
+    // revalidation landing BEFORE this callback — and both directions occur.
+    epoch.current += 1;
     // The POST returns the same album DTO — prepend it to the list (and a
     // populated list replaces the failed-load error state). The functional
     // updater is load-bearing: `SubmitSheet.submit` awaits the POST and then

@@ -30,4 +30,6 @@ export interface Env {
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */
   DEV_CRON_TICK?: "1";
+  /** LOCAL DEV ONLY: "1" mocks Google Drive responses for offline smoke testing. */
+  DEV_MOCK_DRIVE?: "1";
 }

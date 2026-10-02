@@ -168,6 +168,22 @@ function leaseGuard(sourceId: number, leaseOwner: string): string {
     AND l.lease_owner='${esc(leaseOwner)}' AND (l.status IS NULL OR l.status != 'cancelled'))`;
 }
 
+/**
+ * The `first_pass` claim predicate, shared by the Cron's tier-2 candidate query
+ * and `isFirstPassClaimable`. The inspection-dispatch spec requires the
+ * submission/share kick to claim "only in the exact state the Cron first_pass
+ * tier claims", so the predicate is owned here rather than maintained by hand in
+ * two places that must not drift.
+ *
+ * Invariants both consumers depend on: the table is aliased `l`, and the fragment
+ * holds NO bound parameters — adding a `?` would shift `pickCronCandidate`'s
+ * positional binds.
+ */
+const FIRST_PASS_CLAIMABLE_SQL = `
+  l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
+  AND (l.status IS NULL OR l.status != 'cancelled')
+  AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NULL`;
+
 /** Fence pre-claim work, including a same-URL inspection completed during Drive. */
 function observedSourceGuard(row: ObservedSource): string {
   const literal = (value: string | null) => value === null ? "NULL" : `'${esc(value)}'`;
@@ -1100,9 +1116,7 @@ export async function pickCronCandidate(
          UNION ALL
          SELECT l.id, l.updated_at, 2, 'first_pass'
          FROM links l
-         WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
-           AND (l.status IS NULL OR l.status != 'cancelled')
-           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NULL
+         WHERE ${FIRST_PASS_CLAIMABLE_SQL}
          UNION ALL
          SELECT l.id, l.updated_at, 3, 'held'
          FROM links l
@@ -1155,4 +1169,18 @@ export async function resolveAdminActor(
     .prepare("SELECT id, email FROM users WHERE role = 'admin' ORDER BY id LIMIT 1")
     .first<{ id: number; email: string }>();
   return res ?? null;
+}
+
+/**
+ * True when `sourceId` is in the exact state the Cron's `first_pass` tier claims
+ * — the guard the submission/share kick must satisfy before it advances
+ * (inspection-dispatch spec). Owned here beside `pickCronCandidate` so callers
+ * get a predicate rather than raw SQL to assemble.
+ */
+export async function isFirstPassClaimable(d1: D1Database, sourceId: number): Promise<boolean> {
+  const row = await d1
+    .prepare(`SELECT l.id FROM links l WHERE l.id = ? AND ${FIRST_PASS_CLAIMABLE_SQL}`)
+    .bind(sourceId)
+    .first<{ id: number }>();
+  return row !== null;
 }

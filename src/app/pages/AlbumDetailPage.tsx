@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { Album } from "../api";
 import { api } from "../api";
 import { readAlbums, writeAlbums } from "../albums-cache";
+import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -35,25 +36,56 @@ export function AlbumDetailPage({ id }: { id: string }) {
   // then swapping to content is worse than a spinner.
   const [revalidated, setRevalidated] = useState(false);
 
-  const load = useCallback(() => {
-    setError(null);
-    // Reset alongside the error. Without this, a Retry from the "warm cache
-    // lacks this id and the fetch failed" state falls straight through to the
-    // not-found view: `revalidated` is still true from the attempt that failed
-    // and `error` was just cleared, so neither the loading guard nor the error
-    // branch catches the render, and an unconfirmed not-found is asserted while
-    // the retry is still in flight.
-    setRevalidated(false);
+  // `silent` is for the background poll in `useAlbumRevalidation`. A silent
+  // revalidation only ever swaps in a successfully fetched list, and it never
+  // RESETS `revalidated`: doing so would drop a confirmed not-found (or error)
+  // back to the loading spinner on every tick. It resolves `true` when the
+  // request succeeded and `false` when it did not, which is what the hook counts
+  // to back off after repeated failures.
+  const load = useCallback((opts?: { silent?: boolean }): Promise<boolean> => {
+    const silent = opts?.silent === true;
+    if (!silent) {
+      setError(null);
+      // Reset alongside the error. Without this, a Retry from the "warm cache
+      // lacks this id and the fetch failed" state falls straight through to the
+      // not-found view: `revalidated` is still true from the attempt that failed
+      // and `error` was just cleared, so neither the loading guard nor the error
+      // branch catches the render, and an unconfirmed not-found is asserted while
+      // the retry is still in flight.
+      setRevalidated(false);
+    }
     return api
       .mySources()
-      .then((res) => setAlbums(res.sources))
-      .catch(() => setError("Could not load this album"))
-      .finally(() => setRevalidated(true));
+      .then((res) => {
+        setAlbums(res.sources);
+        // A success is authoritative whether the load was silent or not: it
+        // confirms the list, and it clears an error left by an earlier failure.
+        // Without the clear, a silent poll that succeeds over a failed mount
+        // load leaves "Could not load this album" on screen for an id the fresh
+        // list provably lacks — the error branch outranks the confirmed-absent
+        // one, so the customer keeps getting a Retry for a not-found.
+        setRevalidated(true);
+        setError(null);
+        return true;
+      })
+      .catch(() => {
+        if (!silent) setError("Could not load this album");
+        return false;
+      })
+      .finally(() => {
+        if (!silent) setRevalidated(true);
+      });
   }, []);
+
+  const silentReload = useCallback(() => load({ silent: true }), [load]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The submission kick can quote a folder seconds after the POST; without
+  // this the new price waits for a reload. See `use-album-revalidation.ts`.
+  useAlbumRevalidation(albums, silentReload);
 
   // The single place the cache is written: an effect, so it runs only after
   // commit and only on the client. Never inside a state updater, which can run
