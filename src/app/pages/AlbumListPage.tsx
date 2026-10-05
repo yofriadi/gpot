@@ -39,8 +39,8 @@ const STATUS_LABELS: Record<Album["status"], string> = {
 /** Album status → M3 tonal surface (color is never the sole indicator). */
 const STATUS_SURFACE: Record<Album["status"], CardSurface> = {
   completed: "neutral",
-  awaiting_payment: "tertiary",
-  backing_up: "secondary",
+  awaiting_payment: "secondary",
+  backing_up: "tertiary",
   cancelled: "error-muted",
 };
 

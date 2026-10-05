@@ -25,6 +25,15 @@ export function monthYearLabel(value: string): string {
   });
 }
 
+/** Localized full-date label ("23 February 2026"). */
+export function fullDateLabel(value: string): string {
+  return parseDbDate(value).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
 export interface MonthGroup<T> {
   /** Sortable "YYYY-MM" key (viewer-local month of createdAt). */
   key: string;

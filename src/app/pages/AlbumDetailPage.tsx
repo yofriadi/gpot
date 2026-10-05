@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import { ErrorState, LoadingState } from "@/components/ui/state-view";
-import { monthYearLabel } from "@/components/ui/sticky-month-header";
+import { fullDateLabel } from "@/components/ui/sticky-month-header";
 
 /**
  * Album detail page (album-portal spec): deep-linkable per-album view —
@@ -446,7 +446,7 @@ function AlbumActionButton({ album }: { album: Album }) {
         <Button
           disabled
           aria-live="polite"
-          className={cn(PILL, "bg-secondary-container text-on-secondary-container")}
+          className={cn(PILL, "bg-tertiary-container text-on-tertiary-container")}
         >
           {/* DECISION (task 7.3): the 2s pulse is KEPT. It is the only signal
               that a backup is still in progress — the button is disabled and
@@ -473,7 +473,7 @@ function AlbumDetailView({ album }: { album: Album }) {
       <div className="max-h-[40dvh] shrink-0 overflow-y-auto px-6 pt-4">
         {/* Date left, total price right — latest issued quote amount. */}
         <div className="flex items-baseline justify-between gap-4">
-          <p className="text-sm text-muted-foreground">{monthYearLabel(album.createdAt)}</p>
+          <p className="text-sm text-muted-foreground">{fullDateLabel(album.createdAt)}</p>
           {album.stats && (
             <p className="font-heading text-lg font-semibold text-foreground">
               {formatIdr(album.stats.amountIdr)}

@@ -45,8 +45,8 @@
  * Status-surface container tokens (not part of the shadcn token set) from the
  * same seed/scheme — utilities exist via the --color-* entries in
  * @theme inline below:
- *   --tertiary-container / --on-tertiary-container     (awaiting payment)
- *   --secondary-container / --on-secondary-container   (backing up; equals
+ *   --tertiary-container / --on-tertiary-container     (backing up)
+ *   --secondary-container / --on-secondary-container   (awaiting payment; equals
  *     the shadcn --secondary pair — M3 secondaryContainer is what
  *     material-shadcn maps --secondary to)
  *   --error-container-muted / --on-error-container-muted (cancelled — the M3
