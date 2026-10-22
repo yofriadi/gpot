@@ -73,6 +73,17 @@ pnpm run deploy
 pnpm test
 ```
 
+## Optional config
+
+- `VITE_EXAMPLE_ALBUM_URL` — example Google Photos album the album list's
+  no-albums empty state links to behind a privacy warning (defaults to
+  the owner's example album `https://photos.app.goo.gl/Hu9gMxiSTjeXtZdt6`).
+  This is a **build-time** Vite value baked into the client bundle during
+  `vite build`: export it in the environment that runs the deploy build
+  (before `pnpm run deploy`) to override the default. It is NOT settable via
+  `wrangler secret put` (that configures Worker runtime secrets, which the
+  client bundle never sees), and rotating it requires a rebuild+redeploy.
+
 ## Layout
 
 ```

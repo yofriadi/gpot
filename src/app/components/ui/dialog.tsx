@@ -5,7 +5,7 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { IconX } from "@tabler/icons-react";
 
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 /** Close affordance: the styled `Button` composed into `Dialog.Close`. */
 function DialogClose({
@@ -22,6 +22,26 @@ function DialogClose({
       className={cn(className)}
       render={<DialogPrimitive.Close />}
       {...props}
+    />
+  );
+}
+
+/**
+ * Anchor-styled close affordance: a real link composed into `Dialog.Close`
+ * (design D4 of add-empty-state-example-flow). `nativeButton={false}` is
+ * required — Base UI dev-errors when a Close-rendered element is not a native
+ * button; it merges `role="button"` onto the anchor instead, matching its
+ * dialog-confirm behavior. One click both closes the dialog (Base UI never
+ * `preventDefault`s) and lets native link navigation proceed. NOT composed
+ * through the shared `Button`: its `useButton` defaults `nativeButton: true`
+ * with no way to pass `false`.
+ */
+function DialogCloseLink({ className, ...props }: React.ComponentProps<"a">) {
+  return (
+    <DialogPrimitive.Close
+      data-slot="dialog-close-link"
+      nativeButton={false}
+      render={<a className={cn(buttonVariants(), className)} {...props} />}
     />
   );
 }
@@ -151,4 +171,12 @@ function DialogDescription({
   );
 }
 
-export { Dialog, DialogClose, DialogDescription, DialogHeader, DialogOverlay, DialogTitle };
+export {
+  Dialog,
+  DialogClose,
+  DialogCloseLink,
+  DialogDescription,
+  DialogHeader,
+  DialogOverlay,
+  DialogTitle,
+};

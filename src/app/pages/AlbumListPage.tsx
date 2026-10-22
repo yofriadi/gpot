@@ -16,7 +16,8 @@ import {
   type CardSurface,
 } from "@/components/ui/grouped-card-list";
 import { TextField } from "@/components/ui/text-field";
-import { EmptyState, ErrorState, LoadingState } from "@/components/ui/state-view";
+import { ErrorState, LoadingState } from "@/components/ui/state-view";
+import { AlbumListEmptyState } from "@/components/AlbumListEmptyState";
 import { StickyMonthHeader, groupByMonth } from "@/components/ui/sticky-month-header";
 
 /**
@@ -226,9 +227,7 @@ export function AlbumListPage() {
 
         {albums === null && !error && <LoadingState message="Loading your albums…" />}
         {error && albums === null && <ErrorState message={error} onRetry={() => void load()} />}
-        {albums !== null && albums.length === 0 && (
-          <EmptyState message="No albums yet. Tap + to back up your first folder." />
-        )}
+        {albums !== null && albums.length === 0 && <AlbumListEmptyState />}
         {albums !== null &&
           albums.length > 0 &&
           groupByMonth(albums, (a) => a.createdAt).map((group) => (
