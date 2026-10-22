@@ -53,6 +53,7 @@ billingRoutes.post("/rate-cards", async (c) => {
         photo_bucket_1_idr: body?.photo_bucket_1_idr,
         photo_bucket_2_idr: body?.photo_bucket_2_idr,
         photo_bucket_3_idr: body?.photo_bucket_3_idr,
+        photo_bucket_4_idr: body?.photo_bucket_4_idr,
         video_per_minute_idr: body?.video_per_minute_idr,
         fixed_job_fee_idr: body?.fixed_job_fee_idr,
         video_ceiling_per_gb_idr: body?.video_ceiling_per_gb_idr,

@@ -2,7 +2,7 @@
 
 Reference for the v4 pricing model (rate card v4, migration `0009_v4_rate_card.sql`; the v3 engine and card shipped via migration `0008_v3_rate_card.sql`, the v2 model and engine via OpenSpec change `add-byte-based-pricing`, migration `0005_byte_based_pricing.sql`). The engine lives in `src/billing/pricing.ts` (pure, exact-integer); the Google One tier constants live in `src/billing/google-cost.ts`.
 
-Every price knob below is **rate-card data** — admin-editable from the dashboard (Billing → Rate card). Adjusting any of them creates a new card version; quotes pin the version they were priced with; previous versions stay read-only. **A price change is never a code change.**
+Every price knob below is **rate-card data** — admin-editable from the dashboard (Billing → Rate card). Adjusting any of them creates a new card version; quotes pin the version they were priced with; previous versions stay read-only. Clean-room 4-tier cards edit photo and video rates; legacy fee and storage bracket knobs are migration-only history. **A price change is never a code change.**
 
 ## What changed from v3 → v4 (and why)
 
@@ -57,10 +57,10 @@ Quotes issued before this change keep NULL item detail and cannot acquire a reco
 
 Rules that are **spec constants, not columns** (changing them is a spec change):
 
-- Photo megapixel buckets: (0,12] / (12,50] / (50,∞) MP.
+- Photo megapixel buckets: clean-room 4-tier model (≤4 / 4–14 / 14–36 / >36 MP); legacy 3-tier model ((0,12] / (12,50] / (50,∞) MP).
 - Video resolution multipliers: **×1** (short side ≤720), **×1.5** (721–2159), **×2** (≥2160).
 
-The bytes-bracket upper bounds are **rate-card columns** (`bytes_bracket_1..3_gb`), not constants: the v4 seed keeps 30 / 100 / 400 GB (decimal GB; 1 GB = 10⁹ bytes), mirroring Google One's purchasable capacities, and the admin can move them from the dashboard without an engine change.
+The bytes-bracket upper bounds are **rate-card columns** (`bytes_bracket_1..3_gb`) on legacy cards (seed 30 / 100 / 400 GB). On clean-room 4-tier cards, storage brackets and fixed fees are eliminated.
 
 ## 2. Full knob table (v4 seeded defaults; v3 derivations kept for history)
 
@@ -164,8 +164,26 @@ Versus **Rp 762.000** under v1 (which priced the same folder ~53× too high) and
 ## 7. Adjusting prices later (no implementation work)
 
 1. Admin → **Billing** → **Rate card**.
-2. Edit any knob (fee, photo buckets, video/min, ceiling, free band, bracket bounds, bracket rates). Zeros disable; only photo megapixel buckets and video resolution multipliers stay fixed (spec constants).
+2. Edit any knob in the active 4-tier model (Photo Tiers 1–4, Video/min, Video ceiling). Clean-room cards eliminate fixed fees and storage brackets. (Legacy 3-tier cards retain their pinned settings). Zeros disable; only video resolution multipliers stay fixed (spec constants).
 3. **Save as new version** — v4 already exists as the seed (migration 0009); dashboard edits create v5, v6, … ; each edit is audit-logged (`rate_card.create`).
 4. New quotes price at the new version; existing quotes keep their pinned version and frozen amounts.
 
 If you change bracket rates or bounds, re-run `pnpm test` — the boundary-invariant unit test verifies every tier fill still fits its 30-month budget under the _current seeded_ values; update the test's `V4_CARD` fixture if the seed itself is being revised deliberately.
+
+## 8. Clean-Room 4-Tier Photo Model (No Fixed Fee, No Storage Brackets)
+
+In the clean-room model (rate cards with `photo_bucket_4_idr`), progressive storage brackets and fixed handling fees are completely eliminated. The quote amount is the pure integer sum of photo and video item charges (`amount_idr = items_idr`).
+
+### Photo Tiers (Megapixels)
+- **Tier 1 (≤4 MP):** `photo_bucket_1_idr` — Social media downloads, WhatsApp forwards, web exports (~0.5–3 MB).
+- **Tier 2 (4–14 MP):** `photo_bucket_2_idr` — Standard smartphone 12 MP default output (iPhone, Pixel, Galaxy).
+- **Tier 3 (14–36 MP):** `photo_bucket_3_idr` — Dedicated pro/mirrorless cameras (Fujifilm 26 MP APS-C, Sony/Canon/Nikon 24–33 MP).
+- **Tier 4 (>36 MP):** `photo_bucket_4_idr` — Extreme specialized commercial cameras (61 MP Sony A7R, 100 MP Fujifilm GFX).
+
+### Video Model
+- Continuous minutes × resolution multipliers (≤720p: ×1.0, 1080p: ×1.5, 4K: ×2.0).
+- Capped per video by `video_ceiling_per_gb_idr`.
+
+### Legacy Compatibility
+- Cards without `photo_bucket_4_idr` (null) continue to price under the legacy 3-tier model ((0,12], (12,50], (50,∞) MP) with fixed fees and storage brackets.
+- Cards with `photo_bucket_4_idr` defined strictly reject non-zero fixed fees and storage rates upon creation, ensuring zero hidden or discarded charges.

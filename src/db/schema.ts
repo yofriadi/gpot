@@ -180,21 +180,19 @@ export const ledgerEntries = sqliteTable(
  * not a column; every price knob, including the bytes-bracket upper bounds, is a
  * rate-card column so a price-card tune never requires an engine change.
  *
- * Pricing v2 knobs (add-byte-based-pricing) — monetary knobs default 0:
- *  - fixed_job_fee_idr: 0 = no fixed fee (per-job handling charge).
- *  - video_ceiling_per_gb_idr: 0 = uncapped duration charge (per-video
- *    byte ceiling rate, Rp per GB).
- *  - bytes_free_gb: free band before the bytes brackets start (GB).
- *  - bytes_bracket_1..3_gb: upper bounds (GB) of the first three bytes
- *    brackets; the fourth is unbounded. Default 30 / 100 / 400.
- *  - bytes_rate_1..4_idr: per-GB rates for (free,b1] / (b1,b2] /
- *    (b2,b3] / (b3,∞) GB; a 0 rate makes the bracket free.
+ * Pricing models:
+ *  - Clean-room 4-tier model (when photo_bucket_4_idr IS NOT NULL):
+ *    Photo buckets (0,4] / (4,14] / (14,36] / (36,∞) MP, video per minute + ceiling.
+ *    Fixed fees and storage brackets are eliminated (amount = items).
+ *  - Legacy 3-tier model (when photo_bucket_4_idr IS NULL):
+ *    Photo buckets (0,12] / (12,50] / (50,∞) MP, fixed fee, and progressive storage brackets.
  */
 export const rateCards = sqliteTable("rate_cards", {
   version: integer("version").primaryKey({ autoIncrement: true }),
-  photoBucket1Idr: integer("photo_bucket_1_idr").notNull(), // photos (0,12] MP
-  photoBucket2Idr: integer("photo_bucket_2_idr").notNull(), // photos (12,50] MP
-  photoBucket3Idr: integer("photo_bucket_3_idr").notNull(), // photos (50,∞) MP
+  photoBucket1Idr: integer("photo_bucket_1_idr").notNull(), // photos (0,4] MP (social/web)
+  photoBucket2Idr: integer("photo_bucket_2_idr").notNull(), // photos (4,14] MP (phone)
+  photoBucket3Idr: integer("photo_bucket_3_idr").notNull(), // photos (14,36] MP (pro)
+  photoBucket4Idr: integer("photo_bucket_4_idr"), // photos (36,∞) MP (null on legacy 3-tier cards)
   videoPerMinuteIdr: integer("video_per_minute_idr").notNull(),
   fixedJobFeeIdr: integer("fixed_job_fee_idr").notNull().default(0),
   videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),

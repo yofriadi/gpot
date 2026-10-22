@@ -82,15 +82,21 @@ const QUOTE_BADGE: Record<
 function PinnedRateCard({ card, version, current = false }: {
   card: Omit<RateCard, "version" | "createdAt">; version: number; current?: boolean;
 }) {
+  const is4 = typeof card.photoBucket4Idr === "number";
   return (
     <div className="space-y-0.5 text-xs text-muted-foreground">
       <p className="font-medium">{current ? "Current" : "Pinned"} rate card v{version}{current && " — forward-looking price basis"}</p>
-      <p>Photos ≤12MP / 12–50MP / &gt;50MP: {[card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr].map(formatIdr).join(" / ")} each</p>
+      {is4 ? (
+        <p>Photos (≤4MP / 4–14MP / 14–36MP / &gt;36MP): {[card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr, card.photoBucket4Idr!].map(formatIdr).join(" / ")} each</p>
+      ) : (
+        <>
+          <p>Photos (≤12MP / 12–50MP / &gt;50MP): {[card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr].map(formatIdr).join(" / ")} each</p>
+          <p>Bytes: first {card.bytesFreeGb ?? 0} GB free · bounds {card.bytesBracket1Gb ?? 30}/{card.bytesBracket2Gb ?? 100}/{card.bytesBracket3Gb ?? 400} GB · rates: {[card.bytesRate1Idr, card.bytesRate2Idr, card.bytesRate3Idr, card.bytesRate4Idr].map((r) => formatIdr(r ?? 0)).join(" / ")} per GB</p>
+          <p>Fixed fee: {formatIdr(card.fixedJobFeeIdr ?? 0)}</p>
+        </>
+      )}
       <p>Video: {formatIdr(card.videoPerMinuteIdr)}/minute · {RESOLUTION_MULTIPLIERS}</p>
       <p>Video byte ceiling: {card.videoCeilingPerGbIdr === 0 ? "disabled" : `${formatIdr(card.videoCeilingPerGbIdr)}/GB per video`}</p>
-      <p>Bytes: first {card.bytesFreeGb} GB free · bracket upper bounds {card.bytesBracket1Gb} / {card.bytesBracket2Gb} / {card.bytesBracket3Gb} GB / ∞</p>
-      <p>Bracket rates: {[card.bytesRate1Idr, card.bytesRate2Idr, card.bytesRate3Idr, card.bytesRate4Idr].map(formatIdr).join(" / ")} per GB</p>
-      <p>Fixed fee: {formatIdr(card.fixedJobFeeIdr)}</p>
     </div>
   );
 }
@@ -101,20 +107,29 @@ function FrozenQuoteDetail({ quote, pinnedCard }: { quote: QuoteRow; pinnedCard?
     ? detail.rateCard
     : pinnedCard?.version === quote.rateCardVersion ? pinnedCard : null;
   if (!detail && !card) return null;
+  const p = detail?.photos ?? [];
   return (
     <div className="mt-1 space-y-1 text-xs text-muted-foreground">
       {detail && (
         <>
-          <p>Photos: {detail.photos[0]} ≤12MP · {detail.photos[1]} 12–50MP · {detail.photos[2]} &gt;50MP</p>
+          <p>Photos: {p.length === 4
+            ? `${p[0]} ≤4MP · ${p[1]} 4–14MP · ${p[2]} 14–36MP · ${p[3]} >36MP`
+            : `${p[0]} ≤12MP · ${p[1]} 12–50MP · ${p[2]} >50MP`}</p>
           <p>Videos: {detail.videos[0]} ≤720p ({detail.videoMinutes[0]} min) · {detail.videos[1]} 721–2159px ({detail.videoMinutes[1]} min) · {detail.videos[2]} ≥2160px ({detail.videoMinutes[2]} min)</p>
-          <p>Bytes per bracket: {detail.bytesBrackets.map(formatBytesGb).join(" / ")}{detail.videoCeilingBound > 0 && ` · ${detail.videoCeilingBound} video(s) byte-ceiling bound`}</p>
-          {detail.v === 2 ? (
+          {detail.videoCeilingBound > 0 && (
+            <p>{detail.videoCeilingBound} video(s) byte-ceiling bound</p>
+          )}
+          {detail.bytesBrackets && detail.bytesBrackets.some((b) => b > 0) && (
+            <p>Bytes per bracket: {detail.bytesBrackets.map(formatBytesGb).join(" / ")}</p>
+          )}
+          {detail.v === 1 && (
+            <p>Legacy item quantities; per-video rounding and ceiling detail was not recorded.</p>
+          )}
+          {detail.v === 2 && (
             <>
               <p>Rounded video duration charges: {detail.videoDurationIdr.map(formatIdr).join(" / ")}</p>
               <p>Video charges after per-file ceilings: {detail.videoChargedIdr.map(formatIdr).join(" / ")}</p>
             </>
-          ) : (
-            <p>Legacy item quantities; per-video rounding and ceiling detail was not recorded.</p>
           )}
         </>
       )}
@@ -423,7 +438,7 @@ export function BillingPanelDialog({
                     {hasBreakdown(quote) && (
                       <>
                         {quote.fixedFeeIdr > 0 && <>Fee {formatIdr(quote.fixedFeeIdr)} + </>}
-                        Items {formatIdr(quote.itemsIdr)} + Bytes {formatIdr(quote.bytesIdr)} ·
+                        Items {formatIdr(quote.itemsIdr)}{quote.bytesIdr > 0 ? ` + Bytes ${formatIdr(quote.bytesIdr)}` : ""} ·{" "}
                       </>
                     )}
                     {quote.photoCount} photos · {quote.videoCount} videos · rate card v
@@ -493,7 +508,7 @@ export function BillingPanelDialog({
                         {hasBreakdown(q) && (
                           <span className="text-muted-foreground">
                             ({q.fixedFeeIdr > 0 && <>fee {formatIdr(q.fixedFeeIdr)} · </>}items{" "}
-                            {formatIdr(q.itemsIdr)} · bytes {formatIdr(q.bytesIdr)}){" "}
+                            {formatIdr(q.itemsIdr)}{q.bytesIdr > 0 && <> · bytes {formatIdr(q.bytesIdr)}</>}){" "}
                           </span>
                         )}
                         <span className="text-muted-foreground">v{q.rateCardVersion}</span>
@@ -617,8 +632,9 @@ function PaymentDialog({
           {hasBreakdown(quote) ? (
             <>
               {" "}
-              — fixed fee {formatIdr(quote.fixedFeeIdr)} + items {formatIdr(quote.itemsIdr)} + bytes{" "}
-              {formatIdr(quote.bytesIdr)}
+              — {quote.fixedFeeIdr > 0 && <>fixed fee {formatIdr(quote.fixedFeeIdr)} + </>}items{" "}
+              {formatIdr(quote.itemsIdr)}
+              {quote.bytesIdr > 0 && <> + bytes {formatIdr(quote.bytesIdr)}</>}
             </>
           ) : null}{" "}
           (QRIS manual payment, v1)
@@ -759,34 +775,18 @@ export function RateCardEditor() {
   const [b1, setB1] = useState("");
   const [b2, setB2] = useState("");
   const [b3, setB3] = useState("");
+  const [b4, setB4] = useState("");
   const [vmin, setVmin] = useState("");
-  const [fee, setFee] = useState("");
   const [ceiling, setCeiling] = useState("");
-  const [freeGb, setFreeGb] = useState("");
-  const [br1, setBr1] = useState("");
-  const [br2, setBr2] = useState("");
-  const [br3, setBr3] = useState("");
-  const [r1, setR1] = useState("");
-  const [r2, setR2] = useState("");
-  const [r3, setR3] = useState("");
-  const [r4, setR4] = useState("");
   const [selected, setSelected] = useState("");
 
   const applyCard = useCallback((c: RateCard) => {
     setB1(String(c.photoBucket1Idr));
     setB2(String(c.photoBucket2Idr));
     setB3(String(c.photoBucket3Idr));
+    setB4(typeof c.photoBucket4Idr === "number" ? String(c.photoBucket4Idr) : "");
     setVmin(String(c.videoPerMinuteIdr));
-    setFee(String(c.fixedJobFeeIdr));
     setCeiling(String(c.videoCeilingPerGbIdr));
-    setFreeGb(String(c.bytesFreeGb));
-    setBr1(String(c.bytesBracket1Gb));
-    setBr2(String(c.bytesBracket2Gb));
-    setBr3(String(c.bytesBracket3Gb));
-    setR1(String(c.bytesRate1Idr));
-    setR2(String(c.bytesRate2Idr));
-    setR3(String(c.bytesRate3Idr));
-    setR4(String(c.bytesRate4Idr));
   }, []);
 
   const load = useCallback(() => {
@@ -805,22 +805,21 @@ export function RateCardEditor() {
     e.preventDefault();
     setBusy(true);
     setError(null);
+    const parse = (val: string, name: string) => {
+      const n = Number(val);
+      if (val.trim() === "" || !Number.isInteger(n) || n < 0) {
+        throw new Error(`${name} must be a non-negative integer`);
+      }
+      return n;
+    };
     try {
       await api.createRateCard({
-        photo_bucket_1_idr: Number(b1),
-        photo_bucket_2_idr: Number(b2),
-        photo_bucket_3_idr: Number(b3),
-        video_per_minute_idr: Number(vmin),
-        fixed_job_fee_idr: Number(fee),
-        video_ceiling_per_gb_idr: Number(ceiling),
-        bytes_free_gb: Number(freeGb),
-        bytes_bracket_1_gb: Number(br1),
-        bytes_bracket_2_gb: Number(br2),
-        bytes_bracket_3_gb: Number(br3),
-        bytes_rate_1_idr: Number(r1),
-        bytes_rate_2_idr: Number(r2),
-        bytes_rate_3_idr: Number(r3),
-        bytes_rate_4_idr: Number(r4),
+        photo_bucket_1_idr: parse(b1, "Photos ≤4 MP"),
+        photo_bucket_2_idr: parse(b2, "Photos 4–14 MP"),
+        photo_bucket_3_idr: parse(b3, "Photos 14–36 MP"),
+        photo_bucket_4_idr: parse(b4, "Photos >36 MP"),
+        video_per_minute_idr: parse(vmin, "Video per minute"),
+        video_ceiling_per_gb_idr: parse(ceiling, "Video byte ceiling"),
       });
       load();
     } catch (err) {
@@ -830,25 +829,13 @@ export function RateCardEditor() {
     }
   }
 
-  // A card whose new knobs are all zero is the zero-filled v1 shape: zeros
-  // disable the fee/ceiling/bytes components on that version.
-  const isZeroed = (c: RateCard) =>
-    c.fixedJobFeeIdr === 0 &&
-    c.videoCeilingPerGbIdr === 0 &&
-    c.bytesFreeGb === 0 &&
-    c.bytesRate1Idr === 0 &&
-    c.bytesRate2Idr === 0 &&
-    c.bytesRate3Idr === 0 &&
-    c.bytesRate4Idr === 0;
-
   return (
     <section className="space-y-4">
       <div>
         <h2 className="text-base font-semibold text-foreground">Rate card</h2>
         <p className="text-xs text-muted-foreground">
           Unit prices in whole IDR. Editing creates a new version; previous versions stay read-only
-          and quotes pin the version used. Zero disables a knob (fee / video ceiling / bytes
-          brackets).
+          and quotes pin the version used.
         </p>
       </div>
       {cards && (
@@ -871,23 +858,31 @@ export function RateCardEditor() {
           </NativeSelect>
         </Field>
       )}
+      {(() => {
+        const cur = cards?.find((x) => String(x.version) === selected) ?? cards?.[0];
+        return cur && typeof cur.photoBucket4Idr !== "number" ? (
+          <p className="text-xs text-amber-600 dark:text-amber-500">
+            Note: Inspecting a legacy 3-tier card. Saving creates a clean-room 4-tier card (fixed fees and storage brackets are eliminated).
+          </p>
+        ) : null;
+      })()}
       <form onSubmit={submit} className="grid gap-3 rounded-xl border border-border bg-card p-4">
         <div className="grid grid-cols-2 gap-3">
           <Field>
-            <Label htmlFor="rc-fee">Fixed job fee (IDR)</Label>
-            <Input id="rc-fee" required value={fee} onChange={(e) => setFee(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-b1">Photos ≤12 MP (IDR)</Label>
+            <Label htmlFor="rc-b1">Photos ≤4 MP (Social / Web) (IDR)</Label>
             <Input id="rc-b1" required value={b1} onChange={(e) => setB1(e.target.value)} />
           </Field>
           <Field>
-            <Label htmlFor="rc-b2">Photos ≤50 MP (IDR)</Label>
+            <Label htmlFor="rc-b2">Photos 4–14 MP (Phone Camera) (IDR)</Label>
             <Input id="rc-b2" required value={b2} onChange={(e) => setB2(e.target.value)} />
           </Field>
           <Field>
-            <Label htmlFor="rc-b3">Photos &gt;50 MP (IDR)</Label>
+            <Label htmlFor="rc-b3">Photos 14–36 MP (Pro Camera) (IDR)</Label>
             <Input id="rc-b3" required value={b3} onChange={(e) => setB3(e.target.value)} />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-b4">Photos &gt;36 MP (Extreme Specialized) (IDR)</Label>
+            <Input id="rc-b4" required value={b4} onChange={(e) => setB4(e.target.value)} />
           </Field>
           <Field>
             <Label htmlFor="rc-vmin">Video per minute (IDR)</Label>
@@ -902,49 +897,9 @@ export function RateCardEditor() {
               onChange={(e) => setCeiling(e.target.value)}
             />
           </Field>
-          <Field>
-            <Label htmlFor="rc-freegb">Free bytes band (GB)</Label>
-            <Input
-              id="rc-freegb"
-              required
-              value={freeGb}
-              onChange={(e) => setFreeGb(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-br1">Bracket 1 upper bound (GB)</Label>
-            <Input id="rc-br1" required value={br1} onChange={(e) => setBr1(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-br2">Bracket 2 upper bound (GB)</Label>
-            <Input id="rc-br2" required value={br2} onChange={(e) => setBr2(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-br3">Bracket 3 upper bound (GB)</Label>
-            <Input id="rc-br3" required value={br3} onChange={(e) => setBr3(e.target.value)} />
-          </Field>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <Field>
-            <Label htmlFor="rc-r1">Bytes rate 1 (IDR/GB) — (free, b1] GB</Label>
-            <Input id="rc-r1" required value={r1} onChange={(e) => setR1(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-r2">Bytes rate 2 (IDR/GB) — (b1, b2] GB</Label>
-            <Input id="rc-r2" required value={r2} onChange={(e) => setR2(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-r3">Bytes rate 3 (IDR/GB) — (b2, b3] GB</Label>
-            <Input id="rc-r3" required value={r3} onChange={(e) => setR3(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-r4">Bytes rate 4 (IDR/GB) — (b3, ∞) GB</Label>
-            <Input id="rc-r4" required value={r4} onChange={(e) => setR4(e.target.value)} />
-          </Field>
         </div>
         <p className="text-xs text-muted-foreground">
-          Bracket upper bounds and rates are editable above; only the video resolution multipliers
-          are fixed by spec: {RESOLUTION_MULTIPLIERS}.
+          Video resolution multipliers are fixed by spec: {RESOLUTION_MULTIPLIERS}.
         </p>
         <FieldError>{error}</FieldError>
         <div>
@@ -965,25 +920,23 @@ export function RateCardEditor() {
                 className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground"
               >
                 <Badge>v{c.version}</Badge>
-                <span>fee {formatIdr(c.fixedJobFeeIdr)}</span>
-                <span>≤12MP {formatIdr(c.photoBucket1Idr)}</span>
-                <span>≤50MP {formatIdr(c.photoBucket2Idr)}</span>
-                <span>&gt;50MP {formatIdr(c.photoBucket3Idr)}</span>
-                <span>video/min {formatIdr(c.videoPerMinuteIdr)}</span>
-                <span>ceiling/GB {formatIdr(c.videoCeilingPerGbIdr)}</span>
-                <span>
-                  free {c.bytesFreeGb} GB · b {c.bytesBracket1Gb}/{c.bytesBracket2Gb}/
-                  {c.bytesBracket3Gb}
-                </span>
-                <span>
-                  rates {formatIdr(c.bytesRate1Idr)}/{formatIdr(c.bytesRate2Idr)}/
-                  {formatIdr(c.bytesRate3Idr)}/{formatIdr(c.bytesRate4Idr)}
-                </span>
-                {isZeroed(c) && (
-                  <span className="text-amber-600 dark:text-amber-500">
-                    zeros disable fee/ceiling/bytes on this version
-                  </span>
+                {typeof c.photoBucket4Idr === "number" ? (
+                  <>
+                    <span>≤4MP {formatIdr(c.photoBucket1Idr)}</span>
+                    <span>4–14MP {formatIdr(c.photoBucket2Idr)}</span>
+                    <span>14–36MP {formatIdr(c.photoBucket3Idr)}</span>
+                    <span>&gt;36MP {formatIdr(c.photoBucket4Idr)}</span>
+                  </>
+                ) : (
+                  <>
+                    <span>≤12MP {formatIdr(c.photoBucket1Idr)}</span>
+                    <span>12–50MP {formatIdr(c.photoBucket2Idr)}</span>
+                    <span>&gt;50MP {formatIdr(c.photoBucket3Idr)}</span>
+                    {Boolean(c.fixedJobFeeIdr && c.fixedJobFeeIdr > 0) && <span>fee {formatIdr(c.fixedJobFeeIdr!)}</span>}
+                  </>
                 )}
+                <span>video/min {formatIdr(c.videoPerMinuteIdr)}</span>
+                {c.videoCeilingPerGbIdr > 0 ? <span>ceiling/GB {formatIdr(c.videoCeilingPerGbIdr)}</span> : null}
               </li>
             ))}
           </ul>

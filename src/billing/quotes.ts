@@ -232,6 +232,7 @@ interface RawRateCard {
   photo_bucket_1_idr: number;
   photo_bucket_2_idr: number;
   photo_bucket_3_idr: number;
+  photo_bucket_4_idr: number | null;
   video_per_minute_idr: number;
   fixed_job_fee_idr: number;
   video_ceiling_per_gb_idr: number;
@@ -274,17 +275,18 @@ function cardPrices(card: Omit<RawRateCard, "version" | "created_at">): RateCard
     photoBucket1Idr: card.photo_bucket_1_idr,
     photoBucket2Idr: card.photo_bucket_2_idr,
     photoBucket3Idr: card.photo_bucket_3_idr,
+    photoBucket4Idr: card.photo_bucket_4_idr ?? undefined,
     videoPerMinuteIdr: card.video_per_minute_idr,
-    fixedJobFeeIdr: card.fixed_job_fee_idr,
-    videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr,
-    bytesFreeGb: card.bytes_free_gb,
-    bytesBracket1Gb: card.bytes_bracket_1_gb,
-    bytesBracket2Gb: card.bytes_bracket_2_gb,
-    bytesBracket3Gb: card.bytes_bracket_3_gb,
-    bytesRate1Idr: card.bytes_rate_1_idr,
-    bytesRate2Idr: card.bytes_rate_2_idr,
-    bytesRate3Idr: card.bytes_rate_3_idr,
-    bytesRate4Idr: card.bytes_rate_4_idr,
+    fixedJobFeeIdr: card.fixed_job_fee_idr ?? 0,
+    videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr ?? 0,
+    bytesFreeGb: card.bytes_free_gb ?? 0,
+    bytesBracket1Gb: card.bytes_bracket_1_gb ?? 30,
+    bytesBracket2Gb: card.bytes_bracket_2_gb ?? 100,
+    bytesBracket3Gb: card.bytes_bracket_3_gb ?? 400,
+    bytesRate1Idr: card.bytes_rate_1_idr ?? 0,
+    bytesRate2Idr: card.bytes_rate_2_idr ?? 0,
+    bytesRate3Idr: card.bytes_rate_3_idr ?? 0,
+    bytesRate4Idr: card.bytes_rate_4_idr ?? 0,
   };
 }
 
@@ -1055,17 +1057,18 @@ export async function createRateCardVersion(
     photo_bucket_1_idr: unknown;
     photo_bucket_2_idr: unknown;
     photo_bucket_3_idr: unknown;
+    photo_bucket_4_idr?: unknown;
     video_per_minute_idr: unknown;
-    fixed_job_fee_idr: unknown;
-    video_ceiling_per_gb_idr: unknown;
-    bytes_free_gb: unknown;
+    video_ceiling_per_gb_idr?: unknown;
+    fixed_job_fee_idr?: unknown;
+    bytes_free_gb?: unknown;
     bytes_bracket_1_gb?: unknown;
     bytes_bracket_2_gb?: unknown;
     bytes_bracket_3_gb?: unknown;
-    bytes_rate_1_idr: unknown;
-    bytes_rate_2_idr: unknown;
-    bytes_rate_3_idr: unknown;
-    bytes_rate_4_idr: unknown;
+    bytes_rate_1_idr?: unknown;
+    bytes_rate_2_idr?: unknown;
+    bytes_rate_3_idr?: unknown;
+    bytes_rate_4_idr?: unknown;
   },
   actor: BillingActor,
 ) {
@@ -1076,13 +1079,7 @@ export async function createRateCardVersion(
     "photo_bucket_2_idr",
     "photo_bucket_3_idr",
     "video_per_minute_idr",
-    "fixed_job_fee_idr",
     "video_ceiling_per_gb_idr",
-    "bytes_free_gb",
-    "bytes_rate_1_idr",
-    "bytes_rate_2_idr",
-    "bytes_rate_3_idr",
-    "bytes_rate_4_idr",
   ] as const) {
     const v = values[key];
     if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
@@ -1090,7 +1087,50 @@ export async function createRateCardVersion(
     }
     parsed[key] = v;
   }
-  // Bracket upper bounds are rate-card data too. Absent → seeded 30/100/400.
+  const is4Tier = values.photo_bucket_4_idr !== undefined && values.photo_bucket_4_idr !== null;
+  if (is4Tier) {
+    const p4 = values.photo_bucket_4_idr;
+    if (typeof p4 !== "number" || !Number.isInteger(p4) || p4 < 0 || p4 > 1_000_000_000) {
+      throw badRequest("photo_bucket_4_idr must be a non-negative integer");
+    }
+    parsed.photo_bucket_4_idr = p4;
+    // Clean-room: 4-tier cards reject fixed fees and storage rates to prevent silent ignoring
+    const hasFeeOrBytes = (
+      (values.fixed_job_fee_idr !== undefined && values.fixed_job_fee_idr !== null && Number(values.fixed_job_fee_idr) > 0) ||
+      (values.bytes_free_gb !== undefined && values.bytes_free_gb !== null && Number(values.bytes_free_gb) > 0) ||
+      (values.bytes_rate_1_idr !== undefined && values.bytes_rate_1_idr !== null && Number(values.bytes_rate_1_idr) > 0) ||
+      (values.bytes_rate_2_idr !== undefined && values.bytes_rate_2_idr !== null && Number(values.bytes_rate_2_idr) > 0) ||
+      (values.bytes_rate_3_idr !== undefined && values.bytes_rate_3_idr !== null && Number(values.bytes_rate_3_idr) > 0) ||
+      (values.bytes_rate_4_idr !== undefined && values.bytes_rate_4_idr !== null && Number(values.bytes_rate_4_idr) > 0) ||
+      (values.bytes_bracket_1_gb !== undefined && values.bytes_bracket_1_gb !== null && values.bytes_bracket_1_gb !== 30) ||
+      (values.bytes_bracket_2_gb !== undefined && values.bytes_bracket_2_gb !== null && values.bytes_bracket_2_gb !== 100) ||
+      (values.bytes_bracket_3_gb !== undefined && values.bytes_bracket_3_gb !== null && values.bytes_bracket_3_gb !== 400)
+    );
+    if (hasFeeOrBytes) {
+      throw badRequest("4-tier rate cards do not accept fixed fees or storage bracket configuration");
+    }
+  }
+  for (const key of [
+    "fixed_job_fee_idr",
+    "bytes_free_gb",
+    "bytes_rate_1_idr",
+    "bytes_rate_2_idr",
+    "bytes_rate_3_idr",
+    "bytes_rate_4_idr",
+  ] as const) {
+    const v = values[key];
+    if (v === undefined || v === null) {
+      if (!is4Tier) {
+        throw badRequest(`${key} must be a non-negative integer`);
+      }
+      parsed[key] = 0;
+      continue;
+    }
+    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
+      throw badRequest(`${key} must be a non-negative integer`);
+    }
+    parsed[key] = v;
+  }
   for (const key of ["bytes_bracket_1_gb", "bytes_bracket_2_gb", "bytes_bracket_3_gb"] as const) {
     const v = values[key];
     if (v === undefined || v === null) continue;
@@ -1115,6 +1155,7 @@ export async function createRateCardVersion(
         photoBucket1Idr: parsed.photo_bucket_1_idr,
         photoBucket2Idr: parsed.photo_bucket_2_idr,
         photoBucket3Idr: parsed.photo_bucket_3_idr,
+        photoBucket4Idr: parsed.photo_bucket_4_idr ?? null,
         videoPerMinuteIdr: parsed.video_per_minute_idr,
         fixedJobFeeIdr: parsed.fixed_job_fee_idr,
         videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,

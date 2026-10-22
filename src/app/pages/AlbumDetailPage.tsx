@@ -1,3 +1,4 @@
+import { ILLUSTRATION_BACKGROUNDS, ILLUSTRATION_SHAPES, seededRandom } from "../lib/illustration";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { Album } from "../api";
 import { api } from "../api";
@@ -177,31 +178,8 @@ function NotFoundView() {
 // Illustration
 // ---------------------------------------------------------------------------
 
-/** Deterministic 0..1 PRNG (mulberry32) seeded by the album id. */
-function seededRandom(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const ILLUSTRATION_BACKGROUNDS = [
-  "fill-secondary-container",
-  "fill-tertiary-container",
-  "fill-accent",
-  "fill-muted",
-] as const;
-
-const ILLUSTRATION_SHAPES = [
-  "fill-primary",
-  "fill-tertiary-container",
-  "fill-secondary",
-  "fill-error-container-muted",
-] as const;
+// The PRNG and palettes live in `lib/illustration.ts`, shared with the
+// no-albums empty state (design D2 of add-empty-state-example-flow).
 
 /**
  * Full-bleed top area (~38% of the viewport height): a deterministic
@@ -251,7 +229,8 @@ function AlbumIllustration({ id }: { id: number }) {
 // Price breakdown
 // ---------------------------------------------------------------------------
 
-const PHOTO_TIERS = ["≤12MP", "12–50MP", ">50MP"] as const;
+const PHOTO_TIERS_3 = ["≤12MP", "12–50MP", ">50MP"] as const;
+const PHOTO_TIERS_4 = ["≤4MP", "4–14MP", "14–36MP", ">36MP"] as const;
 const VIDEO_TIERS = ["≤720p", "721–2159px", "≥2160px"] as const;
 
 /** Same GB formatting the admin panel renders (billing-panel). */
@@ -262,7 +241,6 @@ function formatBytesGb(bytes: number): string {
   const fraction = (value % scale).toString().padStart(9, "0").replace(/0+$/, "");
   return `${value / scale}${fraction ? `.${fraction}` : ""} GB`;
 }
-
 function formatIdr(amount: number): string {
   return `Rp ${amount.toLocaleString("id-ID")}`;
 }
@@ -303,14 +281,18 @@ function PriceBreakdown({ album }: { album: Album }) {
 
   if (detail?.v === 2) {
     const card = detail.rateCard;
-    const photoUnit = [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr];
+    const is4 = detail.photos.length === 4;
+    const tiers = is4 ? PHOTO_TIERS_4 : PHOTO_TIERS_3;
+    const photoUnit = is4
+      ? [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr, card.photoBucket4Idr ?? 0]
+      : [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr];
     return (
       <div className="divide-y divide-border/40">
         {detail.photos.map((count, i) =>
           count > 0 ? (
             <BreakdownRow
               key={`photo-${i}`}
-              label={`${plural(count, "photo")} ${PHOTO_TIERS[i]}`}
+              label={`${plural(count, "photo")} ${tiers[i]}`}
               charge={count * photoUnit[i]}
             />
           ) : null,
@@ -324,7 +306,7 @@ function PriceBreakdown({ album }: { album: Album }) {
             />
           ) : null,
         )}
-        {detail.bytesBrackets.some((b) => b > 0) && (
+        {detail.bytesBrackets && detail.bytesBrackets.some((b) => b > 0) && (
           <BreakdownRow
             label={`Bytes per bracket: ${detail.bytesBrackets.map(formatBytesGb).join(" / ")}`}
           />

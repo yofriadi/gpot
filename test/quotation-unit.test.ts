@@ -23,6 +23,15 @@ describe("exact arithmetic and frozen explanation", () => {
     expect(result.breakdown.videoCeilingBound).toBe(1);
     expect(result.totals.itemsIdr).toBe(5);
     expect(parseItemBreakdown(JSON.stringify(result.breakdown))).toEqual(result.breakdown);
+    const fourTierBreakdown = {
+      ...result.breakdown,
+      photos: [1, 2, 3, 4],
+      rateCard: { ...result.breakdown.rateCard, photoBucket4Idr: 100 },
+    };
+    expect(parseItemBreakdown(JSON.stringify(fourTierBreakdown))).toEqual(fourTierBreakdown);
+    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, photos: [1, 2, 3, 4] }))).toBeNull();
+    expect(parseItemBreakdown(JSON.stringify({ ...fourTierBreakdown, rateCard: { ...fourTierBreakdown.rateCard, photoBucket4Idr: -5 } }))).toBeNull();
+    expect(parseItemBreakdown(JSON.stringify({ ...fourTierBreakdown, rateCard: { ...fourTierBreakdown.rateCard, bytesBracket1Gb: 200, bytesBracket2Gb: 100 } }))).toBeNull();
     expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, videoChargedIdr: [0, 7, 0] }))).toBeNull();
     expect(parseItemBreakdown(null)).toBeNull();
     expect(parseItemBreakdown('{"v":99}')).toBeNull();

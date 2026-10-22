@@ -291,10 +291,13 @@ Flag transitions SHALL keep pending, review, and excluded states mutually exclus
 
 Quote arithmetic SHALL be a pure calculation from stored width, height, duration_ms, bytes, and rate-card prices. Inputs and persisted outputs SHALL be checked safe integers; intermediate products SHALL use exact integer arithmetic, not floating-point multiplication that can lose precision above 2^53. Total IDR is the exact sum of fixed fee, items, and bytes, with no rounding at the total level.
 
-- Photos: buckets (0,12] / (12,50] / (50,∞) MP; compare integer pixel products to the boundaries, then charge the bucket unit price.
+- Photos: 
+  - Clean-room 4-tier model (when photo_bucket_4_idr is defined): buckets (0,4] MP (social/web), (4,14] MP (phone camera), (14,36] MP (pro/mirrorless camera), and (36,∞) MP (extreme specialized).
+  - Legacy 3-tier model (when photo_bucket_4_idr is null): buckets (0,12], (12,50], (50,∞) MP.
+  Compare integer pixel products to the boundaries, then charge the bucket unit price.
 - Videos: minutes=max(1,ceil(duration_ms/60000)); multiplier by the shorter dimension is ×1 at ≤720, ×1.5 at 721–2159, ×2 at ≥2160. Round EACH video's duration charge up, then cap at ceil(video_ceiling_per_gb_idr×bytes/10^9). A zero ceiling disables the cap; legacy null bytes use duration only and contribute zero bytes.
-- Bytes: total billable bytes are allocated to four progressive ranges (max(lower,bytes_free_gb),upper], with bounds bytes_bracket_1..3_gb. A bracket below the free band is empty. Apply ceil(rate×bracket_bytes/10^9) once per bracket. Zero rate means free. GB is decimal (10^9 bytes).
-- Fixed job fee: add fixed_job_fee_idr exactly once.
+- Clean-room 4-tier cards: fixed fees and progressive storage brackets are eliminated (total IDR is the exact sum of photo and video items).
+- Legacy 3-tier cards: total billable bytes are allocated to four progressive ranges (max(lower,bytes_free_gb),upper], with bounds bytes_bracket_1..3_gb, plus fixed_job_fee_idr.
 
 Only fully-priceable rows participate. Pending rows are excluded and hold automatic issuing only until the hold bound, or until a recovery override; needs_review/excluded rows never participate. Frozen v2 detail stores per-tier sums of individual duration and charged video amounts, not aggregate-minute repricing. Invalid or overflowing persisted values SHALL be rejected rather than rounded silently.
 
@@ -305,9 +308,9 @@ Review backfill SHALL validate the proposed billable subset and its frozen quant
 - **WHEN** otherwise safe integer backfill inputs would make the quote's frozen detail or aggregate totals unrepresentable
 - **THEN** the request rejects with an actionable validation error while the entry remains needs_review and the existing quotation remains unchanged
 
-#### Scenario: MP and portrait-video boundaries remain exact
+#### Scenario: MP and portrait-video boundaries remain exact (legacy 3-tier card)
 
-- **WHEN** a photo is 4000×3000 or a video is 1080×2400 and 95000ms
+- **WHEN** a photo is 4000×3000 under a legacy 3-tier card or a video is 1080×2400 and 95000ms
 - **THEN** the photo is bucket 1 and the video is two minutes at ×1.5
 
 #### Scenario: Individually rounded video charges remain explainable
@@ -325,10 +328,15 @@ Review backfill SHALL validate the proposed billable subset and its frozen quant
 - **WHEN** rate×bytes exceeds 2^53 but its rounded quotient is a safe integer
 - **THEN** the exact quotient is charged; unsafe inputs or persisted totals are rejected
 
-#### Scenario: MP bucket boundary
+#### Scenario: MP bucket boundary (legacy 3-tier card)
 
-- **WHEN** a photo is exactly 12.0 MP (e.g. 4000×3000)
+- **WHEN** a photo is exactly 12.0 MP (e.g. 4000×3000) under a legacy 3-tier card
 - **THEN** it is priced in the (0,12] bucket
+
+#### Scenario: MP bucket boundary (clean-room 4-tier card)
+
+- **WHEN** a photo is 4.0 MP (e.g. 2000×2000) under a 4-tier card
+- **THEN** it is priced in the (0,4] bucket (social/web)
 
 #### Scenario: Vertical video tier
 
@@ -380,10 +388,10 @@ Review backfill SHALL validate the proposed billable subset and its frozen quant
 - **WHEN** total billable bytes are 8 GB and bytes_free_gb=0, bytes_rate_1_idr=6000
 - **THEN** the bytes charge is 8×6000 = 48,000 IDR — every GB charges from the first byte
 
-#### Scenario: Fixed fee once per quote
+#### Scenario: Fixed fee once per quote (legacy 3-tier card)
 
-- **WHEN** any quote is computed
-- **THEN** fixed_job_fee_idr is added exactly once, independent of item counts and bytes (the v3+ seeds set it to 0 — removed; zero disables the component)
+- **WHEN** any quote under a legacy 3-tier card is computed
+- **THEN** fixed_job_fee_idr is added exactly once, independent of item counts and bytes (clean-room 4-tier cards eliminate the fee completely; legacy v3/v4 cards set it to 0)
 
 #### Scenario: Integer totals
 
@@ -392,20 +400,20 @@ Review backfill SHALL validate the proposed billable subset and its frozen quant
 
 ### Requirement: Admin-editable rate card
 
-The system SHALL provide an admin-editable, versioned rate card in IDR (integer values) defining: the fixed job fee; photo price per megapixel bucket; video price per minute (resolution multipliers ×1 / ×1.5 / ×2 remain fixed by spec); the per-video byte ceiling rate (per GB, 0 = uncapped); the free-bytes band in GB; the three bytes-bracket upper bounds (`bytes_bracket_1..3_gb`, seed 30 / 100 / 400 GB, non-decreasing); and the four bytes-bracket per-GB rates for (free,b1] / (b1,b2] / (b2,b3] / (b3,∞) GB. Quotes MUST record the rate-card version used. Editing the rate card creates a new version (previous versions retained read-only; no version's values are ever updated in place). All price knobs SHALL be adjustable by the admin without code changes. Rate-card edits and version creation MUST be audit-logged. The hold, poll, and re-issue windows are periods, not prices, and SHALL NOT be rate-card columns.
+The system SHALL provide an admin-editable, versioned rate card in IDR (integer values). For the clean-room 4-tier model, it defines: four photo prices (≤4MP, 4–14MP, 14–36MP, >36MP), video price per minute (multipliers ×1/×1.5/×2 fixed by spec), and the per-video byte ceiling rate (per GB, 0 = uncapped). For legacy cards, it additionally defines fixed job fees, free bytes bands, and progressive storage bracket rates. Quotes MUST record the rate-card version used. Editing the rate card creates a new version (previous versions retained read-only; no version's values are ever updated in place). All price knobs SHALL be adjustable by the admin without code changes. Rate-card edits and version creation MUST be audit-logged. The hold, poll, and re-issue windows are periods, not prices, and SHALL NOT be rate-card columns.
 
 Because quotations are issued against whatever card is current at issue time, **every view of an existing quote SHALL render the rate card at that quote's pinned version** — unit prices, bracket bounds, and reference inputs alike — and MUST NOT substitute the latest version. The latest version is rendered only where no quote exists for the source yet (a forward-looking "what this would cost" view). A quote view whose displayed unit prices cannot reproduce its own frozen amounts is a defect.
 
 Every quote view SHALL additionally display a **Google One tier reference**: the cheapest real Google One plan (Indonesia monthly prices, decimal GB/TB as Google One markets them) whose capacity covers the quote's total billable bytes — 15 GB free = Rp 0/mo, 30 GB = Rp 14.500/mo, 100 GB = Rp 32.000/mo, 400 GB = Rp 75.000/mo, 2 TB = Rp 158.000/mo, 5 TB = Rp 309.000/mo; above 2 TB the referenced monthly cost is the cheaper of ceil(bytes / 2 TB) × Rp 158.000 and ceil(bytes / 5 TB) × Rp 309.000. The reference and break-even inputs SHALL resolve deterministically: the active quote (issued) if present, else the latest non-void quote, else — for a source with no quote at all — the live ledger summary bytes; a quote-derived reference uses that quote's frozen billable bytes and amount, and a live-ledger reference (no quote exists) MUST NOT show a break-even because no service amount exists. The reference SHALL be labeled as an estimate of Google's monthly cost vs the service's one-time price, MUST NOT be part of the charged amount, and — when the referenced monthly cost is greater than 0 and a quote amount exists — SHALL be accompanied by a **break-even months** line computed as ceil(service amount ÷ referenced monthly cost).
 
-#### Scenario: Edit rate card
+#### Scenario: Edit rate card (clean-room 4-tier model)
 
-- **WHEN** the admin edits rate-card values (including any of: fixed fee, photo buckets, video per-minute, video ceiling, free GB, bracket bounds, bracket rates)
-- **THEN** a new version is created; existing quotes keep their pinned version and amounts
+- **WHEN** the admin edits rate-card values in the dashboard (the four photo tiers, video per-minute, and video byte ceiling)
+- **THEN** a new version is created; legacy fee and storage bracket configuration are retired on clean-room cards, while existing quotes keep their pinned version and amounts
 
-#### Scenario: All price knobs adjustable without code change
+#### Scenario: All active price knobs adjustable without code change
 
-- **WHEN** the admin needs to adjust any price (e.g. raise the video ceiling, move a bracket bound, or change the 30–100 GB bracket rate)
+- **WHEN** the admin needs to adjust any active price (e.g. adjust photo tier 1–4 rates, raise the video per-minute rate, or adjust the video byte ceiling)
 - **THEN** they create a new rate-card version from the dashboard; no deployment or code change is required
 
 #### Scenario: Windows are not price knobs

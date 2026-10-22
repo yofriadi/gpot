@@ -229,6 +229,86 @@ describe("pricing engine — photo buckets", () => {
     expect(photoBucket(10001, 5000)).toBe(3);
     expect(pricePhoto(10001, 5000, CARD)).toBe(6000);
   });
+  it("prices 4-tier photo buckets: social (≤4MP), phone (4-14MP), pro (14-36MP), extreme (>36MP)", () => {
+    const cleanCard: RateCardPrices = {
+      photoBucket1Idr: 20,
+      photoBucket2Idr: 35,
+      photoBucket3Idr: 65,
+      photoBucket4Idr: 130,
+      videoPerMinuteIdr: 300,
+      videoCeilingPerGbIdr: 5000,
+    };
+    // 2000x2000 = 4 MP -> Bucket 1 (social/web)
+    expect(photoBucket(2000, 2000, 4)).toBe(1);
+    expect(pricePhoto(2000, 2000, cleanCard)).toBe(20);
+
+    // 4000x3000 = 12 MP -> Bucket 2 (phone camera)
+    expect(photoBucket(4000, 3000, 4)).toBe(2);
+    expect(pricePhoto(4000, 3000, cleanCard)).toBe(35);
+
+    // 6240x4160 = 25.96 MP (Fujifilm 26MP) -> Bucket 3 (pro mirrorless)
+    expect(photoBucket(6240, 4160, 4)).toBe(3);
+    expect(pricePhoto(6240, 4160, cleanCard)).toBe(65);
+
+    // 9504x6336 = 60.2 MP (Sony 61MP) -> Bucket 4 (extreme specialized)
+    expect(photoBucket(9504, 6336, 4)).toBe(4);
+    expect(pricePhoto(9504, 6336, cleanCard)).toBe(130);
+    // Exact pixel boundaries for 4 tiers
+    expect(photoBucket(4000, 1000, 4)).toBe(1); // exactly 4,000,000 px
+    expect(photoBucket(4000001, 1, 4)).toBe(2); // 4,000,001 px
+    expect(photoBucket(7000, 2000, 4)).toBe(2); // exactly 14,000,000 px
+    expect(photoBucket(14000001, 1, 4)).toBe(3); // 14,000,001 px
+    expect(photoBucket(6000, 6000, 4)).toBe(3); // exactly 36,000,000 px
+    expect(photoBucket(36000001, 1, 4)).toBe(4); // 36,000,001 px
+
+    // 4-tier card with photoBucket4Idr = 0 (free tier 4) still operates in 4-tier mode
+    expect(pricePhoto(36000001, 1, { ...cleanCard, photoBucket4Idr: 0 })).toBe(0);
+  });
+
+  it("4-tier card ignores fee and storage even if present on card object", () => {
+    const cleanCardWithFee: RateCardPrices = {
+      photoBucket1Idr: 20,
+      photoBucket2Idr: 35,
+      photoBucket3Idr: 65,
+      photoBucket4Idr: 130,
+      videoPerMinuteIdr: 300,
+      videoCeilingPerGbIdr: 5000,
+      fixedJobFeeIdr: 50_000,
+      bytesRate1Idr: 6_000,
+    };
+    const totals = computeQuoteTotals([
+      { mime: "image/jpeg", width: 2000, height: 2000, durationMs: null, bytes: 10 * GB },
+    ], cleanCardWithFee);
+    expect(totals.fixedFeeIdr).toBe(0);
+    expect(totals.bytesIdr).toBe(0);
+    expect(totals.amountIdr).toBe(20);
+  });
+
+  it("3-tier card (omitting photoBucket4Idr) still charges fee and storage", () => {
+    const threeTierCard: RateCardPrices = {
+      photoBucket1Idr: 25,
+      photoBucket2Idr: 50,
+      photoBucket3Idr: 100,
+      videoPerMinuteIdr: 40,
+      videoCeilingPerGbIdr: 3000,
+      fixedJobFeeIdr: 50_000,
+      bytesFreeGb: 15,
+      bytesBracket1Gb: 30,
+      bytesBracket2Gb: 100,
+      bytesBracket3Gb: 400,
+      bytesRate1Idr: 12_000,
+      bytesRate2Idr: 8000,
+      bytesRate3Idr: 3000,
+      bytesRate4Idr: 1250,
+    };
+    const totals = computeQuoteTotals([
+      { mime: "image/jpeg", width: 4000, height: 3000, durationMs: null, bytes: 20 * GB },
+    ], threeTierCard);
+    expect(totals.fixedFeeIdr).toBe(50_000);
+    expect(totals.bytesIdr).toBe(60_000); // (20-15) * 12,000 = 60,000
+    expect(totals.itemsIdr).toBe(25);
+    expect(totals.amountIdr).toBe(50_000 + 60_000 + 25);
+  });
 });
 
 describe("pricing engine — video minutes and tiers", () => {
@@ -305,6 +385,36 @@ describe("pricing engine — totals", () => {
     });
     // Component invariant: the total is the exact component sum.
     expect(totals.amountIdr).toBe(totals.fixedFeeIdr + totals.itemsIdr + totals.bytesIdr);
+  });
+  it("clean-room 4-tier pricing: sums exact photo + video charges with no fixed fee and no storage tier", () => {
+    const cleanCard: RateCardPrices = {
+      photoBucket1Idr: 20,
+      photoBucket2Idr: 35,
+      photoBucket3Idr: 65,
+      photoBucket4Idr: 130,
+      videoPerMinuteIdr: 300,
+      videoCeilingPerGbIdr: 5000,
+    };
+    const totals = computeQuoteTotals(
+      [
+        { mime: "image/jpeg", width: 2000, height: 2000, durationMs: null, bytes: 1_000_000 }, // Tier 1 (4MP): 20
+        { mime: "image/jpeg", width: 4000, height: 3000, durationMs: null, bytes: 4_000_000 }, // Tier 2 (12MP): 35
+        { mime: "image/jpeg", width: 6240, height: 4160, durationMs: null, bytes: 20_000_000 }, // Tier 3 (26MP Fuji): 65
+        { mime: "image/jpeg", width: 9504, height: 6336, durationMs: null, bytes: 60_000_000 }, // Tier 4 (60MP): 130
+        { mime: "video/mp4", width: 1080, height: 1920, durationMs: 120_000, bytes: 500_000_000 }, // 2 min 1080p: 2 * 300 * 1.5 = 900 (ceiling 2500 does not bind)
+      ],
+      cleanCard,
+    );
+    expect(totals).toEqual({
+      photoCount: 4,
+      videoCount: 1,
+      bytes: 585_000_000,
+      amountIdr: 1150, // 20 + 35 + 65 + 130 + 900 = 1150
+      fixedFeeIdr: 0,
+      itemsIdr: 1150,
+      bytesIdr: 0,
+    });
+    expect(totals.amountIdr).toBe(totals.itemsIdr);
   });
 
   it("empty ledger totals zero", () => {

@@ -104,27 +104,18 @@ export interface RateCard {
   photoBucket1Idr: number;
   photoBucket2Idr: number;
   photoBucket3Idr: number;
+  photoBucket4Idr?: number | null;
   videoPerMinuteIdr: number;
-  /** Fixed job fee per quote; 0 = disabled. */
-  fixedJobFeeIdr: number;
-  /** Per-video byte ceiling rate (IDR/GB); 0 = uncapped. */
   videoCeilingPerGbIdr: number;
-  /** Free bytes band (GB) before the brackets start. */
-  bytesFreeGb: number;
-  /** Upper bound of bracket 1, in GB. */
-  bytesBracket1Gb: number;
-  /** Upper bound of bracket 2, in GB. */
-  bytesBracket2Gb: number;
-  /** Upper bound of bracket 3, in GB. */
-  bytesBracket3Gb: number;
-  /** Per-GB rate, (free,b1] GB bracket. */
-  bytesRate1Idr: number;
-  /** Per-GB rate, (b1,b2] GB bracket. */
-  bytesRate2Idr: number;
-  /** Per-GB rate, (b2,b3] GB bracket. */
-  bytesRate3Idr: number;
-  /** Per-GB rate, (b3,∞) GB bracket. */
-  bytesRate4Idr: number;
+  fixedJobFeeIdr?: number;
+  bytesFreeGb?: number;
+  bytesBracket1Gb?: number;
+  bytesBracket2Gb?: number;
+  bytesBracket3Gb?: number;
+  bytesRate1Idr?: number;
+  bytesRate2Idr?: number;
+  bytesRate3Idr?: number;
+  bytesRate4Idr?: number;
   createdAt: string;
 }
 
@@ -340,17 +331,18 @@ export const api = {
     photo_bucket_1_idr: number;
     photo_bucket_2_idr: number;
     photo_bucket_3_idr: number;
+    photo_bucket_4_idr?: number;
     video_per_minute_idr: number;
-    fixed_job_fee_idr: number;
     video_ceiling_per_gb_idr: number;
-    bytes_free_gb: number;
+    fixed_job_fee_idr?: number;
+    bytes_free_gb?: number;
     bytes_bracket_1_gb?: number;
     bytes_bracket_2_gb?: number;
     bytes_bracket_3_gb?: number;
-    bytes_rate_1_idr: number;
-    bytes_rate_2_idr: number;
-    bytes_rate_3_idr: number;
-    bytes_rate_4_idr: number;
+    bytes_rate_1_idr?: number;
+    bytes_rate_2_idr?: number;
+    bytes_rate_3_idr?: number;
+    bytes_rate_4_idr?: number;
   }) =>
     request<RateCard>("/api/billing/rate-cards", {
       method: "POST",

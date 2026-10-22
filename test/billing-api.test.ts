@@ -221,6 +221,87 @@ describe("rate card API", () => {
     });
     expect(res.status).toBe(400);
   });
+  it.each([
+    ["fixed_job_fee_idr", 50_000],
+    ["bytes_free_gb", 15],
+    ["bytes_rate_1_idr", 6_000],
+    ["bytes_bracket_1_gb", 20],
+  ])("rejects 4-tier cards that supply %s with 400", async (key, val) => {
+    const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
+      method: "POST",
+      headers: { ...ORIGIN, cookie: adminCookie },
+      body: JSON.stringify({
+        photo_bucket_1_idr: 20,
+        photo_bucket_2_idr: 35,
+        photo_bucket_3_idr: 65,
+        photo_bucket_4_idr: 130,
+        video_per_minute_idr: 300,
+        video_ceiling_per_gb_idr: 5000,
+        [key]: val,
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toContain("4-tier rate cards do not accept fixed fees or storage bracket configuration");
+  });
+
+  it("creates a 4-tier card and prices quotes end-to-end with 4 photo tiers", async () => {
+    const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
+      method: "POST",
+      headers: { ...ORIGIN, cookie: adminCookie },
+      body: JSON.stringify({
+        photo_bucket_1_idr: 20,
+        photo_bucket_2_idr: 35,
+        photo_bucket_3_idr: 65,
+        photo_bucket_4_idr: 130,
+        video_per_minute_idr: 300,
+        video_ceiling_per_gb_idr: 5000,
+      }),
+    });
+    expect(create.status).toBe(201);
+    const card = (await create.json()) as { version: number; photoBucket4Idr: number };
+    expect(card.photoBucket4Idr).toBe(130);
+
+    const customer = await createCustomer();
+    const sourceId = await createSource(customer, "https://drive.google.com/drive/folders/test4tier");
+    await env.DB.prepare(
+      "UPDATE links SET last_completed_inspection_at = datetime('now') WHERE id = ?",
+    ).bind(sourceId).run();
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, bytes, width, height, drive_modified_time, metered_at)
+       VALUES (?, 'f1', '12mp.jpg', 'image/jpeg', 2000000, 4000, 3000, datetime('now'), datetime('now')),
+              (?, 'f2', '26mp.jpg', 'image/jpeg', 15000000, 6240, 4160, datetime('now'), datetime('now'))`,
+    ).bind(sourceId, sourceId).run();
+
+    const quoteRes = await SELF.fetch(`http://localhost/api/billing/sources/${sourceId}/quotes`, {
+      method: "POST",
+      headers: { ...ORIGIN, cookie: adminCookie },
+    });
+    expect(quoteRes.status).toBe(201);
+    const { quote } = (await quoteRes.json()) as { quote: { id: number; amountIdr: number; rateCardVersion: number; itemBreakdownJson: string } };
+    expect(quote.rateCardVersion).toBe(card.version);
+    // 12 MP is Bucket 2 (35 IDR), 26 MP is Bucket 3 (65 IDR) -> 35 + 65 = 100 IDR
+    expect(quote.amountIdr).toBe(100);
+
+    const breakdown = JSON.parse(quote.itemBreakdownJson) as { photos: number[]; rateCard: { photoBucket4Idr: number } };
+    expect(breakdown.photos).toEqual([0, 1, 1, 0]);
+    expect(breakdown.rateCard.photoBucket4Idr).toBe(130);
+    const row = await env.DB.prepare(
+      "SELECT amount_idr, fixed_fee_idr, items_idr, bytes_idr, item_breakdown_json FROM quotes WHERE id = ?",
+    ).bind(quote.id).first<{
+      amount_idr: number;
+      fixed_fee_idr: number;
+      items_idr: number;
+      bytes_idr: number;
+      item_breakdown_json: string;
+    }>();
+    expect(row!.amount_idr).toBe(100);
+    expect(row!.fixed_fee_idr).toBe(0);
+    expect(row!.items_idr).toBe(100);
+    expect(row!.bytes_idr).toBe(0);
+    const persistedBreakdown = JSON.parse(row!.item_breakdown_json);
+    expect(persistedBreakdown.photos).toEqual([0, 1, 1, 0]);
+    expect(persistedBreakdown.rateCard.photoBucket4Idr).toBe(130);
+  });
 });
 
 describe("inspection HTTP actions", () => {
