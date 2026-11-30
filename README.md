@@ -36,7 +36,14 @@ pnpm exec wrangler kv namespace create SESSIONS
 pnpm run db:generate          # generate SQL migrations from the Drizzle schema
 pnpm run db:migrate           # apply to local D1
 pnpm run seed                 # create the admin account (prompts for email/name)
+
+# Local sign-in: copy the two Google sign-in credentials and APP_ORIGIN into
+# .dev.vars (see "Sign-in with Google" below). Sign-in fails closed without them.
 ```
+
+`.dev.vars` is the local Worker secret file (git-ignored) and must contain
+`APP_ORIGIN=http://localhost:5173` plus the sign-in Web Client's
+`GOOGLE_AUTH_CLIENT_ID` / `GOOGLE_AUTH_CLIENT_SECRET`.
 
 ## Development
 
@@ -62,8 +69,10 @@ pnpm exec wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
 pnpm run db:migrate:remote
 pnpm run seed:remote
 
-# 3. Origin pinning (optional but recommended):
-pnpm exec wrangler secret put APP_ORIGIN   # e.g. https://photos.example.com
+# 3. Sign-in secrets (REQUIRED — sign-in fails closed without them):
+pnpm exec wrangler secret put APP_ORIGIN            # https://gpot.web.id
+pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_ID
+pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_SECRET
 
 # 4. Custom domain: uncomment the top-level `routes` block in wrangler.toml
 #    with your hostname (zone must be on Cloudflare DNS), then:
@@ -101,12 +110,71 @@ scripts/seed.mjs       idempotent admin seeding
 migrations/            D1 SQL migrations (drizzle-kit generated)
 ```
 
+## Sign-in with Google
+
+Sign-in is a single step: one top-level navigation to `/api/auth/google`
+(OAuth 2.0 / OIDC with PKCE, `scope=openid email profile`). There is no email
+code, no password, and no Google Identity Services script — which is also why it
+works inside the in-app webviews customers arrive from.
+
+- **Flow.** `GET /api/auth/google` redirects to Google with an S256 PKCE
+  challenge and sets the `gpot_oauth_state` cookie (HttpOnly, `SameSite=Lax`,
+  `Path=/api/auth/google/callback`, 10-minute TTL). `GET
+/api/auth/google/callback` validates state, exchanges the code at the pinned
+  token endpoint (10s timeout), validates the ID token (`iss`, `aud` =
+  `GOOGLE_AUTH_CLIENT_ID`, `exp`/`iat` with 60s skew, verified email, `sub` ≤
+  255), and only then issues the 30-day non-rolling KV session. Every failure
+  redirects to `/login?error=auth_failed` (cancellation →
+  `/login?error=access_denied`) with the state cookie cleared and no session.
+- **Account resolution.** By `google_sub` first; otherwise a **one-time**
+  conditional link by email (`WHERE google_sub IS NULL`), so a concurrent
+  callback cannot overwrite the winner. An email already bound to a different
+  subject fails closed rather than merging accounts.
+- **Self-signup.** A Google account with no matching `users` row creates its own
+  `customer` row (plus a `user.create` audit entry with `source: "google_oauth"`)
+  on first sign-in. There is still no signup _endpoint_.
+- **`APP_ORIGIN` is required** (`https://gpot.web.id` in production, set as a
+  Worker secret; `http://localhost:5173` in `.dev.vars`). It pins the OAuth
+  `redirect_uri` and the origin check for every mutating request. An empty or
+  malformed value makes sign-in fail closed — it does **not** fall back to the
+  request's `Host` header.
+- **Dedicated sign-in-only GCP project.** Sign-in must not share credentials
+  with the Drive inspection client. `GOOGLE_AUTH_CLIENT_ID` /
+  `GOOGLE_AUTH_CLIENT_SECRET` belong to a **separate** Web Client whose
+  authorized redirect URI is `<APP_ORIGIN>/api/auth/google/callback` and whose
+  consent screen requests only `openid email profile`. Inspection keeps its own
+  project and `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` /
+  `GOOGLE_REFRESH_TOKEN` with the `drive.readonly` scope (see
+  [docs/billing-runbook.md](./docs/billing-runbook.md) §1). Never register the
+  sign-in redirect on the Drive project or vice versa.
+
+### Residual first-link risk (pre-created customers)
+
+An admin creating a customer with `POST /api/users` (or a seeded row) leaves
+`google_sub` NULL, and the row is bound by whoever completes the first Google
+sign-in with that exact email. The link is **silent** — unlike self-signup it
+writes no audit entry — and Google's `email_verified` claim only proves the
+account controls that mailbox, not that it is the intended person. Mitigate it
+out of band: confirm the customer's Google address with them (in writing), or
+prefer letting them self-signup rather than pre-creating the row at all. If a
+wrong account claims a row, the account is already bound to that `sub` and a
+_different_ Google account for the same email fails closed — treat it
+as an incident: reconcile the row's email/owner with the operator rather than
+editing audit history.
+
+### Rollout notes (manual gates)
+
+The cutover, backup, and rollback procedure lives in
+[docs/billing-runbook.md](./docs/billing-runbook.md) §7. It is not automated and
+`wrangler deploy --dry-run` does **not** prove remote secrets, Google consent
+status, or redirect registration.
+
 ## Notes
 
-- Login is a two-step email-code flow (openspec `add-email-code-login`): a one-time
-  6-digit code is emailed via Resend and verified before any session is created.
-  Setup: `docs/email-code-setup.md`.
-- No signup endpoints exist; all accounts are admin-created except the seeded admin.
+- Sign-in is Google OAuth (openspec `replace-otp-with-google-auth`); see
+  [Sign-in with Google](#sign-in-with-google).
+- No signup _endpoints_ exist; a brand-new Google account creates its own
+  `customer` row on first sign-in, and all other accounts are admin-created.
 - Accounts are never deactivated or deleted; emails are immutable.
 - Links are append-only: sources are retired by cancelling them, and a wrong
   share link is superseded by creating a new one (never deleted).

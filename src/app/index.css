@@ -240,6 +240,14 @@
      forever. `backwards` covers the pre-start frame without keeping the end
      state; the card's resting `opacity`/`translate` are already `1`/`none`. */
   --animate-album-enter: album-enter var(--duration-ui) var(--ease-out) backwards;
+
+  /* Landing page (`routes/index.tsx`) section reveal. On engines with
+     scroll-driven animations it is re-timed to the element entering the
+     viewport (see the @supports block after the keyframes); elsewhere it
+     simply plays on load, which is invisible for below-fold content anyway.
+     The fallback therefore takes the short UI duration. Neutralized by class
+     name in the reduced-motion block below. */
+  --animate-reveal: reveal-rise var(--duration-ui) var(--ease-out) backwards;
 }
 
 @layer base {
@@ -432,6 +440,26 @@
   }
 }
 
+/* A short rise + fade, deliberately the same shape as the page view
+   transition's forward entrance. */
+@keyframes reveal-rise {
+  from {
+    opacity: 0;
+    translate: 0 12px;
+  }
+}
+
+/* Re-time the reveal to scroll position where supported. The animation
+   itself is registered by the `animate-reveal` utility either way; engines
+   without scroll timelines keep the load-time play (harmless below the fold),
+   so nothing is ever stuck hidden. */
+@supports (animation-timeline: view()) {
+  .animate-reveal {
+    animation-timeline: view();
+    animation-range: entry 0% entry 40%;
+  }
+}
+
 /* ---------------------------------------------------------------------------
  * Reduced motion — ONE policy for the whole app (design D6).
  *
@@ -531,12 +559,15 @@
     --tw-exit-scale: 1;
   }
 
-  /* The two animations that do not come from the token scale: the "Backing
-     up…" status loop (a slow 2s oscillation is a vestibular trigger) and the
-     new-album card entrance. Both are neutralized rather than shortened — the
-     state each signals is already carried by text and color. */
+  /* The animations that are neutralized rather than shortened: the "Backing
+     up…" status loop (a slow 2s oscillation is a vestibular trigger), the
+     new-album card entrance, and the landing page's scroll-reveal decoration.
+     The state each signals is already carried by text and color, and a
+     scroll-linked rise has no gentler equivalent that still reads as an
+     entrance — content simply shows. */
   .animate-pulse,
-  .animate-album-enter {
+  .animate-album-enter,
+  .animate-reveal {
     animation: none;
   }
 }

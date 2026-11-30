@@ -19,25 +19,17 @@ app.use(logger());
 app.use(secureHeaders());
 app.use("*", sessionMiddleware());
 
-// Spec: no signup/registration exists anywhere. Any path under /api whose
-// segments include signup/register/registration gets a plain 404 — before
-// origin validation, so even cross-site probes see 404 (not 403).
-const RESERVED_SEGMENTS = new Set(["signup", "register", "registration"]);
-app.use("/api/*", async (c, next) => {
-  const segments = new URL(c.req.url).pathname.split("/").filter(Boolean);
-  // ["api", ...rest]: check every segment after the /api prefix.
-  const rest = segments.slice(segments.indexOf("api") + 1);
-  if (rest.some((seg) => RESERVED_SEGMENTS.has(seg.toLowerCase()))) {
-    return c.json({ error: "Not found" }, 404);
-  }
-  await next();
-});
+// Google sign-in only: there is no signup/registration form anywhere. Accounts
+// are created by the seed script, by the admin (`POST /api/users`), or on first
+// verified Google login (customer self-signup). Unmounted paths under /api
+// simply 404 via `notFoundHandler`; cross-site mutations are rejected at 403 by
+// `originValidation()` below.
 
 // Layer 1 against CSRF: every mutating /api request must be same-origin
 // (SameSite=Lax cookies are layer 2).
 app.use("/api/*", originValidation());
 
-// Sub-routers apply their own auth guards (login is public; /api/auth/me
+// Sub-routers apply their own auth guards (sign-in is public; /api/auth/me
 // answers 401 when unauthenticated; admin routers 403 customers).
 app.route("/api/auth", authRoutes);
 app.route("/api/users", userRoutes);

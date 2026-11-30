@@ -1,20 +1,37 @@
 schema: spec-driven
 
-# Project context (optional)
-# This is shown to AI when creating artifacts.
-# Add your tech stack, conventions, style guides, domain knowledge, etc.
-# Example:
-#   context: |
-#     Tech stack: TypeScript, React, Node.js
-#     We use conventional commits
-#     Domain: e-commerce platform
+context: |
+  ### Project CLI Levers & Invariants (gpot)
+  - Stack: Cloudflare Workers, D1 SQLite, KV, TanStack Start (React 19), Base UI, Tailwind CSS v4
+  - Build: `pnpm run build`
+  - Quick Test: `pnpm vitest run <file> && pnpm run typecheck`
+  - Smoke Gate: `pnpm test && pnpm run typecheck && pnpm run lint`
+  - Invariants:
+    - All media limit comparisons use decimal units (1 GB = 1,000,000,000 bytes; 200 MB = 200,000,000 bytes)
+    - Google Photos dimension bounds are strictly > 256px (256x256 is rejected)
+    - SQLite parameter limits: batch queries must keep parameters < 100
 
-# Per-artifact rules (optional)
-# Add custom rules for specific artifacts.
-# Example:
-#   rules:
-#     proposal:
-#       - Keep proposals under 500 words
-#       - Always include a "Non-goals" section
-#     tasks:
-#       - Break tasks into chunks of max 2 hours
+rules:
+  tasks:
+    - "Group tasks under ## numbered headings with X.Y checkboxes"
+    - "Each task checkbox must describe the work and how its completion is verified"
+    - "Slow full-repo test matrices and e2e suites must carry the sub-bullet '- **Deferred:** final pass'"
+    - "The final task in the final numbered group must be the change-level smoke gate, labeled '**Smoke Gate:** <command or check>'"
+    - "Post-archive steps must be plain bullets under ## Workflow follow-up, never checkboxes"
+    - "Never include illustrative checkbox examples in tasks.md"
+  proposal:
+    - "Inspect capability inventory (list --specs --json) and durable specs before git logs"
+    - "Record subtract-before-you-add evaluation under ## Why (citing inspected dead code, reuse, or constraint relaxation)"
+  specs:
+    - "Keep each new requirement focused on a single capability rule (<500 chars when practical) with at least one non-empty scenario; MODIFIED requirements must preserve all surviving normative clauses"
+    - "In newly authored requirements, RFC 2119 keywords (SHALL, MUST) apply strictly to requirement statements, not scenarios"
+  design:
+    - "Sketch caller call sites and usage ergonomics before designing internal components"
+
+operations:
+  apply:
+    guidance:
+      - "Run only fast, targeted task-level checks during apply Step 6; defer slow suites (- **Deferred:** final pass) and the smoke gate to Step 7"
+  archive:
+    guidance:
+      - "Verify completedTasks === totalTasks via list --json and confirm terminal Approve verdict from /adversarial-review before archiving"

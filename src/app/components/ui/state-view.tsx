@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 
@@ -94,6 +95,7 @@ export function ErrorState({
   onRetry?: () => void;
   className?: string;
 }) {
+  const { t } = useI18n();
   return (
     <StateView
       role="alert"
@@ -102,7 +104,7 @@ export function ErrorState({
       action={
         onRetry ? (
           <Button variant="outline" onClick={onRetry}>
-            {retryLabel ?? "Retry"}
+            {retryLabel ?? t.common.retry}
           </Button>
         ) : undefined
       }

@@ -7,6 +7,12 @@
  *   npm run seed                       # local D1 (wrangler --local)
  *   npm run seed:remote                # production D1
  *   node scripts/seed.mjs --local --email a@b.c --name "Admin"
+ *   node scripts/seed.mjs --local --persist-to /tmp/gpot-seed-check \
+ *     --email a@b.c --name "Admin"     # isolated local D1 state dir
+ *
+ * `--persist-to <dir>` is forwarded verbatim to every `wrangler d1 execute`
+ * invocation, so the seed can be rehearsed against a throwaway D1 state
+ * directory without reading from or writing to the default `.wrangler/state`.
  *
  * Prompts for email/name when not supplied via flags. Validation mirrors the
  * application's limits (auth route: email ≤ 254; users route: name ≤ 200) so
@@ -29,6 +35,10 @@ const flagArgs = (name) => {
 
 const emailArg = flagArgs("email");
 const nameArg = flagArgs("name");
+const persistToArg = flagArgs("persist-to");
+// Forwarded to every wrangler d1 invocation: rehearsing the seed against a
+// throwaway state directory must never touch the default `.wrangler/state`.
+const persistArgs = persistToArg ? ["--persist-to", persistToArg] : [];
 
 function prompt(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -45,6 +55,7 @@ function d1(sql) {
       "execute",
       "gpot",
       remote ? "--remote" : "--local",
+      ...persistArgs,
       "--json",
       "--command",
       sql,

@@ -8,6 +8,12 @@ Operational guide for the Drive-inspection billing system (OpenSpec change `add-
 
 ## 1. Admin OAuth (Google Drive, `drive.readonly`)
 
+> This is the **Drive inspection** OAuth client — a different Google Cloud
+> project from the **sign-in** client (`GOOGLE_AUTH_CLIENT_ID` /
+> `GOOGLE_AUTH_CLIENT_SECRET`, scopes `openid email profile`). Keep them
+> separate: the sign-in client must never carry `drive.readonly`, and this
+> project must never register the `/api/auth/google/callback` redirect. See §7.
+
 Inspection reads **metadata only** (no file content) under the **admin's own Google account** via an OAuth refresh token stored as Worker secrets. No tokens are ever stored in D1.
 
 ### 1.1 Create OAuth credentials (one-time)
@@ -133,7 +139,7 @@ No-change inspections on issued or paid-and-current sources do not calculate a n
 
 Payments are recorded **manually** by the admin against an issued quote.
 
-> **Pricing note (byte-based pricing v4):** since migration `0009_v4_rate_card.sql`, quotes price at the **v4 rate card** (v3's rates halved: photos 12/25/50, video Rp 20/min, ceiling Rp 1.500/GB, brackets Rp 6.000/3.000/2.000/750 per GB) — amount = items + bytes (fixed fee removed; the panel and payment dialog show this breakdown; the total is what must be paid). The v3 card (photos 25/50/100, Rp 40/min, brackets 12.000/6.000/4.000/1.500, migration 0008), the v2 card (fee 50.000, 15 GB free band, migration 0005), and the v1 zero-fill remain as pinned history. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
+> **Pricing note (byte-based pricing v4):** since migration `migrations/0009_v4_rate_card.sql`, quotes price at the **v4 rate card** (v3's rates halved: photos 12/25/50, video Rp 20/min, ceiling Rp 1.500/GB, brackets Rp 6.000/3.000/2.000/750 per GB) — amount = items + bytes (fixed fee removed; the panel and payment dialog show this breakdown; the total is what must be paid). The v3 card (photos 25/50/100, Rp 40/min, brackets 12.000/6.000/4.000/1.500, migration 0008), the v2 card (fee 50.000, 15 GB free band, migration 0005), and the v1 zero-fill remain as pinned history. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
 
 **Normal flow (automatic quotation):**
 
@@ -147,7 +153,7 @@ Payments are recorded **manually** by the admin against an issued quote.
 
 - **Held past the 24h bound with pending still nonzero:** this resolves itself — the next advance prices the billable subset as-is (the hold-expiry issue), so there is usually nothing to do. Where metadata is genuinely and permanently unavailable, the tool is the **recovery endpoint's `pending_metadata` override** (`POST /api/billing/sources/:id/quotes` with `overrides: ["pending_metadata"]`) — NOT Review, which by design rejects `pending_metadata` rows (`src/billing/quotes.ts`). Do not exclude or backfill a pending row; that operation cannot succeed. **The recovery endpoint creates a `draft`; finish the recovery explicitly:** issue it (`POST /api/billing/quotes/:id/issue`) or void it (`POST /api/billing/quotes/:id/void`) once the metadata turns out to be recoverable after all. Within the 7-day poll window this is optional — the automatic path voids the draft and issues on its own — but past that window nothing claims the source while the draft is active, so the manual issue/void is the only exit from a draft-blocked source.
 - **Cooldown-suppressed (a stale quote, or paid + billing_unsettled):** temporarily not payable by design. The panel shows "ledger changed — updated price to follow" with no payment action. Once the cooldown elapses, the next eligible cron advance can price it. Pending entries use the poll tier within seven days; zero-pending sources use database-only reissue. **At and after seven days, outstanding pricing uses database-only reissue even if metadata remains pending.** The cutoff stops Drive calls, not the replacement bill. Higher-priority work can delay it. Do not bypass a normal cooldown with recovery.
-- **Growth on a settled source is NOT discovered automatically:** cron never re-walks a source that has completed a pass. The re-issue path completes a *suppressed* re-bill (late `pending_metadata` resolution inside the 7-day poll window) but does not *discover* growth. Discovering growth requires a new inspection pass — scheduled re-inspection is the deferred follow-up change.
+- **Growth on a settled source is NOT discovered automatically:** cron never re-walks a source that has completed a pass. The re-issue path completes a _suppressed_ re-bill (late `pending_metadata` resolution inside the 7-day poll window) but does not _discover_ growth. Discovering growth requires a new inspection pass — scheduled re-inspection is the deferred follow-up change.
 - **Completed billable source awaiting its first quote:** with no active quote and billing_ok unset, cron retries pricing. Pending entries use polling within seven days; a source with no pending entries or an expired polling window uses database-only pricing. A still-running tree pass must finish first. A recovery draft stays hidden in the panel and must be explicitly issued/voided when no poll or completing pass can replace it.
 - **Snapshot changed during pricing:** automatic pricing retries up to three times. Exhausted completion attempts keep the tree checkpoint for cron; historical quotes/amounts and the completion cursor are not partially changed.
 
@@ -173,4 +179,156 @@ All billing events (quote create/issue/void/stale, payments, gate set/clear) are
 - **Per-invocation budget:** ≤5 listing pages or up to 35 pending gets; total Drive + D1 + KV subrequests ≤50, including token mint, entry-point session/selection reads, and bounded pricing retries.
 - **Consistency:** ledger revision changes and quote/paid-coverage invalidation share a transaction. Pricing and payment recheck the revision at commit. URL reset and ledger deletion are one guarded transaction; cancelled sources cannot bypass rebilling through an intermediate status.
 - **Review during inspection:** a concurrent backfill can make the current listing response obsolete. The invocation checkpoints that same page and reports "Ledger changed during listing — continue to retry the page"; cron/Continue re-fetches it. The admin's supplied dimensions are not overwritten and the completed-pass cursor does not advance on the conflict.
-- **Customer album feed:** revalidates on mount and navigation, plus a **bounded background poll** while an album is `backing_up` and the page is visible — 10 s for the first 3 minutes of that in-flight episode, then 60 s (the window is anchored to the episode, not to visibility, so switching tabs does not restart it) — and refetches exactly once when the page becomes visible or the window regains focus. A quote issued by the submission kick therefore reaches the customer **without** a reload. The poll stops entirely once nothing is `backing_up`, and that bound is load-bearing rather than a nicety: `backing_up` is `deriveAlbumStatus`'s catch-all and is also what a customer sees when inspection *failed* (§4.1), so such an album never settles on its own and an unbounded poll would run for the page's whole lifetime. Repeated failures back the interval off to a 5-minute ceiling and then stop the poll, because a silent revalidation shows the customer nothing and an expired session is not worth polling forever; navigation or a tab return restarts it. Background revalidations are silent: a *failed* poll leaves rendered content and any error state exactly as they were, while a *successful* one clears a stale error, the fresh list being authoritative. A cold load still shows the error with Retry and never an empty album list.
+- **Customer album feed:** revalidates on mount and navigation, plus a **bounded background poll** while an album is `backing_up` and the page is visible — 10 s for the first 3 minutes of that in-flight episode, then 60 s (the window is anchored to the episode, not to visibility, so switching tabs does not restart it) — and refetches exactly once when the page becomes visible or the window regains focus. A quote issued by the submission kick therefore reaches the customer **without** a reload. The poll stops entirely once nothing is `backing_up`, and that bound is load-bearing rather than a nicety: `backing_up` is `deriveAlbumStatus`'s catch-all and is also what a customer sees when inspection _failed_ (§4.1), so such an album never settles on its own and an unbounded poll would run for the page's whole lifetime. Repeated failures back the interval off to a 5-minute ceiling and then stop the poll, because a silent revalidation shows the customer nothing and an expired session is not worth polling forever; navigation or a tab return restarts it. Background revalidations are silent: a _failed_ poll leaves rendered content and any error state exactly as they were, while a _successful_ one clears a stale error, the fresh list being authoritative. A cold load still shows the error with Retry and never an empty album list.
+
+---
+
+## 7. Sign-in cutover (email code → Google OAuth)
+
+OpenSpec change `replace-otp-with-google-auth` deletes the email-code flow — the
+one-time-code store, the Resend transport, and the setup guide that documented
+them — and routes all sign-in through Google OAuth. Two migrations carry it:
+
+| Migration                                 | Contents                                             |
+| ----------------------------------------- | ---------------------------------------------------- |
+| `migrations/0015_add_user_google_sub.sql` | additive: `users.google_sub` + unique index          |
+| `migrations/0016_drop_login_codes.sql`    | destructive: drops `login_code_sends`, `login_codes` |
+
+**Never reverse the order, and never run 0016 against a database whose Worker
+still writes login codes.** The split exists so 0015 can ship in a release that
+is still able to read the old columns, while 0016 is the one-way step.
+
+### 7.1 Blocking gates (abort on any failure)
+
+1. **Remote schema parity with `0014`.** Confirm the remote database is exactly
+   at the `0014` baseline before applying 0015/0016:
+
+   ```sh
+   pnpm exec wrangler d1 migrations list gpot --remote
+   pnpm exec wrangler d1 execute gpot --remote --command \
+     "SELECT name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name;"
+   pnpm exec wrangler d1 execute gpot --remote --command "PRAGMA table_info(users);"
+   pnpm exec wrangler d1 execute gpot --remote --command "PRAGMA foreign_key_check;"
+   ```
+
+   Any drift (a column or index that only exists remotely, a `d1_migrations`
+   row out of step with the actual schema) must be resolved first — the local
+   replay proves 0015/0016 against `0014`, nothing else.
+
+2. **User-email audit.** List every existing row and confirm its email belongs
+   to the human who should own it:
+
+   ```sh
+   pnpm exec wrangler d1 execute gpot --remote --command \
+     "SELECT id, email, name, role FROM users ORDER BY id;"
+   ```
+
+   Resolve any address that is not a Google account the customer actually
+   controls _before_ the cutover, because the first sign-in with that address
+   claims the row (§7.4).
+
+3. **Dedicated sign-in-only GCP project.** In a project separate from the Drive
+   inspection client (§1.1): OAuth consent screen **In production**, and a Web
+   Client with `https://gpot.web.id/api/auth/google/callback` registered (plus a
+   dev client with `http://localhost:5173/api/auth/google/callback` in the same
+   sign-in project). Consent scopes: `openid email profile` only.
+4. **Secrets.** `wrangler secret put APP_ORIGIN` (`https://gpot.web.id`),
+   `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`. Sign-in fails closed
+   (302 → `/login?error=auth_failed`) if any is missing or empty; `APP_ORIGIN`
+   never falls back to the request `Host`.
+
+### 7.2 Quiesce every writer before backup
+
+The destructive step and the backup must both see a frozen database.
+
+1. Enable the enforceable Cloudflare **maintenance rule**, allowlisting only the
+   operator's IP (a KV-read-only drain is not enforcement).
+2. Record the current `inspection:paused` value, then set it:
+
+   ```sh
+   pnpm exec wrangler kv key get  --binding SESSIONS inspection:paused
+   pnpm exec wrangler kv key put  --binding SESSIONS inspection:paused true
+   ```
+
+3. Wait until no inspection lease is live:
+
+   ```sh
+   pnpm exec wrangler d1 execute gpot --remote --command \
+     "SELECT COUNT(*) FROM links WHERE inspection_state = 'running';"
+   ```
+
+   Proceed only at `0`. The 5-minute lease TTL bounds the wait; a stuck lease
+   means an invocation is still writing — investigate, do not force the count.
+
+### 7.3 Backup and restore rehearsal
+
+1. Capture the baseline row counts for `users`, `links`, `ledger_entries`,
+   `quotes`, `payments`, and `audit_log`.
+2. Record the D1 Time Travel bookmark and a logical export:
+
+   ```sh
+   pnpm exec wrangler d1 time-travel info gpot --remote
+   pnpm exec wrangler d1 export gpot --remote --output=pre-cutover-backup.sql
+   ```
+
+3. Re-read the row counts and confirm they are unchanged from step 1.
+4. **Rehearse the restore locally** before touching production — losing this
+   file is losing the only cheap rollback:
+
+   ```sh
+   rm -rf /tmp/gpot-restore-check
+   pnpm exec wrangler d1 migrations apply gpot --local --persist-to /tmp/gpot-restore-check
+   pnpm exec wrangler d1 execute gpot --local --persist-to /tmp/gpot-restore-check \
+     --file=pre-cutover-backup.sql
+   ```
+
+### 7.4 Apply and deploy
+
+```sh
+pnpm run db:migrate:remote   # 0015 then 0016
+pnpm run deploy
+```
+
+Then re-verify the post-migration schema (`users.google_sub` present, unique
+index present, both login-code tables gone) and the §7.3 row counts.
+`wrangler deploy --dry-run` is a syntax/bundling check only: it does not prove
+the remote secrets, the Google consent status, or the redirect registration.
+
+**Residual first-link risk.** A row created by `POST /api/users` (or seeded)
+has `google_sub` NULL and is bound by the first Google sign-in with that email.
+Linking is silent — only self-signup writes a `user.create` audit row — so
+verify every customer's Google address out of band before/at onboarding. If the
+wrong Google account claims a row, that row is bound to it permanently and any
+other account for the same email fails closed; treat it as an incident and
+reconcile the owner with the operator instead of editing audit history.
+
+### 7.5 Production smoke gates (before lifting maintenance)
+
+In a real browser, signed out:
+
+1. `/login` renders one "Continue with Google" action and no inputs; Tab reaches
+   it; no console errors.
+2. Full flow as the **admin**, as a **pre-existing customer**, and as a **new
+   synthetic self-signup customer** (who then signs in a second time to prove
+   subject-first resolution — no duplicate row, no duplicate audit entry).
+3. A **hard reload** of `/dashboard` and `/admin` with the session cookie must
+   render server-side (no redirect back to `/login`), with the security headers
+   from `applySecurityHeaders` present.
+4. Cancel the Google consent screen → `/login?error=access_denied` with the
+   cancellation copy; force a bad state → `/login?error=auth_failed`.
+5. Verify `/api/auth/login/request-code` and `/api/auth/login/verify` now 404.
+
+Then restore the recorded `inspection:paused` value, lift the maintenance rule,
+and delete `RESEND_API_KEY` once the rollback window closes.
+
+### 7.6 After release: forward-fix, or reconciled rollback
+
+- **Default is a forward-fix.** 0016 is destructive; re-creating the dropped
+  tables restores _schema_, never the in-flight codes. Ship a corrective deploy
+  (new migration + `pnpm run deploy`) instead of replaying history.
+- **A rollback is only valid if it is reconciled.** Restore the pre-cutover
+  export / Time Travel bookmark _and_ redeploy the matching Worker, then diff
+  `users`, `links`, `ledger_entries`, `quotes`, `payments`, and `audit_log`
+  against the §7.3 counts and reconcile every difference by hand. Rolling back
+  the code without the data (or the reverse) leaves rows whose `google_sub`
+  bindings no longer match the deployed code path.

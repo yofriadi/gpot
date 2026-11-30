@@ -95,9 +95,9 @@ export function getRouter() {
     //    match a different element. Bounded, and arguably desirable — it returns
     //    an admin to where they were.
     scrollRestoration: true,
-    // `me` is injected per-request by the global request middleware on the
-    // server (additionalContext); on the client it stays undefined and route
-    // guards fall back to the same-origin API check.
-    context: { me: undefined },
+    // `me` and `lang` are injected per-request by the global request middleware
+    // on the server (additionalContext); on the client they stay undefined and
+    // route guards / I18nProvider fall back to client detection.
+    context: { me: undefined, lang: undefined },
   });
 }

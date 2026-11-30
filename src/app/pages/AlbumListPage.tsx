@@ -3,6 +3,8 @@ import { Link } from "@tanstack/react-router";
 import type { Album } from "../api";
 import { api, ApiError } from "../api";
 import { readAlbums, writeAlbums } from "../albums-cache";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { useI18n, type Messages } from "../i18n";
 import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
@@ -29,14 +31,6 @@ import { StickyMonthHeader, groupByMonth } from "@/components/ui/sticky-month-he
  * including cancelled — appears in the same list.
  */
 
-/** Card footer status labels (frozen label map, design D7). */
-const STATUS_LABELS: Record<Album["status"], string> = {
-  backing_up: "Backing up",
-  awaiting_payment: "Awaiting payment",
-  completed: "Backed up",
-  cancelled: "Cancelled",
-};
-
 /** Album status → M3 tonal surface (color is never the sole indicator). */
 const STATUS_SURFACE: Record<Album["status"], CardSurface> = {
   completed: "neutral",
@@ -45,10 +39,10 @@ const STATUS_SURFACE: Record<Album["status"], CardSurface> = {
   cancelled: "error-muted",
 };
 
-/** `1 photo · 2 videos · Rp 28.000` — singular/plural, IDR formatting. */
-function formatStats(stats: NonNullable<Album["stats"]>): string {
-  const photos = `${stats.photoCount} ${stats.photoCount === 1 ? "photo" : "photos"}`;
-  const videos = `${stats.videoCount} ${stats.videoCount === 1 ? "video" : "videos"}`;
+/** `1 photo · 2 videos · Rp 28.000` — localized counts, IDR formatting. */
+function formatStats(stats: NonNullable<Album["stats"]>, t: Messages): string {
+  const photos = t.common.photosCount(stats.photoCount);
+  const videos = t.common.videosCount(stats.videoCount);
   return `${photos} · ${videos} · Rp ${stats.amountIdr.toLocaleString("id-ID")}`;
 }
 
@@ -71,6 +65,7 @@ function AlbumCard({
    */
   entering?: boolean;
 }) {
+  const { t } = useI18n();
   return (
     <Link
       to="/albums/$id"
@@ -113,14 +108,17 @@ function AlbumCard({
       )}
       <div className="mt-auto flex items-end justify-between gap-2 pt-1">
         {/* Unquoted albums show no counts and no price. */}
-        {album.stats && <p className="text-xs opacity-75">{formatStats(album.stats)}</p>}
-        <p className="ml-auto text-xs font-medium whitespace-nowrap">{STATUS_LABELS[album.status]}</p>
+        {album.stats && <p className="text-xs opacity-75">{formatStats(album.stats, t)}</p>}
+        <p className="ml-auto text-xs font-medium whitespace-nowrap">
+          {t.portal.statuses[album.status]}
+        </p>
       </div>
     </Link>
   );
 }
 
 export function AlbumListPage() {
+  const { t, localeTag } = useI18n();
   // Initialized from the album cache so that returning here from a detail page
   // renders the cards in the same commit as the navigation. Without this the
   // list remounts as `null` → `LoadingState`, the view transition snapshots a
@@ -128,7 +126,7 @@ export function AlbumListPage() {
   // scroll offset lands against an empty page. The fetch below is therefore a
   // background revalidation, not the first load. See `albums-cache.ts`.
   const [albums, setAlbums] = useState<Album[] | null>(() => readAlbums());
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   // Id of an album created during this page lifetime, so its card gets exactly
   // one entrance animation. Component state on purpose: it resets when the list
@@ -148,7 +146,7 @@ export function AlbumListPage() {
   // which is what the hook counts to back off after repeated failures.
   const load = useCallback((opts?: { silent?: boolean }): Promise<boolean> => {
     const silent = opts?.silent === true;
-    if (!silent) setError(null);
+    if (!silent) setLoadFailed(false);
     const startedAt = epoch.current;
     return api
       .mySources()
@@ -165,12 +163,12 @@ export function AlbumListPage() {
           setAlbums(res.sources);
           // A success is authoritative, so it also clears an error left by an
           // earlier failure rather than letting it outlive the data.
-          setError(null);
+          setLoadFailed(false);
         }
         return true;
       })
       .catch(() => {
-        if (!silent) setError("Could not load your albums");
+        if (!silent) setLoadFailed(true);
         return false;
       });
   }, []);
@@ -210,27 +208,32 @@ export function AlbumListPage() {
     // revalidation had just brought in. The cache is updated by the effect
     // above, after commit.
     setAlbums((prev) => [album, ...(prev ?? [])]);
-    setError(null);
+    setLoadFailed(false);
     setJustCreatedId(album.id);
   };
 
   return (
     <div className="min-h-dvh bg-background">
       <main className="mx-auto w-full max-w-md px-4 pb-28">
+        <div className="flex justify-end pt-4">
+          <LanguageSwitcher />
+        </div>
         {/* One-handed reachability: title in the top area, first album card
             begins ≈ 25% of the viewport height. `dvh`, not `vh`: this page has
             bottom-fixed UI (the FAB), and `vh` is the largest viewport, so it
             overflows by the height of the collapsed browser chrome. */}
-        <h1 className="pt-[15dvh] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
-          Your Shared Album
+        <h1 className="pt-[max(1rem,calc(10dvh-2.75rem))] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
+          {t.portal.pageTitle}
         </h1>
 
-        {albums === null && !error && <LoadingState message="Loading your albums…" />}
-        {error && albums === null && <ErrorState message={error} onRetry={() => void load()} />}
+        {albums === null && !loadFailed && <LoadingState message={t.portal.loadingAlbums} />}
+        {loadFailed && albums === null && (
+          <ErrorState message={t.portal.loadAlbumsError} onRetry={() => void load()} />
+        )}
         {albums !== null && albums.length === 0 && <AlbumListEmptyState />}
         {albums !== null &&
           albums.length > 0 &&
-          groupByMonth(albums, (a) => a.createdAt).map((group) => (
+          groupByMonth(albums, (a) => a.createdAt, localeTag).map((group) => (
             <section key={group.key} className="pt-2 pb-4">
               <StickyMonthHeader label={group.label} />
               <GroupedCardList
@@ -249,7 +252,7 @@ export function AlbumListPage() {
           ))}
       </main>
 
-      <Fab label="Back up a folder" onClick={() => setSheetOpen(true)} />
+      <Fab label={t.portal.submit.fabLabel} onClick={() => setSheetOpen(true)} />
 
       <SubmitSheet open={sheetOpen} onOpenChange={setSheetOpen} onCreated={onCreated} />
     </div>
@@ -270,6 +273,7 @@ function SubmitSheet({
   onOpenChange: (open: boolean) => void;
   onCreated: (album: Album) => void;
 }) {
+  const { t } = useI18n();
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -293,7 +297,7 @@ function SubmitSheet({
       onCreated(created);
       onOpenChange(false);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Could not submit your folder link");
+      setError(err instanceof ApiError ? err.message : t.portal.submit.submitError);
     } finally {
       setBusy(false);
     }
@@ -307,16 +311,15 @@ function SubmitSheet({
         if (!nextOpen) setError(null);
         onOpenChange(nextOpen);
       }}
-      aria-label="Back up a folder"
+      aria-label={t.portal.submit.heading}
     >
       <form onSubmit={submit} noValidate className="space-y-4 px-6 pb-2">
-        <h2 className="font-heading text-xl font-semibold text-foreground">Back up a folder</h2>
-        <p className="text-sm text-muted-foreground">
-          Share a Google Drive folder link and we will upload its photos and videos — it does not
-          use your own Google storage quota.
-        </p>
+        <h2 className="font-heading text-xl font-semibold text-foreground">
+          {t.portal.submit.heading}
+        </h2>
+        <p className="text-sm text-muted-foreground">{t.portal.submit.description}</p>
         <TextField
-          label="Google Drive folder link"
+          label={t.portal.submit.driveLinkLabel}
           id="submit-url"
           type="url"
           required
@@ -326,7 +329,7 @@ function SubmitSheet({
           describedById={error ? "submit-sheet-error" : undefined}
         />
         <TextField
-          label="Album title"
+          label={t.portal.submit.albumTitleLabel}
           id="submit-title"
           type="text"
           required
@@ -336,7 +339,7 @@ function SubmitSheet({
           describedById={error ? "submit-sheet-error" : undefined}
         />
         <TextField
-          label="Description"
+          label={t.portal.submit.descriptionLabel}
           id="submit-description"
           type="text"
           value={description}
@@ -357,10 +360,10 @@ function SubmitSheet({
               onOpenChange(false);
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy} className="h-10 px-6 text-sm">
-            {busy ? "Adding…" : "Add"}
+            {busy ? t.portal.submit.adding : t.portal.submit.add}
           </Button>
         </div>
       </form>

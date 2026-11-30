@@ -7,6 +7,15 @@ import { SESSION_COOKIE, sessionUserId } from "../sessions";
 import { Env, SessionUser } from "../types";
 
 /**
+ * Routes that must never touch session state: the Google sign-in start and
+ * callback. A stale `gpot_session` cookie plus a transient KV/D1 failure would
+ * otherwise throw inside this middleware and surface as a JSON 500 from
+ * `errorHandler`, pre-empting the route's own fail-closed
+ * `302 /login?error=auth_failed` redirect.
+ */
+const SESSION_EXEMPT_PATHS = new Set(["/api/auth/google", "/api/auth/google/callback"]);
+
+/**
  * Resolves the session user from the session cookie. Non-rolling by design:
  * no session-store writes happen on authenticated requests (design D3) —
  * login and logout are the only session writes.
@@ -19,6 +28,10 @@ export function sessionMiddleware() {
     c: Context<{ Bindings: Env; Variables: { user?: SessionUser } }>,
     next: () => Promise<void>,
   ) => {
+    if (SESSION_EXEMPT_PATHS.has(c.req.path)) {
+      await next();
+      return;
+    }
     const token = getCookie(c, SESSION_COOKIE);
     if (token) {
       const userId = await sessionUserId(c.env.SESSIONS, token);

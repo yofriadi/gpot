@@ -45,10 +45,13 @@ crons = ["*/5 * * * *"]
 #   wrangler secret put GOOGLE_REFRESH_TOKEN
 # Capture procedure + rotation: docs/billing-runbook.md
 #
-# Email-code login (openspec add-email-code-login): the Worker dispatches
-# login codes via the Resend API. In production leave EMAIL_TRANSPORT unset
-# (or "resend") — the default — and store the key as a Worker secret:
-#   wrangler secret put RESEND_API_KEY
-# "test" never goes to production: it skips the provider and records sends
-# in the login_code_sends D1 table for the automated suite only.
-# Setup: DNS records (SPF/DKIM/DMARC per docs/email-code-setup.md §1) + smoke test
+# Google sign-in OAuth 2.0 / OIDC (openspec replace-otp-with-google-auth) —
+# Worker secrets from a DEDICATED sign-in-only GCP project (scopes
+# `openid email profile`), separate from the drive.readonly project above:
+#   wrangler secret put APP_ORIGIN                 # https://gpot.web.id
+#   wrangler secret put GOOGLE_AUTH_CLIENT_ID
+#   wrangler secret put GOOGLE_AUTH_CLIENT_SECRET
+# APP_ORIGIN is REQUIRED (the OAuth redirect_uri base and the CSRF origin):
+# both /api/auth/google endpoints fail closed without a valid value.
+# Register https://gpot.web.id/api/auth/google/callback on the prod Web Client
+# and http://localhost:5173/api/auth/google/callback on a dev Web Client.

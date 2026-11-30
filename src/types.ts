@@ -13,7 +13,9 @@ export interface SessionUser {
 export interface Env {
   DB: D1Database;
   SESSIONS: KVNamespace;
-  /** Deployed origin (e.g. https://photos.example.com); used for origin validation. */
+  /** Deployed origin (e.g. https://photos.example.com); used for origin
+   *  validation and pinned as the OAuth `redirect_uri` base. Required for
+   *  Google sign-in (both endpoints fail closed when it is missing/invalid). */
   APP_ORIGIN?: string;
   // --- Drive inspection OAuth (Worker secrets; never stored in D1) --------
   /** OAuth client id for the admin's Drive access (drive.readonly). */
@@ -21,11 +23,11 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /** Long-lived refresh token captured via the runbook consent flow. */
   GOOGLE_REFRESH_TOKEN?: string;
-  // --- Email-code login (openspec add-email-code-login) ---------------------
-  /** Resend API key (Worker secret; NEVER in wrangler.toml or D1). */
-  RESEND_API_KEY?: string;
-  /** Email transport selector: "resend" (production default) | "console" (local dev) | "test". */
-  EMAIL_TRANSPORT?: "resend" | "console" | "test";
+  // --- Google OAuth 2.0 / OIDC sign-in (dedicated sign-in GCP project) -----
+  /** Sign-in Web Client id (openid email profile only; NOT the Drive client). */
+  GOOGLE_AUTH_CLIENT_ID?: string;
+  /** Sign-in Web Client secret (Worker secret; never in wrangler.toml or D1). */
+  GOOGLE_AUTH_CLIENT_SECRET?: string;
   /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */

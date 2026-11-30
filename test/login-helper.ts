@@ -1,64 +1,31 @@
 /**
- * Two-step login helper for HTTP-level tests (openspec add-email-code-login
- * task 6.1 / design D7).
+ * Hermetic login helper for HTTP-level tests.
  *
- * The test config pins EMAIL_TRANSPORT="test", so requesting a code never
- * calls Resend: the test transport records the send in the `login_code_sends`
- * D1 table, and this helper reads the latest plaintext code for the email
- * from the shared test D1 (SELF and the test file are separate Workers
- * under vitest-pool-workers, so D1 is the only shared source of truth).
+ * Sign-in is Google OAuth 2.0 / OIDC now (openspec replace-otp-with-google-auth),
+ * which cannot run inside the test suite without a real Google account. The
+ * session mechanism is unchanged, so this helper resolves the user row directly
+ * from the shared test D1 and mints the same KV session the callback would mint,
+ * returning the `gpot_session` cookie. Every caller keeps the same
+ * `loginViaApi(email)` signature.
  */
 
 import { expect } from "vitest";
-import { SELF } from "./env";
 import { env } from "cloudflare:test";
-import { latestTestSend } from "../src/email-transport";
+import { createSession, SESSION_COOKIE } from "../src/sessions";
+import type { Env, Role } from "../src/types";
 
-const ORIGIN = { "Content-Type": "application/json", Origin: "http://localhost" };
-
-/**
- * Clear any stored code row so the next request is throttle-clean. Tests
- * share real wall-clock time within one file; without this, a prior test's
- * row would suppress the re-request for 60s and the verify step would go
- * stale (401).
- */
-export async function clearLoginCodes(email: string): Promise<void> {
-  await env.DB.prepare("DELETE FROM login_codes WHERE email = ?").bind(email).run();
-}
-
-/** Request a login code via the API (test transport records it in D1). */
-export async function requestLoginCode(email: string): Promise<void> {
-  const res = await SELF.fetch("http://localhost/api/auth/login/request-code", {
-    method: "POST",
-    headers: ORIGIN,
-    body: JSON.stringify({ email }),
-  });
-  expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ok: true });
-}
-
-/** Latest code the test transport recorded for this email. */
-export async function latestLoginCode(email: string): Promise<string> {
-  const row = await latestTestSend(env as never, email);
-  expect(row, `no login_code_sends row for ${email}`).toBeTruthy();
-  return row!.code;
-}
-
-/**
- * Full two-step login: request-code → read the recorded code → verify.
- * Returns the session cookie (the tests only consume the cookie).
- */
+/** Full API login: resolve the user row, create a KV session, return the cookie. */
 export async function loginViaApi(email: string): Promise<string> {
-  await clearLoginCodes(email);
-  await requestLoginCode(email);
-  const code = await latestLoginCode(email);
-  const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
-    method: "POST",
-    headers: ORIGIN,
-    body: JSON.stringify({ email, code }),
+  const row = await env.DB.prepare("SELECT id, email, name, role FROM users WHERE email = ?")
+    .bind(email)
+    .first<{ id: number; email: string; name: string; role: Role }>();
+  expect(row, `no users row for ${email}`).toBeTruthy();
+
+  const { token } = await createSession((env as unknown as Env).SESSIONS, {
+    id: row!.id,
+    email: row!.email,
+    name: row!.name,
+    role: row!.role,
   });
-  expect(res.status, `verify login for ${email}`).toBe(200);
-  const cookie = res.headers.get("set-cookie")?.split(";")[0];
-  expect(cookie, "verify set no session cookie").toBeTruthy();
-  return cookie!;
+  return `${SESSION_COOKIE}=${token}`;
 }

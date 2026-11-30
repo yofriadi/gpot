@@ -21,9 +21,9 @@ export function generateSessionToken(): string {
 }
 
 /**
- * Creates the KV entry + cookie token backing a session. Email-code login
- * (openspec add-email-code-login) closed the former accepted risk D3: a
- * session now requires the emailed one-time code, not the email alone.
+ * Creates the KV entry + cookie token backing a session. Sessions are issued
+ * only after a verified Google OAuth 2.0 / OIDC sign-in (openspec
+ * replace-otp-with-google-auth) — never from an email address alone.
  */
 export async function createSession(
   sessions: KVNamespace,

@@ -18,16 +18,16 @@ export function parseDbDate(value: string): Date {
 }
 
 /** Localized month-year label ("February 2026"). */
-export function monthYearLabel(value: string): string {
-  return parseDbDate(value).toLocaleDateString(undefined, {
+export function monthYearLabel(value: string, localeTag?: string): string {
+  return parseDbDate(value).toLocaleDateString(localeTag, {
     month: "long",
     year: "numeric",
   });
 }
 
 /** Localized full-date label ("23 February 2026"). */
-export function fullDateLabel(value: string): string {
-  return parseDbDate(value).toLocaleDateString(undefined, {
+export function fullDateLabel(value: string, localeTag?: string): string {
+  return parseDbDate(value).toLocaleDateString(localeTag, {
     day: "numeric",
     month: "long",
     year: "numeric",
@@ -47,7 +47,11 @@ export interface MonthGroup<T> {
  * (the API returns createdAt DESC); the first month seen is the newest, and
  * items keep their relative order inside each group.
  */
-export function groupByMonth<T>(items: T[], getCreatedAt: (item: T) => string): MonthGroup<T>[] {
+export function groupByMonth<T>(
+  items: T[],
+  getCreatedAt: (item: T) => string,
+  localeTag?: string,
+): MonthGroup<T>[] {
   const groups = new Map<string, MonthGroup<T>>();
   for (const item of items) {
     const createdAt = getCreatedAt(item);
@@ -55,7 +59,7 @@ export function groupByMonth<T>(items: T[], getCreatedAt: (item: T) => string): 
     const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
     let group = groups.get(key);
     if (!group) {
-      group = { key, label: monthYearLabel(createdAt), items: [] };
+      group = { key, label: monthYearLabel(createdAt, localeTag), items: [] };
       groups.set(key, group);
     }
     group.items.push(item);

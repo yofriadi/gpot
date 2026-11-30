@@ -11,10 +11,19 @@
  * Explicit bindings win over the wrangler config merge, so pinning the
  * trio to empty strings keeps oauthConfigured(env) false in every test,
  * independent of any local files.
+ *
+ * The Google sign-in credentials are pinned empty too: they live in a
+ * dedicated sign-in-only GCP project, and the OAuth integration tests supply
+ * their own values through the per-test env object. APP_ORIGIN is pinned
+ * empty so `originValidation()` keeps falling back to the request origin
+ * while `parseValidatedOAuthOrigin("")` fails closed for Google sign-in.
  */
 export const oauthUnset: Record<string, string> = {
   GOOGLE_CLIENT_ID: "",
   GOOGLE_CLIENT_SECRET: "",
   GOOGLE_REFRESH_TOKEN: "",
+  GOOGLE_AUTH_CLIENT_ID: "",
+  GOOGLE_AUTH_CLIENT_SECRET: "",
+  APP_ORIGIN: "",
   DEV_MOCK_DRIVE: "",
 };

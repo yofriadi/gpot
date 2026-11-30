@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Drawer } from "@base-ui/react/drawer";
 
+import { useI18n } from "../../i18n";
 import { cn } from "@/lib/utils";
 
 /**
@@ -59,6 +60,7 @@ export function BottomSheet({
      */
     showCloseButton?: boolean;
   }) {
+  const { t } = useI18n();
   const popupRef = React.useRef<HTMLDivElement>(null);
   // aria props are only spread when defined — see dialog.tsx: Base UI's prop
   // merge assigns unconditionally, so an explicit `undefined` would erase the
@@ -224,7 +226,7 @@ export function BottomSheet({
                   // would otherwise land on an invisible stop) while leaving it
                   // reachable by screen-reader navigation.
                   <Drawer.Close data-slot="bottom-sheet-close" tabIndex={-1} className="sr-only">
-                    Close
+                    {t.common.close}
                   </Drawer.Close>
                 )}
                 {children}

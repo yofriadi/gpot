@@ -12,11 +12,13 @@
 // - album feed DTO: derived status, latest-issued-quote stats/breakdown,
 //   cancelled albums kept (price data, no share links), POST symmetry
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SELF } from "./env";
 import { env } from "cloudflare:test";
-import { loginViaApi, requestLoginCode, latestLoginCode } from "./login-helper";
+import { loginViaApi } from "./login-helper";
 import { stamp } from "../src/billing/time";
+import app from "../src/index";
+import type { Env } from "../src/types";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -24,7 +26,7 @@ function withOrigin(origin: string, extra: Record<string, string> = {}) {
   return { "Content-Type": "application/json", Origin: origin, ...extra };
 }
 
-/** Two-step login: request-code → read the test transport's recorded code → verify. */
+/** API login: mint a real KV session for the seeded user and read /api/auth/me. */
 async function login(email: string) {
   const cookie = await loginViaApi(email);
   const me = await SELF.fetch("http://localhost/api/auth/me", { headers: { cookie } });
@@ -141,7 +143,7 @@ let customer: { cookie: string; role: string; email: string; id: number };
 let otherCustomer: { cookie: string; role: string; email: string; id: number };
 
 beforeEach(async () => {
-  // Fresh per-test data setup: admin + two customers (all two-step logins).
+  // Fresh per-test data setup: admin + two customers (all real KV sessions).
   const cookie = await loginViaApi("admin@gpot.test");
   admin = { cookie, role: "admin", email: "admin@gpot.test", id: -1 };
 
@@ -159,194 +161,6 @@ beforeEach(async () => {
 });
 
 describe("auth", () => {
-  it("request-code: malformed email → generic 401, no code stored", async () => {
-    for (const email of ["not-an-email", ""]) {
-      const res = await SELF.fetch("http://localhost/api/auth/login/request-code", {
-        method: "POST",
-        headers: withOrigin("http://localhost"),
-        body: JSON.stringify({ email }),
-      });
-      expect(res.status).toBe(401);
-      expect(await json(res)).toEqual({ error: "Login failed" });
-    }
-    const codes = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_codes").first<{
-      n: number;
-    }>();
-    expect(codes!.n).toBe(0);
-  });
-
-  // --- Email-code login (openspec add-email-code-login task 4.4) --------
-  it("request-code: existing vs unknown email are indistinguishable", async () => {
-    const unknownEmail = `nope-${crypto.randomUUID()}@x.test`;
-    const existing = await SELF.fetch("http://localhost/api/auth/login/request-code", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: admin.email }),
-    });
-    const unknown = await SELF.fetch("http://localhost/api/auth/login/request-code", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: unknownEmail }),
-    });
-    expect(existing.status).toBe(200);
-    expect(unknown.status).toBe(200);
-    expect(await json(existing)).toEqual({ ok: true });
-    expect(await json(unknown)).toEqual({ ok: true });
-    // …and the unknown email stored/sent nothing.
-    const codes = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_codes WHERE email = ?")
-      .bind(unknownEmail)
-      .first<{ n: number }>();
-    expect(codes!.n).toBe(0);
-    const sends = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?")
-      .bind(unknownEmail)
-      .first<{ n: number }>();
-    expect(sends!.n).toBe(0);
-  });
-  it("verify: wrong code → generic 401; correct code still works after a wrong one", async () => {
-    await requestLoginCode(admin.email);
-    const code = await latestLoginCode(admin.email);
-    const wrong = code === "000000" ? "999999" : "000000";
-
-    const bad = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: admin.email, code: wrong }),
-    });
-    expect(bad.status).toBe(401);
-    expect(await json(bad)).toEqual({ error: "Login failed" });
-
-    const good = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: admin.email, code }),
-    });
-    expect(good.status).toBe(200);
-    expect(await json(good)).toMatchObject({ email: admin.email, role: "admin" });
-  });
-
-  it("verify: exhausted attempts → the correct code no longer verifies", async () => {
-    const email = `exhaust-${crypto.randomUUID()}@x.test`;
-    const res = await SELF.fetch("http://localhost/api/users", {
-      method: "POST",
-      headers: { ...withOrigin("http://localhost"), cookie: admin.cookie },
-      body: JSON.stringify({ email, name: "E" }),
-    });
-    expect(res.status).toBe(201);
-
-    await requestLoginCode(email);
-    const code = await latestLoginCode(email);
-    const wrong = code === "000000" ? "999999" : "000000";
-    for (let i = 0; i < 5; i++) {
-      const r = await SELF.fetch("http://localhost/api/auth/login/verify", {
-        method: "POST",
-        headers: withOrigin("http://localhost"),
-        body: JSON.stringify({ email, code: wrong }),
-      });
-      expect(r.status).toBe(401);
-    }
-    const dead = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email, code }),
-    });
-    expect(dead.status).toBe(401);
-    expect(await json(dead)).toEqual({ error: "Login failed" });
-  });
-
-  it("verify: expired code → generic 401", async () => {
-    await requestLoginCode(admin.email);
-    const code = await latestLoginCode(admin.email);
-    // Push the stored row past its 10-minute TTL.
-    await env.DB.prepare("UPDATE login_codes SET expires_at = ? WHERE email = ?")
-      .bind(Date.now() - 1, admin.email)
-      .run();
-    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: admin.email, code }),
-    });
-    expect(res.status).toBe(401);
-  });
-
-  it("verify: unknown email → same generic 401, no session", async () => {
-    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: `ghost-${crypto.randomUUID()}@x.test`, code: "123456" }),
-    });
-    expect(res.status).toBe(401);
-    expect(await json(res)).toEqual({ error: "Login failed" });
-  });
-
-  it("verify creates a session identical to the previous login shape (cookie + me parity)", async () => {
-    await requestLoginCode(customer.email);
-    const code = await latestLoginCode(customer.email);
-    const res = await SELF.fetch("http://localhost/api/auth/login/verify", {
-      method: "POST",
-      headers: withOrigin("http://localhost"),
-      body: JSON.stringify({ email: customer.email, code }),
-    });
-    expect(res.status).toBe(200);
-    const body = await json(res);
-    expect(body).toEqual({ id: customer.id, email: customer.email, name: "C", role: "customer" });
-    const cookie = res.headers.get("set-cookie")!.split(";")[0];
-    const me = await SELF.fetch("http://localhost/api/auth/me", { headers: { cookie } });
-    expect(me.status).toBe(200);
-  });
-
-  it("request-code throttle: a second request within 60s sends nothing new", async () => {
-    await requestLoginCode(admin.email);
-    const before = await env.DB.prepare(
-      "SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?",
-    )
-      .bind(admin.email)
-      .first<{ n: number }>();
-    await requestLoginCode(admin.email); // within 60s — suppressed
-    const after = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_code_sends WHERE email = ?")
-      .bind(admin.email)
-      .first<{ n: number }>();
-    expect(after!.n).toBe(before!.n);
-  });
-
-  it("dispatch failure fails closed: {ok:true}, no verifiable code row", async () => {
-    // Make the test transport's send-record write fail — the D1 insert into
-    // login_code_sends is the test transport's only action, so dropping the
-    // table makes dispatch throw exactly like a provider outage.
-    const email = `fail-${crypto.randomUUID()}@x.test`;
-    const created = await env.DB.prepare(
-      "INSERT INTO users (email, name, role) VALUES (?, 'F', 'customer') RETURNING id",
-    )
-      .bind(email)
-      .first<{ id: number }>();
-    expect(created).toBeTruthy();
-
-    await env.DB.prepare("DROP TABLE login_code_sends").run();
-    try {
-      const res = await SELF.fetch("http://localhost/api/auth/login/request-code", {
-        method: "POST",
-        headers: withOrigin("http://localhost"),
-        body: JSON.stringify({ email }),
-      });
-      // Enumeration safety outranks operability signals: still ok.
-      expect(res.status).toBe(200);
-      expect(await json(res)).toEqual({ ok: true });
-
-      // Fail-closed: the undeliverable code row was deleted — the recorded
-      // code (which we cannot read without the table) is unverifiable.
-      const row = await env.DB.prepare(
-        "SELECT COUNT(*) AS n FROM login_codes WHERE email = ?",
-      )
-        .bind(email)
-        .first<{ n: number }>();
-      expect(row!.n).toBe(0);
-    } finally {
-      // Restore the send-record table for the rest of the suite.
-      await env.DB.prepare(
-        "CREATE TABLE IF NOT EXISTS login_code_sends (id integer PRIMARY KEY AUTOINCREMENT, email text NOT NULL, code text NOT NULL, sent_at integer NOT NULL)",
-      ).run();
-    }
-  });
-
   it("the old one-step POST /api/auth/login is gone (404)", async () => {
     const res = await SELF.fetch("http://localhost/api/auth/login", {
       method: "POST",
@@ -401,19 +215,23 @@ describe("auth", () => {
     expect(res.status).toBe(401);
   });
 
-  it("answers 404 for any signup-ish path", async () => {
-    for (const p of [
-      "/api/signup",
-      "/api/auth/register",
-      "/api/users/SIGNUP/x",
-      "/api/registration",
-    ]) {
-      const res = await SELF.fetch(`http://localhost${p}`, {
+  it("answers 404 for unmounted signup-ish paths; cross-site mutations still 403", async () => {
+    // The retired reserved-segment guard is gone: unmounted /api paths 404 via
+    // notFoundHandler, while originValidation still rejects cross-site writes.
+    for (const p of ["/api/signup", "/api/auth/register", "/api/registration"]) {
+      const sameOrigin = await SELF.fetch(`http://localhost${p}`, {
+        method: "POST",
+        headers: withOrigin("http://localhost"),
+        body: "{}",
+      });
+      expect(sameOrigin.status, p).toBe(404);
+
+      const crossSite = await SELF.fetch(`http://localhost${p}`, {
         method: "POST",
         headers: withOrigin("https://evil.test"),
         body: "{}",
       });
-      expect(res.status, p).toBe(404);
+      expect(crossSite.status, p).toBe(403);
     }
   });
 });
@@ -1381,5 +1199,1582 @@ describe("link list cursor pagination", () => {
       "SELECT COUNT(*) AS n FROM links WHERE title LIKE 'Page %'",
     ).first<{ n: number }>();
     expect(pageRows.filter((id) => id !== undefined).length).toBeGreaterThanOrEqual(titles!.n);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Google OAuth 2.0 / OIDC sign-in (openspec replace-otp-with-google-auth)
+// ---------------------------------------------------------------------------
+
+const OAUTH_STATE_COOKIE = "gpot_oauth_state";
+const OAUTH_STATE_PATH = "/api/auth/google/callback";
+const SIGNIN_CLIENT_ID = "signin-client-id.apps.googleusercontent.com";
+const SIGNIN_CLIENT_SECRET = "signin-client-secret";
+const OAUTH_STATE = "S".repeat(22);
+const CODE_VERIFIER = "v".repeat(43);
+
+/** Env for direct `app.fetch(request, customEnv)` calls (all bindings explicit). */
+function oauthEnv(overrides: Partial<Env> = {}): Env {
+  return {
+    DB: env.DB,
+    SESSIONS: env.SESSIONS,
+    APP_ORIGIN: "https://gpot.web.id",
+    GOOGLE_AUTH_CLIENT_ID: SIGNIN_CLIENT_ID,
+    GOOGLE_AUTH_CLIENT_SECRET: SIGNIN_CLIENT_SECRET,
+    ...overrides,
+  } as Env;
+}
+
+/** Headers a spoofing client would send; none may influence the redirect_uri. */
+const SPOOFED_HOST_HEADERS = { host: "evil.test", "x-forwarded-host": "evil.test" };
+
+function b64url(value: string): string {
+  return btoa(value).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function sha256Base64Url(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  let binary = "";
+  for (const byte of new Uint8Array(digest)) binary += String.fromCharCode(byte);
+  return b64url(binary);
+}
+
+function nowSeconds(): number {
+  return Math.floor(Date.now() / 1000);
+}
+
+/** Unsigned-but-well-formed Google-shaped ID token for the mocked token endpoint. */
+function makeIdToken(
+  claims: Record<string, unknown> = {},
+  header: Record<string, unknown> = {},
+): string {
+  const head = { alg: "RS256", typ: "JWT", kid: "test-key", ...header };
+  const payload = {
+    iss: "https://accounts.google.com",
+    aud: SIGNIN_CLIENT_ID,
+    exp: nowSeconds() + 600,
+    iat: nowSeconds(),
+    sub: "sub-default",
+    email: "oauth-user@x.test",
+    email_verified: true,
+    ...claims,
+  };
+  return `${b64url(JSON.stringify(head))}.${b64url(JSON.stringify(payload))}.test-signature`;
+}
+
+interface FetchCall {
+  url: string;
+  init: RequestInit;
+  form: URLSearchParams | null;
+}
+
+/** Stub the global fetch used by the token exchange; records every call. */
+function stubFetchJson(body: unknown, status = 200): FetchCall[] {
+  const calls: FetchCall[] = [];
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const rawBody = typeof init?.body === "string" ? init.body : null;
+      calls.push({ url, init: init ?? {}, form: rawBody ? new URLSearchParams(rawBody) : null });
+      return new Response(JSON.stringify(body), {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  return calls;
+}
+
+function setCookieHeaders(res: Response): string[] {
+  return res.headers.getSetCookie();
+}
+
+/** The single Set-Cookie header for `name` (fails when absent or duplicated). */
+function findCookie(res: Response, name: string): string {
+  const matches = setCookieHeaders(res).filter((cookie) => cookie.startsWith(`${name}=`));
+  expect(matches, `expected exactly one ${name} Set-Cookie`).toHaveLength(1);
+  return matches[0];
+}
+
+function cookieValue(setCookie: string): string {
+  return setCookie.slice(0, setCookie.indexOf(";")).split("=").slice(1).join("=");
+}
+
+function stateCookie(state = OAUTH_STATE, verifier = CODE_VERIFIER): string {
+  return `${OAUTH_STATE_COOKIE}=${state}.${verifier}`;
+}
+
+/** GET /api/auth/google with a spoofed Host / X-Forwarded-Host. */
+async function startOAuth(
+  customEnv: Env,
+  url = "https://gpot.web.id/api/auth/google",
+): Promise<Response> {
+  return app.fetch(
+    new Request(url, { method: "GET", headers: { ...SPOOFED_HOST_HEADERS } }),
+    customEnv,
+  );
+}
+
+/** GET /api/auth/google/callback with full control over query and cookies. */
+function callbackRequest(params: {
+  query: Record<string, string | string[]>;
+  cookie?: string;
+  url?: string;
+  headers?: Record<string, string>;
+}): Request {
+  const url = new URL(params.url ?? "https://gpot.web.id/api/auth/google/callback");
+  for (const [key, value] of Object.entries(params.query)) {
+    if (Array.isArray(value)) for (const item of value) url.searchParams.append(key, item);
+    else url.searchParams.set(key, value);
+  }
+  const headers: Record<string, string> = { ...SPOOFED_HOST_HEADERS, ...(params.headers ?? {}) };
+  if (params.cookie !== undefined) headers.cookie = params.cookie;
+  return new Request(url.toString(), { method: "GET", headers });
+}
+
+/** Run a full callback against a mocked token endpoint. */
+async function runCallback(
+  customEnv: Env,
+  claims: Record<string, unknown> = {},
+  options: {
+    query?: Record<string, string | string[]>;
+    cookie?: string | null;
+    url?: string;
+    headers?: Record<string, string>;
+    tokenBody?: unknown;
+    tokenStatus?: number;
+    idToken?: string;
+  } = {},
+): Promise<{ res: Response; calls: FetchCall[] }> {
+  const tokenBody = options.tokenBody ?? {
+    id_token: options.idToken ?? makeIdToken(claims),
+    access_token: "access-token",
+    token_type: "Bearer",
+  };
+  const calls = stubFetchJson(tokenBody, options.tokenStatus ?? 200);
+  const res = await app.fetch(
+    callbackRequest({
+      query: options.query ?? { state: OAUTH_STATE, code: "authorization-code" },
+      cookie: options.cookie === null ? undefined : (options.cookie ?? stateCookie()),
+      url: options.url,
+      headers: options.headers,
+    }),
+    customEnv,
+  );
+  return { res, calls };
+}
+
+/** Insert a customer row directly (the pre-created-account shape). */
+async function insertCustomer(email: string, name = "OAuth Customer"): Promise<number> {
+  const row = await env.DB.prepare(
+    "INSERT INTO users (email, name, role) VALUES (?, ?, 'customer') RETURNING id",
+  )
+    .bind(email, name)
+    .first<{ id: number }>();
+  return row!.id;
+}
+
+/** Google-shaped verified identity claims for a unique test email. */
+function claimsFor(
+  email: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return { sub: `sub-${crypto.randomUUID()}`, email, name: "Google Name", ...overrides };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("Google OAuth start (GET /api/auth/google)", () => {
+  it("redirects to Google with PKCE/state parameters and an APP_ORIGIN-pinned redirect_uri", async () => {
+    const calls = stubFetchJson({});
+    const res = await startOAuth(oauthEnv());
+
+    expect(res.status).toBe(302);
+    const location = res.headers.get("location")!;
+    expect(location.startsWith("https://accounts.google.com/o/oauth2/v2/auth?")).toBe(true);
+    const url = new URL(location);
+    expect(url.searchParams.get("response_type")).toBe("code");
+    expect(url.searchParams.get("scope")).toBe("openid email profile");
+    expect(url.searchParams.get("client_id")).toBe(SIGNIN_CLIENT_ID);
+    // Spoofed Host / X-Forwarded-Host are inert: APP_ORIGIN pins the redirect.
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      "https://gpot.web.id/api/auth/google/callback",
+    );
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+
+    const state = url.searchParams.get("state")!;
+    expect(state).toMatch(/^[A-Za-z0-9_-]{22}$/);
+
+    // The state cookie carries state + a 256-bit PKCE verifier whose SHA-256
+    // challenge is exactly what the authorize URL advertises.
+    const cookie = findCookie(res, OAUTH_STATE_COOKIE);
+    expect(cookieValue(cookie)).toMatch(/^[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/);
+    const [cookieState, verifier] = cookieValue(cookie).split(".");
+    expect(cookieState).toBe(state);
+    expect(url.searchParams.get("code_challenge")).toBe(await sha256Base64Url(verifier));
+
+    // Full cookie attribute set on an https origin.
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Lax");
+    expect(cookie).toContain(`Path=${OAUTH_STATE_PATH}`);
+    expect(cookie).toContain("Max-Age=600");
+    expect(cookie).toContain("Secure");
+
+    expect(calls, "start must not call out to any provider").toHaveLength(0);
+  });
+
+  it("omits Secure for the local http development origin", async () => {
+    stubFetchJson({});
+    const res = await startOAuth(
+      oauthEnv({ APP_ORIGIN: "http://localhost:5173" }),
+      "http://localhost:5173/api/auth/google",
+    );
+    expect(res.status).toBe(302);
+    const url = new URL(res.headers.get("location")!);
+    expect(url.searchParams.get("redirect_uri")).toBe(
+      "http://localhost:5173/api/auth/google/callback",
+    );
+    const cookie = findCookie(res, OAUTH_STATE_COOKIE);
+    expect(cookie).not.toContain("Secure");
+    expect(cookie).toContain("HttpOnly");
+  });
+
+  it("fails closed on missing, malformed, path-bearing, or non-local-http APP_ORIGIN", async () => {
+    const origins = [
+      undefined,
+      "",
+      "   ",
+      "not a url",
+      "https://gpot.web.id/",
+      "https://gpot.web.id/path",
+      "https://gpot.web.id?x=1",
+      "http://example.com",
+      "ftp://gpot.web.id",
+    ];
+    for (const appOrigin of origins) {
+      const calls = stubFetchJson({});
+      const res = await startOAuth(oauthEnv({ APP_ORIGIN: appOrigin }));
+      expect(res.status, String(appOrigin)).toBe(302);
+      expect(res.headers.get("location"), String(appOrigin)).toBe("/login?error=auth_failed");
+      expect(setCookieHeaders(res), String(appOrigin)).toHaveLength(0);
+      expect(calls, String(appOrigin)).toHaveLength(0);
+    }
+  });
+
+  it("fails closed when the sign-in client id or secret is missing or empty", async () => {
+    const configs: Partial<Env>[] = [
+      { GOOGLE_AUTH_CLIENT_ID: undefined },
+      { GOOGLE_AUTH_CLIENT_ID: "" },
+      { GOOGLE_AUTH_CLIENT_ID: "   " },
+      { GOOGLE_AUTH_CLIENT_SECRET: undefined },
+      { GOOGLE_AUTH_CLIENT_SECRET: "" },
+      { GOOGLE_AUTH_CLIENT_SECRET: "   " },
+    ];
+    for (const config of configs) {
+      const calls = stubFetchJson({});
+      const res = await startOAuth(oauthEnv(config));
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+      expect(setCookieHeaders(res)).toHaveLength(0);
+      expect(calls).toHaveLength(0);
+    }
+  });
+});
+
+describe("Google OAuth callback (GET /api/auth/google/callback)", () => {
+  it("full round trip: exchanges the code and issues the session for a pre-created customer", async () => {
+    const email = `oauth-${crypto.randomUUID()}@x.test`;
+    const userId = await insertCustomer(email, "Pre Created");
+    const sub = `sub-${crypto.randomUUID()}`;
+
+    const { res, calls } = await runCallback(oauthEnv(), { sub, email });
+
+    // One outbound call: the token endpoint, with APP_ORIGIN-pinned redirect_uri.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://oauth2.googleapis.com/token");
+    expect(calls[0].init.method).toBe("POST");
+    expect(String((calls[0].init.headers as Record<string, string>)["Content-Type"])).toBe(
+      "application/x-www-form-urlencoded",
+    );
+    const form = calls[0].form!;
+    expect(form.get("code")).toBe("authorization-code");
+    expect(form.get("client_id")).toBe(SIGNIN_CLIENT_ID);
+    expect(form.get("client_secret")).toBe(SIGNIN_CLIENT_SECRET);
+    expect(form.get("grant_type")).toBe("authorization_code");
+    expect(form.get("code_verifier")).toBe(CODE_VERIFIER);
+    // Spoofed Host / X-Forwarded-Host never reach the exchange.
+    expect(form.get("redirect_uri")).toBe("https://gpot.web.id/api/auth/google/callback");
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+
+    // Two separate Set-Cookie headers: state cleared, session issued.
+    const cookies = setCookieHeaders(res);
+    expect(cookies).toHaveLength(2);
+
+    const cleared = findCookie(res, OAUTH_STATE_COOKIE);
+    expect(cleared).toContain("Max-Age=0");
+    expect(cleared).toContain("HttpOnly");
+    expect(cleared).toContain("SameSite=Lax");
+    expect(cleared).toContain(`Path=${OAUTH_STATE_PATH}`);
+    expect(cleared).toContain("Secure");
+
+    const session = findCookie(res, "gpot_session");
+    const token = cookieValue(session);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(session).toContain("HttpOnly");
+    expect(session).toContain("SameSite=Lax");
+    expect(session).toContain("Path=/");
+    expect(session).toContain("Max-Age=2592000");
+    expect(session).toContain("Secure");
+
+    // The session resolves to the pre-created row with google_sub now linked.
+    const me = await app.fetch(
+      new Request("https://gpot.web.id/api/auth/me", {
+        headers: { cookie: `gpot_session=${token}` },
+      }),
+      oauthEnv(),
+    );
+    expect(me.status).toBe(200);
+    const meBody = (await me.json()) as Record<string, unknown>;
+    expect(meBody).toEqual({
+      id: userId,
+      email,
+      name: "Pre Created",
+      role: "customer",
+    });
+    expect(Object.keys(meBody)).not.toContain("google_sub");
+
+    const linked = await env.DB.prepare("SELECT google_sub FROM users WHERE id = ?")
+      .bind(userId)
+      .first<{ google_sub: string | null }>();
+    expect(linked!.google_sub).toBe(sub);
+  });
+
+  it("omits Secure on the session cookie for the local http origin", async () => {
+    const email = `oauth-http-${crypto.randomUUID()}@x.test`;
+    await insertCustomer(email);
+
+    const { res } = await runCallback(
+      oauthEnv({ APP_ORIGIN: "http://localhost:5173" }),
+      claimsFor(email),
+      { url: "http://localhost:5173/api/auth/google/callback" },
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+    const cleared = findCookie(res, OAUTH_STATE_COOKIE);
+    expect(cleared).not.toContain("Secure");
+    const session = findCookie(res, "gpot_session");
+    expect(session).not.toContain("Secure");
+  });
+
+  it("/api/auth/me is non-rolling: no session-store write on an authenticated read", async () => {
+    const email = `oauth-nonrolling-${crypto.randomUUID()}@x.test`;
+    await insertCustomer(email);
+
+    const writes: string[] = [];
+    const trackedSessions = {
+      get: (key: string) => env.SESSIONS.get(key),
+      put: (key: string, value: string, options?: KVNamespacePutOptions) => {
+        writes.push(key);
+        return env.SESSIONS.put(key, value, options);
+      },
+      delete: (key: string) => env.SESSIONS.delete(key),
+    } as unknown as KVNamespace;
+    const customEnv = oauthEnv({ SESSIONS: trackedSessions });
+
+    const { res } = await runCallback(customEnv, claimsFor(email));
+    expect(res.status).toBe(302);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^session:[A-Za-z0-9_-]{43}$/);
+
+    const token = cookieValue(findCookie(res, "gpot_session"));
+    const me = await app.fetch(
+      new Request("https://gpot.web.id/api/auth/me", {
+        headers: { cookie: `gpot_session=${token}` },
+      }),
+      customEnv,
+    );
+    expect(me.status).toBe(200);
+    expect(writes, "authenticated reads must not write the session store").toHaveLength(1);
+  });
+
+  it("logout destroys the KV session and clears the cookie with matching attributes", async () => {
+    const cases = [
+      {
+        label: "https origin",
+        appOrigin: "https://gpot.web.id" as string | undefined,
+        url: "https://gpot.web.id/api/auth/logout",
+        origin: "https://gpot.web.id",
+        secure: true,
+      },
+      {
+        label: "local http origin",
+        appOrigin: "http://localhost:5173",
+        url: "http://localhost:5173/api/auth/logout",
+        origin: "http://localhost:5173",
+        secure: false,
+      },
+      {
+        // A malformed APP_ORIGIN makes originValidation reject every Origin
+        // header (it can never equal a parsed origin), so this case presents
+        // only the same-origin fetch metadata a browser also sends.
+        label: "invalid APP_ORIGIN over http",
+        appOrigin: "not a url",
+        url: "http://localhost/api/auth/logout",
+        origin: undefined as string | undefined,
+        secure: false,
+      },
+      {
+        label: "missing APP_ORIGIN over https",
+        appOrigin: undefined,
+        url: "https://gpot.web.id/api/auth/logout",
+        origin: "https://gpot.web.id",
+        secure: true,
+      },
+    ];
+
+    for (const testCase of cases) {
+      const cookie = await loginViaApi(customer.email);
+      const token = cookie.slice("gpot_session=".length);
+      const customEnv = oauthEnv({ APP_ORIGIN: testCase.appOrigin });
+
+      const headers: Record<string, string> = {
+        cookie,
+        "sec-fetch-site": "same-origin",
+      };
+      if (testCase.origin) headers.origin = testCase.origin;
+      const res = await app.fetch(
+        new Request(testCase.url, { method: "POST", headers }),
+        customEnv,
+      );
+      expect(res.status, testCase.label).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+
+      const cleared = findCookie(res, "gpot_session");
+      expect(cleared, testCase.label).toContain("Max-Age=0");
+      expect(cleared, testCase.label).toContain("HttpOnly");
+      expect(cleared, testCase.label).toContain("SameSite=Lax");
+      expect(cleared, testCase.label).toContain("Path=/");
+      if (testCase.secure) expect(cleared, testCase.label).toContain("Secure");
+      else expect(cleared, testCase.label).not.toContain("Secure");
+
+      // Server-side destruction: the KV entry is gone…
+      expect(await env.SESSIONS.get(`session:${token}`), testCase.label).toBeNull();
+      // …so replaying the old cookie is unauthenticated.
+      const me = await app.fetch(
+        new Request("https://gpot.web.id/api/auth/me", { headers: { cookie } }),
+        oauthEnv(),
+      );
+      expect(me.status, testCase.label).toBe(401);
+    }
+  });
+});
+
+describe("originValidation with APP_ORIGIN", () => {
+  const postUser = (url: string, headers: Record<string, string>) =>
+    app.fetch(
+      new Request(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ email: `origin-${crypto.randomUUID()}@x.test`, name: "O" }),
+      }),
+      oauthEnv({ APP_ORIGIN: undefined }),
+    );
+
+  it("falls back to the request origin for empty/whitespace APP_ORIGIN", async () => {
+    for (const appOrigin of ["", "   "]) {
+      const sameOrigin = await app.fetch(
+        new Request("http://localhost/api/users", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            origin: "http://localhost",
+            "sec-fetch-site": "same-origin",
+          },
+          body: JSON.stringify({ email: `o-${crypto.randomUUID()}@x.test`, name: "O" }),
+        }),
+        oauthEnv({ APP_ORIGIN: appOrigin }),
+      );
+      // Past origin validation → the admin guard answers 401.
+      expect(sameOrigin.status, appOrigin).toBe(401);
+
+      const crossSite = await app.fetch(
+        new Request("http://localhost/api/users", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            origin: "https://evil.test",
+            "sec-fetch-site": "cross-site",
+          },
+          body: JSON.stringify({ email: `o-${crypto.randomUUID()}@x.test`, name: "O" }),
+        }),
+        oauthEnv({ APP_ORIGIN: appOrigin }),
+      );
+      expect(crossSite.status, appOrigin).toBe(403);
+    }
+  });
+
+  it("accepts only the production origin when APP_ORIGIN is https://gpot.web.id", async () => {
+    const matching = await postUser("https://gpot.web.id/api/users", {
+      origin: "https://gpot.web.id",
+      "sec-fetch-site": "same-origin",
+    });
+    expect(matching.status).toBe(401);
+
+    for (const origin of ["https://evil.test", "http://gpot.web.id", "https://gpot.web.id.evil.test"]) {
+      const rejected = await postUser("https://gpot.web.id/api/users", {
+        origin,
+        "sec-fetch-site": "same-origin",
+      });
+      expect(rejected.status, origin).toBe(403);
+    }
+  });
+
+  it("rejects everything when APP_ORIGIN is malformed", async () => {
+    // A malformed APP_ORIGIN can never equal a parsed request origin → 403.
+    const res = await app.fetch(
+      new Request("http://localhost/api/users", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          origin: "http://localhost",
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify({ email: `m-${crypto.randomUUID()}@x.test`, name: "M" }),
+      }),
+      oauthEnv({ APP_ORIGIN: "not a url" }),
+    );
+    expect(res.status).toBe(403);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Google OAuth account resolution (design D4)
+// ---------------------------------------------------------------------------
+
+/** Token-endpoint stub that answers per authorization code (concurrency tests). */
+function stubTokenEndpointByCode(codeToIdToken: Record<string, string>): FetchCall[] {
+  const calls: FetchCall[] = [];
+  vi.stubGlobal(
+    "fetch",
+    async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const rawBody = typeof init?.body === "string" ? init.body : null;
+      const form = rawBody ? new URLSearchParams(rawBody) : null;
+      calls.push({ url, init: init ?? {}, form });
+      const idToken = codeToIdToken[form?.get("code") ?? ""];
+      if (!idToken) {
+        return new Response(JSON.stringify({ error: "invalid_grant" }), {
+          status: 400,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ id_token: idToken }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    },
+  );
+  return calls;
+}
+
+interface Barrier {
+  arrive: () => Promise<void>;
+  timedOut: () => boolean;
+  arrivals: () => number;
+}
+
+/** Release all parties once `parties` have arrived (2s timeout guard). */
+function makeBarrier(parties: number): Barrier {
+  let arrived = 0;
+  let released = false;
+  let failed = false;
+  let release!: () => void;
+  const releasedPromise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    arrivals: () => arrived,
+    timedOut: () => failed,
+    async arrive() {
+      if (released) return;
+      arrived += 1;
+      if (arrived >= parties) {
+        released = true;
+        release();
+        return;
+      }
+      const timeout = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          failed = true;
+          resolve();
+        }, 2000);
+      });
+      await Promise.race([releasedPromise, timeout]);
+    },
+  };
+}
+
+/** Wrap a prepared statement so its terminal call signals the barrier. */
+function wrapBarrierStatement(
+  stmt: D1PreparedStatement,
+  arrive: () => Promise<void>,
+): D1PreparedStatement {
+  return new Proxy(stmt, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop);
+      if (prop === "bind") {
+        return (...args: unknown[]) =>
+          wrapBarrierStatement(
+            (target.bind as (...bound: unknown[]) => D1PreparedStatement)(...args),
+            arrive,
+          );
+      }
+      if (prop === "first" || prop === "all" || prop === "run" || prop === "raw") {
+        return async (...args: unknown[]) => {
+          const result = await (value as (...call: unknown[]) => Promise<unknown>).apply(
+            target,
+            args,
+          );
+          await arrive();
+          return result;
+        };
+      }
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * `Env` whose DB signals the barrier after the account-resolution email lookup
+ * (`SELECT ... FROM users WHERE ... email = ?`) resolves. That is the last read
+ * before any write, so releasing both parties there makes the race deterministic.
+ */
+function barrierEnv(customEnv: Env, barrier: Barrier): Env {
+  const isEmailLookup = (sql: string): boolean =>
+    /from\s+["`]?users/i.test(sql) &&
+    /where/i.test(sql) &&
+    /["`]?email["`]?\s*=\s*\?/i.test(sql);
+
+  const db = new Proxy(customEnv.DB, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return (sql: string) => {
+          const stmt = target.prepare(sql);
+          return isEmailLookup(sql) ? wrapBarrierStatement(stmt, barrier.arrive) : stmt;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+
+  return { ...customEnv, DB: db };
+}
+
+async function userByEmail(email: string) {
+  return env.DB.prepare(
+    "SELECT id, email, name, role, google_sub FROM users WHERE email = ?",
+  )
+    .bind(email)
+    .first<{ id: number; email: string; name: string; role: string; google_sub: string | null }>();
+}
+
+async function userCreateAuditCount(email: string): Promise<number> {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM audit_log WHERE action = 'user.create' AND json_extract(detail, '$.email') = ?",
+  )
+    .bind(email)
+    .first<{ n: number }>();
+  return row!.n;
+}
+
+describe("Google OAuth account resolution", () => {
+  it("links google_sub onto the seeded admin on first login (preserving role and name)", async () => {
+    const sub = `sub-admin-${crypto.randomUUID()}`;
+    const before = await userByEmail("admin@gpot.test");
+    expect(before!.role).toBe("admin");
+    expect(before!.google_sub).toBeNull();
+
+    try {
+      const { res } = await runCallback(oauthEnv(), { sub, email: "admin@gpot.test" });
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/admin");
+
+      const after = await userByEmail("admin@gpot.test");
+      expect(after!.id).toBe(before!.id);
+      expect(after!.role).toBe("admin");
+      expect(after!.name).toBe(before!.name);
+      expect(after!.google_sub).toBe(sub);
+      // Linking is not a creation: no user.create audit row.
+      expect(await userCreateAuditCount("admin@gpot.test")).toBe(0);
+    } finally {
+      // Leave the shared admin row unlinked for the rest of the suite.
+      await env.DB.prepare("UPDATE users SET google_sub = NULL WHERE id = ?")
+        .bind(before!.id)
+        .run();
+    }
+  });
+
+  it("links a pre-created customer, preserving its custom name and role", async () => {
+    const email = `link-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-link-${crypto.randomUUID()}`;
+    const userId = await insertCustomer(email, "Custom Display Name");
+
+    const { res } = await runCallback(oauthEnv(), { sub, email, name: "Google Profile Name" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+
+    const row = await userByEmail(email);
+    expect(row).toEqual({
+      id: userId,
+      email,
+      name: "Custom Display Name",
+      role: "customer",
+      google_sub: sub,
+    });
+    expect(await userCreateAuditCount(email)).toBe(0);
+  });
+
+  it("resolves a returning user by google_sub even when the Google email claim changed", async () => {
+    const email = `returning-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-returning-${crypto.randomUUID()}`;
+    const userId = await insertCustomer(email, "Returning Customer");
+
+    const first = await runCallback(oauthEnv(), { sub, email, name: "First Claim" });
+    expect(first.res.status).toBe(302);
+    expect(first.res.headers.get("location")).toBe("/dashboard");
+
+    // Same subject, brand-new Google email that no other row owns.
+    const changedEmail = `changed-${crypto.randomUUID()}@x.test`;
+    const second = await runCallback(oauthEnv(), { sub, email: changedEmail, name: "New Claim" });
+    expect(second.res.status).toBe(302);
+    expect(second.res.headers.get("location")).toBe("/dashboard");
+
+    const row = await userByEmail(email);
+    expect(row).toEqual({
+      id: userId,
+      email,
+      name: "Returning Customer",
+      role: "customer",
+      google_sub: sub,
+    });
+    // The new address was not adopted and no second row was created.
+    expect(await userByEmail(changedEmail)).toBeNull();
+    expect(await userCreateAuditCount(email)).toBe(0);
+    expect(await userCreateAuditCount(changedEmail)).toBe(0);
+  });
+
+  it("fails closed when a subject's Google email belongs to a different user", async () => {
+    const aliceEmail = `alice-${crypto.randomUUID()}@x.test`;
+    const bobEmail = `bob-${crypto.randomUUID()}@x.test`;
+    const aliceSub = `sub-alice-${crypto.randomUUID()}`;
+    const aliceId = await insertCustomer(aliceEmail, "Alice");
+    const bobId = await insertCustomer(bobEmail, "Bob");
+    await env.DB.prepare("UPDATE users SET google_sub = ? WHERE id = ?").bind(aliceSub, aliceId).run();
+
+    const { res } = await runCallback(oauthEnv(), { sub: aliceSub, email: bobEmail });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    // No session cookie was issued; only the state cookie was cleared.
+    expect(setCookieHeaders(res).filter((c) => c.startsWith("gpot_session="))).toHaveLength(0);
+    expect(setCookieHeaders(res)).toHaveLength(1);
+
+    // Neither row was modified.
+    expect((await userByEmail(aliceEmail))!.google_sub).toBe(aliceSub);
+    expect((await userByEmail(bobEmail))!.google_sub).toBeNull();
+    expect(bobId).not.toBe(aliceId);
+  });
+
+  it("fails closed when the verified email is already bound to a different subject", async () => {
+    const email = `bound-${crypto.randomUUID()}@x.test`;
+    const ownerSub = `sub-owner-${crypto.randomUUID()}`;
+    const userId = await insertCustomer(email);
+    await env.DB.prepare("UPDATE users SET google_sub = ? WHERE id = ?").bind(ownerSub, userId).run();
+
+    const { res, calls } = await runCallback(oauthEnv(), {
+      sub: `sub-intruder-${crypto.randomUUID()}`,
+      email,
+    });
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    expect(setCookieHeaders(res).filter((c) => c.startsWith("gpot_session="))).toHaveLength(0);
+    // The exchange happened, but no session or binding followed.
+    expect(calls).toHaveLength(1);
+    expect((await userByEmail(email))!.google_sub).toBe(ownerSub);
+    expect(await userCreateAuditCount(email)).toBe(0);
+  });
+
+  it("self-signs a first-time Google user up as a customer with a user.create audit entry", async () => {
+    const email = `signup-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-signup-${crypto.randomUUID()}`;
+
+    const { res } = await runCallback(oauthEnv(), { sub, email, name: "Grace Hopper" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+
+    const row = await userByEmail(email);
+    expect(row).toMatchObject({
+      email,
+      name: "Grace Hopper",
+      role: "customer",
+      google_sub: sub,
+    });
+
+    const audit = await env.DB.prepare(
+      "SELECT actor_user_id, action, entity_type, entity_id, detail FROM audit_log WHERE entity_type = 'user' AND entity_id = ? AND action = 'user.create'",
+    )
+      .bind(String(row!.id))
+      .first<{
+        actor_user_id: number;
+        action: string;
+        entity_type: string;
+        entity_id: string;
+        detail: string;
+      }>();
+    expect(audit).toBeTruthy();
+    // Self-signup records the NEW customer as both actor and target.
+    expect(audit!.actor_user_id).toBe(row!.id);
+    expect(audit!.entity_id).toBe(String(row!.id));
+    expect(JSON.parse(audit!.detail)).toMatchObject({
+      email,
+      name: "Grace Hopper",
+      source: "google_oauth",
+    });
+  });
+
+  it("falls back to the email local part when the Google profile has no name", async () => {
+    const local = `localpart-${crypto.randomUUID()}`;
+    const email = `${local}@x.test`;
+    const sub = `sub-noname-${crypto.randomUUID()}`;
+
+    const { res } = await runCallback(oauthEnv(), { sub, email, name: undefined });
+    expect(res.status).toBe(302);
+
+    const row = await userByEmail(email);
+    expect(row!.name).toBe(local.slice(0, 200));
+  });
+});
+
+describe("Google OAuth concurrent callbacks (barrier-controlled)", () => {
+  it("two simultaneous first logins for the same new sub/email create exactly one user and one audit row", async () => {
+    const email = `race-new-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-race-new-${crypto.randomUUID()}`;
+    stubTokenEndpointByCode({
+      "code-a": makeIdToken({ sub, email, name: "Race New" }),
+      "code-b": makeIdToken({ sub, email, name: "Race New" }),
+    });
+
+    const barrier = makeBarrier(2);
+    const customEnv = barrierEnv(oauthEnv(), barrier);
+
+    const [first, second] = await Promise.all([
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-a" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-b" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+    ]);
+
+    expect(barrier.timedOut()).toBe(false);
+    expect(barrier.arrivals()).toBeGreaterThanOrEqual(2);
+
+    for (const res of [first, second]) {
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/dashboard");
+      const session = findCookie(res, "gpot_session");
+      expect(cookieValue(session)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const me = await app.fetch(
+        new Request("https://gpot.web.id/api/auth/me", {
+          headers: { cookie: `gpot_session=${cookieValue(session)}` },
+        }),
+        oauthEnv(),
+      );
+      expect(me.status).toBe(200);
+    }
+
+    const rows = await env.DB.prepare(
+      "SELECT id, google_sub FROM users WHERE email = ? OR google_sub = ?",
+    )
+      .bind(email, sub)
+      .all<{ id: number; google_sub: string | null }>();
+    expect(rows.results).toHaveLength(1);
+    expect(rows.results[0].google_sub).toBe(sub);
+    expect(await userCreateAuditCount(email)).toBe(1);
+  });
+
+  it("two simultaneous first logins for the same unlinked email/sub link once with no audit row", async () => {
+    const email = `race-link-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-race-link-${crypto.randomUUID()}`;
+    await insertCustomer(email, "Race Link");
+    stubTokenEndpointByCode({
+      "code-a": makeIdToken({ sub, email }),
+      "code-b": makeIdToken({ sub, email }),
+    });
+
+    const barrier = makeBarrier(2);
+    const customEnv = barrierEnv(oauthEnv(), barrier);
+
+    const responses = await Promise.all([
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-a" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-b" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+    ]);
+
+    expect(barrier.timedOut()).toBe(false);
+    for (const res of responses) {
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/dashboard");
+      expect(findCookie(res, "gpot_session")).toBeTruthy();
+    }
+
+    const row = await userByEmail(email);
+    expect(row!.google_sub).toBe(sub);
+    expect(await userCreateAuditCount(email)).toBe(0);
+  });
+
+  it("two simultaneous logins with different subs for one unlinked email: one wins, the other fails closed", async () => {
+    const email = `race-conflict-${crypto.randomUUID()}@x.test`;
+    const subA = `sub-race-a-${crypto.randomUUID()}`;
+    const subB = `sub-race-b-${crypto.randomUUID()}`;
+    await insertCustomer(email, "Race Conflict");
+    stubTokenEndpointByCode({
+      "code-a": makeIdToken({ sub: subA, email }),
+      "code-b": makeIdToken({ sub: subB, email }),
+    });
+
+    const barrier = makeBarrier(2);
+    const customEnv = barrierEnv(oauthEnv(), barrier);
+
+    const responses = await Promise.all([
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-a" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+      app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "code-b" }, cookie: stateCookie() }),
+        customEnv,
+      ),
+    ]);
+
+    expect(barrier.timedOut()).toBe(false);
+    const locations = responses.map((res) => res.headers.get("location"));
+    expect(locations.filter((loc) => loc === "/dashboard")).toHaveLength(1);
+    expect(locations.filter((loc) => loc === "/login?error=auth_failed")).toHaveLength(1);
+
+    const failed = responses[locations.indexOf("/login?error=auth_failed")];
+    expect(setCookieHeaders(failed).filter((c) => c.startsWith("gpot_session="))).toHaveLength(0);
+
+    const row = await userByEmail(email);
+    expect([subA, subB]).toContain(row!.google_sub);
+    expect(await userCreateAuditCount(email)).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Google OAuth fail-closed behaviour (design D2/D3/D4)
+// ---------------------------------------------------------------------------
+
+const CLEARED_STATE_ATTRIBUTES = [
+  "Max-Age=0",
+  "HttpOnly",
+  "SameSite=Lax",
+  `Path=${OAUTH_STATE_PATH}`,
+];
+
+function expectNoSessionCookie(res: Response, label?: string): void {
+  expect(
+    setCookieHeaders(res).filter((cookie) => cookie.startsWith("gpot_session=")),
+    label,
+  ).toHaveLength(0);
+}
+
+/** The only cookie a failed callback may emit is the cleared state cookie. */
+function expectStateCookieCleared(res: Response, secure = true, label?: string): void {
+  const cookies = setCookieHeaders(res);
+  expect(cookies, label).toHaveLength(1);
+  const cleared = findCookie(res, OAUTH_STATE_COOKIE);
+  for (const attribute of CLEARED_STATE_ATTRIBUTES) {
+    expect(cleared, `${label}: ${attribute}`).toContain(attribute);
+  }
+  if (secure) expect(cleared, label).toContain("Secure");
+  else expect(cleared, label).not.toContain("Secure");
+  expect(cookieValue(cleared), label).toBe("");
+}
+
+/** KVNamespace whose `put` records writes; optionally throws before/after writing. */
+function trackedSessions(options: { throwBeforeWrite?: boolean; throwAfterWrite?: boolean } = {}): {
+  sessions: KVNamespace;
+  writes: string[];
+} {
+  const writes: string[] = [];
+  const sessions = {
+    get: (key: string) => env.SESSIONS.get(key),
+    put: async (key: string, value: string, opts?: KVNamespacePutOptions) => {
+      if (options.throwBeforeWrite) throw new Error("KV put failed");
+      writes.push(key);
+      await env.SESSIONS.put(key, value, opts);
+      if (options.throwAfterWrite) throw new Error("KV put wrote then threw");
+    },
+    delete: (key: string) => env.SESSIONS.delete(key),
+  } as unknown as KVNamespace;
+  return { sessions, writes };
+}
+
+/** KVNamespace whose reads throw (transient outage) but writes still work. */
+function failingSessionReads(): KVNamespace {
+  return {
+    get: async () => {
+      throw new Error("KV read outage");
+    },
+    put: (key: string, value: string, opts?: KVNamespacePutOptions) =>
+      env.SESSIONS.put(key, value, opts),
+    delete: (key: string) => env.SESSIONS.delete(key),
+  } as unknown as KVNamespace;
+}
+
+/** D1 whose `prepare` always throws: proves a path never touched the database. */
+function untouchableDb(): D1Database {
+  return new Proxy(env.DB, {
+    get(target, prop) {
+      if (prop === "prepare") {
+        return () => {
+          throw new Error("D1 must not be touched on this path");
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as D1Database;
+}
+
+describe("Google OAuth callback fail-closed matrix", () => {
+  it("rejects missing/mismatched/malformed/duplicated state and parameter cardinality without exchanging or writing", async () => {
+    const usersBefore = (
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>()
+    )!.n;
+    const { sessions, writes } = trackedSessions();
+    const customEnv = oauthEnv({ SESSIONS: sessions });
+
+    const cases: {
+      label: string;
+      query: Record<string, string | string[]>;
+      cookie?: string | null;
+      expected?: string;
+    }[] = [
+      { label: "missing state", query: { code: "c" } },
+      { label: "empty state", query: { state: "", code: "c" } },
+      { label: "duplicated query state", query: { state: [OAUTH_STATE, OAUTH_STATE], code: "c" } },
+      {
+        label: "mismatched state",
+        query: { state: "T".repeat(22), code: "c" },
+      },
+      { label: "malformed state cookie", query: { state: OAUTH_STATE, code: "c" }, cookie: `${OAUTH_STATE_COOKIE}=not-a-state` },
+      {
+        label: "duplicated state cookie entries",
+        query: { state: OAUTH_STATE, code: "c" },
+        cookie: `${stateCookie()}; ${stateCookie()}`,
+      },
+      { label: "browser replay without the state cookie", query: { state: OAUTH_STATE, code: "c" }, cookie: null },
+      {
+        label: "duplicated error",
+        query: { state: OAUTH_STATE, error: ["access_denied", "access_denied"] },
+      },
+      {
+        label: "conflicting errors",
+        query: { state: OAUTH_STATE, error: ["access_denied", "server_error"] },
+      },
+      { label: "duplicated code", query: { state: OAUTH_STATE, code: ["c1", "c2"] } },
+      {
+        label: "both error and code",
+        query: { state: OAUTH_STATE, error: "access_denied", code: "c" },
+      },
+      { label: "empty error", query: { state: OAUTH_STATE, error: "" } },
+      { label: "empty code", query: { state: OAUTH_STATE, code: "" } },
+      { label: "missing code", query: { state: OAUTH_STATE } },
+      { label: "non-cancellation OAuth error", query: { state: OAUTH_STATE, error: "server_error" } },
+      {
+        label: "state-invalid access_denied",
+        query: { state: "T".repeat(22), error: "access_denied" },
+      },
+    ];
+
+    for (const testCase of cases) {
+      const calls = stubFetchJson({ id_token: makeIdToken() });
+      const res = await app.fetch(
+        callbackRequest({
+          query: testCase.query,
+          cookie: testCase.cookie === undefined ? stateCookie() : (testCase.cookie ?? undefined),
+        }),
+        customEnv,
+      );
+      expect(res.status, testCase.label).toBe(302);
+      expect(res.headers.get("location"), testCase.label).toBe(
+        testCase.expected ?? "/login?error=auth_failed",
+      );
+      expectStateCookieCleared(res, true, testCase.label);
+      expectNoSessionCookie(res, testCase.label);
+      expect(calls, `${testCase.label} must not exchange a code`).toHaveLength(0);
+    }
+
+    expect(writes, "no session may be written for a rejected callback").toHaveLength(0);
+    expect(
+      (await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())!.n,
+      "no user may be created for a rejected callback",
+    ).toBe(usersBefore);
+  });
+
+  it("redirects a state-valid cancellation to /login?error=access_denied without side effects", async () => {
+    const calls = stubFetchJson({ id_token: makeIdToken() });
+    const { sessions, writes } = trackedSessions();
+    const res = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, error: "access_denied" }, cookie: stateCookie() }),
+      oauthEnv({ SESSIONS: sessions }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=access_denied");
+    expectStateCookieCleared(res, true);
+    expectNoSessionCookie(res);
+    expect(calls).toHaveLength(0);
+    expect(writes).toHaveLength(0);
+  });
+
+  it("fails closed when the sign-in client id or secret is missing or empty on the callback", async () => {
+    const configs: Partial<Env>[] = [
+      { GOOGLE_AUTH_CLIENT_ID: undefined },
+      { GOOGLE_AUTH_CLIENT_ID: "" },
+      { GOOGLE_AUTH_CLIENT_SECRET: undefined },
+      { GOOGLE_AUTH_CLIENT_SECRET: "   " },
+    ];
+    for (const config of configs) {
+      const calls = stubFetchJson({ id_token: makeIdToken() });
+      const res = await app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+        oauthEnv(config),
+      );
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+      expectStateCookieCleared(res, true);
+      expectNoSessionCookie(res);
+      expect(calls).toHaveLength(0);
+    }
+  });
+
+  it("fails closed when APP_ORIGIN is missing or invalid on the callback", async () => {
+    for (const appOrigin of [undefined, "", "not a url", "https://gpot.web.id/", "http://example.com"]) {
+      const calls = stubFetchJson({ id_token: makeIdToken() });
+      const res = await app.fetch(
+        callbackRequest({
+          query: { state: OAUTH_STATE, code: "c" },
+          cookie: stateCookie(),
+          url: "http://localhost/api/auth/google/callback",
+        }),
+        oauthEnv({ APP_ORIGIN: appOrigin }),
+      );
+      expect(res.status, String(appOrigin)).toBe(302);
+      expect(res.headers.get("location"), String(appOrigin)).toBe("/login?error=auth_failed");
+      // Scheme-accurate Secure on the clearing cookie (http transport here).
+      expectStateCookieCleared(res, false, String(appOrigin));
+      expectNoSessionCookie(res);
+      expect(calls, String(appOrigin)).toHaveLength(0);
+    }
+  });
+});
+
+describe("Google OAuth session middleware and app.onError isolation", () => {
+  it("GET /api/auth/google still redirects when a stale session cookie hits a failing KV read", async () => {
+    stubFetchJson({});
+    const res = await app.fetch(
+      new Request("https://gpot.web.id/api/auth/google", {
+        headers: { cookie: "gpot_session=stale-token" },
+      }),
+      oauthEnv({ SESSIONS: failingSessionReads() }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toContain("https://accounts.google.com/");
+    expect(findCookie(res, OAUTH_STATE_COOKIE)).toContain("HttpOnly");
+  });
+
+  it("callback still succeeds with a stale session cookie when the pre-route KV read fails", async () => {
+    const email = `stale-${crypto.randomUUID()}@x.test`;
+    await insertCustomer(email);
+    stubFetchJson({ id_token: makeIdToken({ sub: `sub-stale-${crypto.randomUUID()}`, email }) });
+
+    const res = await app.fetch(
+      callbackRequest({
+        query: { state: OAUTH_STATE, code: "c" },
+        cookie: `gpot_session=stale-token; ${stateCookie()}`,
+      }),
+      oauthEnv({ SESSIONS: failingSessionReads() }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+    const session = findCookie(res, "gpot_session");
+    expect(cookieValue(session)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  it("an unexpected D1 throw inside resolution is a 302, never a JSON 500", async () => {
+    const email = `d1-throw-${crypto.randomUUID()}@x.test`;
+    stubFetchJson({ id_token: makeIdToken({ sub: `sub-d1-${crypto.randomUUID()}`, email }) });
+
+    const res = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+      oauthEnv({ DB: untouchableDb() }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    expect(res.headers.get("content-type") ?? "").not.toContain("application/json");
+    expectStateCookieCleared(res, true);
+    expectNoSessionCookie(res);
+  });
+
+  it("an unexpected KV session-write throw is a 302, never a JSON 500", async () => {
+    const email = `kv-throw-${crypto.randomUUID()}@x.test`;
+    const userId = await insertCustomer(email);
+    stubFetchJson({ id_token: makeIdToken({ sub: `sub-kv-${crypto.randomUUID()}`, email }) });
+
+    const { sessions, writes } = trackedSessions({ throwBeforeWrite: true });
+    const res = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+      oauthEnv({ SESSIONS: sessions }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    expect(res.headers.get("content-type") ?? "").not.toContain("application/json");
+    expectStateCookieCleared(res, true);
+    expectNoSessionCookie(res);
+    expect(writes).toHaveLength(0);
+    // The linked account is committed; only the session failed.
+    expect((await userByEmail(email))!.google_sub).toBeTruthy();
+    expect(userId).toBeGreaterThan(0);
+  });
+});
+
+describe("Google OAuth D1 batch rollback and KV write-then-throw", () => {
+  it("control: the users + audit batch commits together", async () => {
+    const email = `control-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-control-${crypto.randomUUID()}`;
+
+    const { res } = await runCallback(oauthEnv(), { sub, email, name: "Control" });
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/dashboard");
+
+    const row = await userByEmail(email);
+    expect(row).toMatchObject({ email, name: "Control", role: "customer", google_sub: sub });
+    const audit = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM audit_log WHERE entity_type = 'user' AND entity_id = ? AND action = 'user.create'",
+    )
+      .bind(String(row!.id))
+      .first<{ n: number }>();
+    expect(audit!.n).toBe(1);
+  });
+
+  it("a failing statement inside the self-signup batch rolls back both the user and the audit row", async () => {
+    const email = `rollback-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-rollback-${crypto.randomUUID()}`;
+    stubFetchJson({ id_token: makeIdToken({ sub, email, name: "Rollback" }) });
+
+    // Preserve the real batch, then append a statement whose FK cannot resolve
+    // (actor_user_id 999999 does not exist) INSIDE the same transaction.
+    const rollbackDb = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === "batch") {
+          return (statements: D1PreparedStatement[]) =>
+            target.batch([
+              ...statements,
+              target.prepare(
+                "INSERT INTO audit_log (actor_user_id, action, entity_type, entity_id) VALUES (999999, 'boom', 'user', '0')",
+              ),
+            ]);
+        }
+        const value = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as D1Database;
+
+    const { sessions, writes } = trackedSessions();
+    const res = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+      oauthEnv({ DB: rollbackDb, SESSIONS: sessions }),
+    );
+
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    expectStateCookieCleared(res, true);
+    expectNoSessionCookie(res);
+    expect(writes, "no session after a rolled-back signup").toHaveLength(0);
+
+    expect(await userByEmail(email), "the users insert rolled back").toBeNull();
+    expect(await userCreateAuditCount(email), "the audit insert rolled back").toBe(0);
+  });
+
+  it("a KV put that writes then throws emits no cookie and a retry resolves the committed row", async () => {
+    const email = `kv-wrote-${crypto.randomUUID()}@x.test`;
+    const sub = `sub-kv-wrote-${crypto.randomUUID()}`;
+
+    const { sessions, writes } = trackedSessions({ throwAfterWrite: true });
+    stubFetchJson({ id_token: makeIdToken({ sub, email, name: "KV Wrote" }) });
+    const first = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+      oauthEnv({ SESSIONS: sessions }),
+    );
+
+    expect(first.status).toBe(302);
+    expect(first.headers.get("location")).toBe("/login?error=auth_failed");
+    expectStateCookieCleared(first, true);
+    expectNoSessionCookie(first);
+    // The write happened (orphaned, unreachable) but no cookie referenced it.
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatch(/^session:[A-Za-z0-9_-]{43}$/);
+    expect(await env.SESSIONS.get(writes[0])).not.toBeNull();
+
+    const committed = await userByEmail(email);
+    expect(committed).toMatchObject({ email, google_sub: sub });
+
+    // A fresh OAuth attempt resolves the committed row by google_sub — no
+    // duplicate user and no duplicate user.create audit entry.
+    const second = await runCallback(oauthEnv(), { sub, email, name: "KV Wrote" });
+    expect(second.res.status).toBe(302);
+    expect(second.res.headers.get("location")).toBe("/dashboard");
+    expect(findCookie(second.res, "gpot_session")).toBeTruthy();
+
+    const rows = await env.DB.prepare(
+      "SELECT COUNT(*) AS n FROM users WHERE email = ? OR google_sub = ?",
+    )
+      .bind(email, sub)
+      .first<{ n: number }>();
+    expect(rows!.n).toBe(1);
+    expect(await userCreateAuditCount(email)).toBe(1);
+  });
+});
+
+describe("Google OAuth token exchange failures", () => {
+  const tokenFailureCases: {
+    label: string;
+    stub: () => void;
+    tokenCalls: number;
+  }[] = [
+    {
+      label: "non-2xx token response",
+      stub: () => void stubFetchJson({ error: "invalid_grant" }, 400),
+      tokenCalls: 1,
+    },
+    {
+      label: "invalid JSON token response",
+      stub: () =>
+        void vi.stubGlobal(
+          "fetch",
+          async () =>
+            new Response("not-json", { status: 200, headers: { "content-type": "text/plain" } }),
+        ),
+      tokenCalls: 1,
+    },
+    {
+      label: "network failure",
+      stub: () =>
+        void vi.stubGlobal("fetch", async () => {
+          throw new TypeError("network down");
+        }),
+      tokenCalls: 1,
+    },
+  ];
+
+  for (const testCase of tokenFailureCases) {
+    it(`fails closed on ${testCase.label}`, async () => {
+      const email = `token-fail-${crypto.randomUUID()}@x.test`;
+      const sub = `sub-token-${crypto.randomUUID()}`;
+      testCase.stub();
+
+      const res = await app.fetch(
+        callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+        // D1 is untouched on every token failure.
+        oauthEnv({ DB: untouchableDb() }),
+      );
+
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+      expectStateCookieCleared(res, true);
+      expectNoSessionCookie(res);
+      expect(await userByEmail(email)).toBeNull();
+      expect(sub).toBeTruthy();
+    });
+  }
+
+  it("bounds the token exchange with a 10s AbortSignal timeout", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((_ms?: number) => controller.signal);
+
+    let sawSignal = false;
+    vi.stubGlobal("fetch", async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sawSignal = init?.signal === controller.signal;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("aborted by timeout")));
+        // Simulate the timeout expiring deterministically.
+        setTimeout(() => controller.abort(), 0);
+      });
+    });
+
+    const res = await app.fetch(
+      callbackRequest({ query: { state: OAUTH_STATE, code: "c" }, cookie: stateCookie() }),
+      oauthEnv({ DB: untouchableDb() }),
+    );
+
+    expect(timeoutSpy).toHaveBeenCalledTimes(1);
+    expect(timeoutSpy.mock.calls[0][0]).toBe(10_000);
+    expect(sawSignal).toBe(true);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+    expectStateCookieCleared(res, true);
+    expectNoSessionCookie(res);
+  });
+
+  it("replays an identical callback whose code Google already burned (invalid_grant) without touching D1", async () => {
+    const email = `replay-${crypto.randomUUID()}@x.test`;
+    await insertCustomer(email);
+
+    // First completion succeeds and issues a session.
+    const first = await runCallback(oauthEnv(), claimsFor(email));
+    expect(first.res.status).toBe(302);
+    const session = findCookie(first.res, "gpot_session");
+    expect(cookieValue(session)).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    // Replaying the exact request headers: Google rejects the single-use code.
+    const calls = stubFetchJson({ error: "invalid_grant" }, 400);
+    const replay = await app.fetch(
+      callbackRequest({
+        query: { state: OAUTH_STATE, code: "authorization-code" },
+        cookie: stateCookie(),
+      }),
+      oauthEnv({ DB: untouchableDb() }),
+    );
+
+    expect(calls).toHaveLength(1);
+    expect(replay.status).toBe(302);
+    expect(replay.headers.get("location")).toBe("/login?error=auth_failed");
+    expectStateCookieCleared(replay, true);
+    expectNoSessionCookie(replay);
+    expect(await userCreateAuditCount(email)).toBe(0);
+  });
+});
+
+describe("Google OAuth ID token validation", () => {
+  const invalidTokens: { label: string; idToken: () => string }[] = [
+    { label: "alg HS256", idToken: () => makeIdToken({}, { alg: "HS256" }) },
+    { label: "wrong issuer", idToken: () => makeIdToken({ iss: "https://evil.test" }) },
+    { label: "wrong audience", idToken: () => makeIdToken({ aud: "someone-else" }) },
+    { label: "expired", idToken: () => makeIdToken({ exp: nowSeconds() - 10 }) },
+    { label: "issued in the future", idToken: () => makeIdToken({ iat: nowSeconds() + 600 }) },
+    { label: "empty sub", idToken: () => makeIdToken({ sub: "  " }) },
+    { label: "oversized sub", idToken: () => makeIdToken({ sub: "s".repeat(256) }) },
+    { label: "malformed email", idToken: () => makeIdToken({ email: "not-an-email" }) },
+    { label: "unverified email", idToken: () => makeIdToken({ email_verified: false }) },
+    { label: "missing email_verified", idToken: () => makeIdToken({ email_verified: undefined }) },
+    { label: "two-segment token", idToken: () => "only.two" },
+    { label: "missing id_token", idToken: () => "" },
+  ];
+
+  for (const testCase of invalidTokens) {
+    it(`fails closed on an ID token with ${testCase.label}`, async () => {
+      const email = `idt-${crypto.randomUUID()}@x.test`;
+      const idToken = testCase.idToken();
+      const { res } = await runCallback(
+        oauthEnv({ DB: untouchableDb() }),
+        {},
+        idToken === "" ? { tokenBody: { access_token: "a" } } : { idToken },
+      );
+
+      expect(res.status).toBe(302);
+      expect(res.headers.get("location")).toBe("/login?error=auth_failed");
+      expectStateCookieCleared(res, true);
+      expectNoSessionCookie(res);
+      expect(await userByEmail(email)).toBeNull();
+    });
+  }
+
+  it("validates exp/iat against the current clock (fake timers)", async () => {
+    vi.useFakeTimers();
+    const frozen = new Date("2026-06-01T12:00:00Z");
+    vi.setSystemTime(frozen);
+    const nowSec = Math.floor(frozen.getTime() / 1000);
+
+    // Just-expired and just-valid boundary tokens against the frozen clock.
+    const expired = await runCallback(
+      oauthEnv({ DB: untouchableDb() }),
+      {},
+      { idToken: makeIdToken({ exp: nowSec - 1 }) },
+    );
+    expect(expired.res.headers.get("location")).toBe("/login?error=auth_failed");
+
+    const valid = await runCallback(oauthEnv(), {
+      sub: `sub-clock-${crypto.randomUUID()}`,
+      email: `clock-${crypto.randomUUID()}@x.test`,
+      exp: nowSec + 60,
+      iat: nowSec,
+    });
+    expect(valid.res.status).toBe(302);
+    expect(valid.res.headers.get("location")).toBe("/dashboard");
+  });
+});
+
+describe("legacy email-code and unmounted signup endpoints", () => {
+  it("404s the removed OTP endpoints and unmounted signup paths; 403s cross-site writes", async () => {
+    const removed: { method: string; path: string; body?: string }[] = [
+      { method: "POST", path: "/api/auth/login/request-code", body: JSON.stringify({ email: "a@b.c" }) },
+      { method: "POST", path: "/api/auth/login/verify", body: JSON.stringify({ email: "a@b.c", code: "123456" }) },
+    ];
+    for (const endpoint of removed) {
+      const res = await SELF.fetch(`http://localhost${endpoint.path}`, {
+        method: endpoint.method,
+        headers: withOrigin("http://localhost"),
+        body: endpoint.body,
+      });
+      expect(res.status, endpoint.path).toBe(404);
+    }
+
+    // Same-origin mutations on unmounted paths fall through to notFoundHandler.
+    const signupPost = await SELF.fetch("http://localhost/api/signup", {
+      method: "POST",
+      headers: withOrigin("http://localhost"),
+      body: "{}",
+    });
+    expect(signupPost.status).toBe(404);
+
+    // GET is not origin-validated and simply does not exist.
+    const signupGet = await SELF.fetch("http://localhost/api/signup");
+    expect(signupGet.status).toBe(404);
+
+    // Cross-site mutations are still rejected before routing.
+    const signupCrossSite = await SELF.fetch("http://localhost/api/signup", {
+      method: "POST",
+      headers: withOrigin("https://evil.test"),
+      body: "{}",
+    });
+    expect(signupCrossSite.status).toBe(403);
   });
 });

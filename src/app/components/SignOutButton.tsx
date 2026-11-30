@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, ApiError } from "../api";
+import { useI18n } from "../i18n";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -8,6 +9,7 @@ import { Button } from "@/components/ui/button";
  * retryable error — never a silent fake logout on a still-valid session.
  */
 export function SignOutButton({ onDone }: { onDone: () => void }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,7 +22,7 @@ export function SignOutButton({ onDone }: { onDone: () => void }) {
       onDone();
     } catch (err) {
       setBusy(false);
-      setError(err instanceof ApiError ? err.message : "Sign out failed — please retry");
+      setError(err instanceof ApiError ? err.message : t.common.signOutFailed);
     }
   }
 
@@ -32,7 +34,7 @@ export function SignOutButton({ onDone }: { onDone: () => void }) {
         </span>
       )}
       <Button variant="outline" onClick={handlePress} disabled={busy}>
-        {busy ? "Signing out…" : "Sign out"}
+        {busy ? t.common.signingOut : t.common.signOut}
       </Button>
     </span>
   );

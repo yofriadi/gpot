@@ -10,8 +10,10 @@ const REJECT = { error: "Cross-site request rejected" } as const;
  *
  * The expected origin comes from APP_ORIGIN (set it in production with
  * `wrangler secret put APP_ORIGIN`). In local development APP_ORIGIN is unset
- * and the request's own origin is used, which keeps `wrangler dev` and the
- * Vite proxy working.
+ * — or deliberately empty (`APP_ORIGIN=""` in the hermetic test env) — and the
+ * request's own origin is used, which keeps `wrangler dev` and the Vite proxy
+ * working. Google sign-in does NOT share this fallback: it validates
+ * APP_ORIGIN strictly and fails closed when it is missing.
  *
  * Rules (any failure → 403, before the handler runs):
  * - `Sec-Fetch-Site` (browsers attach it to every fetch/XHR) must be
@@ -26,7 +28,7 @@ export function originValidation() {
   return async (c: Context<{ Bindings: Env }>, next: Next) => {
     if (!MUTATING.has(c.req.method)) return next();
 
-    const expected = c.env.APP_ORIGIN ?? new URL(c.req.url).origin;
+    const expected = (c.env.APP_ORIGIN?.trim() || undefined) ?? new URL(c.req.url).origin;
     const secFetchSite = c.req.header("sec-fetch-site");
     const rawOrigin = c.req.header("origin");
 

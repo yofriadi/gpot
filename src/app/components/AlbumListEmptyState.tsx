@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useI18n } from "../i18n";
 import { EXAMPLE_ALBUM_URL } from "../lib/config";
 import { ILLUSTRATION_BACKGROUNDS, ILLUSTRATION_SHAPES, seededRandom } from "../lib/illustration";
 import { cn } from "@/lib/utils";
@@ -60,6 +61,7 @@ function EmptyStateIllustration() {
 
 export function AlbumListEmptyState() {
   const [dialogOpen, setDialogOpen] = useState(false);
+  const { t } = useI18n();
   // Rendered only when non-blank, so the dialog's confirm anchor below
   // always has a real href.
   const exampleUrl = EXAMPLE_ALBUM_URL;
@@ -67,36 +69,33 @@ export function AlbumListEmptyState() {
   return (
     <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
       <EmptyStateIllustration />
-      <p className="text-sm text-muted-foreground">
-        No albums yet. Back up your first folder to get started.
-      </p>
+      <p className="text-sm text-muted-foreground">{t.portal.empty.message}</p>
       {exampleUrl && (
         <>
           <Button
             className={cn(PILL, "mt-2 bg-primary text-primary-foreground shadow-lg")}
             onClick={() => setDialogOpen(true)}
           >
-            See an example
+            {t.portal.empty.seeExample}
           </Button>
           <Dialog open={dialogOpen} onOpenChange={setDialogOpen} showCloseButton={false}>
             <DialogHeader>
-              <DialogTitle>Open example album?</DialogTitle>
+              <DialogTitle>{t.portal.empty.dialogTitle}</DialogTitle>
               {/* DialogDescription wires aria-describedby on the popup. */}
               <DialogDescription>
-                This opens an example album in Google Photos.
-                <br /> If you join it with your Google account, your account name and profile photo
-                will be visible to all people in the joined album.
+                {t.portal.empty.dialogLine1}
+                <br /> {t.portal.empty.dialogLine2}
                 <br />
-                If you dont want, open it without logged in Google account or in Incognito.
+                {t.portal.empty.dialogLine3}
               </DialogDescription>
             </DialogHeader>
             <div className="flex justify-center gap-2">
-              <DialogClose>Cancel</DialogClose>
+              <DialogClose>{t.common.cancel}</DialogClose>
               {/* Confirm is the shared `DialogCloseLink` (design D4): a real
                   anchor composed into `Dialog.Close` — one click opens the new
                   tab AND closes the dialog. */}
               <DialogCloseLink href={exampleUrl} target="_blank" rel="noopener noreferrer">
-                Open example
+                {t.portal.empty.confirmExample}
               </DialogCloseLink>
             </div>
           </Dialog>

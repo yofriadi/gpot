@@ -4,6 +4,7 @@ import * as React from "react";
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { IconX } from "@tabler/icons-react";
 
+import { useI18n } from "../../i18n";
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 
@@ -102,6 +103,7 @@ function Dialog({
   //
   // `isDismissable={false}` only blocks outside presses — Escape always closes
   // a modal dialog in Base UI (use AlertDialog for a truly forced choice).
+  const { t } = useI18n();
   const ariaProps = {
     ...(ariaLabel === undefined ? null : { "aria-label": ariaLabel }),
     ...(ariaLabelledBy === undefined ? null : { "aria-labelledby": ariaLabelledBy }),
@@ -127,7 +129,7 @@ function Dialog({
               size="icon-sm"
             >
               <IconX />
-              <span className="sr-only">Close</span>
+              <span className="sr-only">{t.common.close}</span>
             </DialogClose>
           )}
         </DialogPrimitive.Popup>

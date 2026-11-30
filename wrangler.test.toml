@@ -15,7 +15,5 @@ database_id = "REPLACE_WITH_D1_DATABASE_ID"
 binding = "SESSIONS"
 id = "REPLACE_WITH_KV_NAMESPACE_ID"
 
-# Email-code login test transport: no external provider call; codes are
-# recorded into the login_code_sends D1 table for the suite to read.
-[vars]
-EMAIL_TRANSPORT = "test"
+# No [vars] block: the hermetic test bindings live in vitest.config.ts
+# (test/oauth-unset.ts pins GOOGLE_*/APP_ORIGIN to empty strings).

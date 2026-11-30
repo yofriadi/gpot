@@ -11,22 +11,27 @@ export default defineConfig(async () => {
   const migrations = await readD1Migrations(migrationsPath);
 
   return {
+    // Mirrors vite.config.ts so component modules that use the `@/` alias can
+    // be imported by tests (e.g. the /login page check).
+    resolve: {
+      alias: {
+        "@": path.join(import.meta.dirname, "src/app"),
+      },
+    },
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.test.toml" },
         miniflare: {
           compatibilityFlags: ["nodejs_compat"],
           // Test-only binding: migrations applied in test/setup.ts.
-          // oauthUnset pins GOOGLE_* to empty strings and EMAIL_TRANSPORT to
-          // "test" so the suite stays hermetic even when the developer has
-          // a real .dev.vars next to wrangler.test.toml (wrangler's dev-vars
-          // loader auto-loads it and overrides the wrangler.test.toml [vars]
-          // pin — a local EMAIL_TRANSPORT="console" would otherwise silently
-          // stop recording login_code_sends rows and fail every login test).
+          // oauthUnset pins GOOGLE_*, GOOGLE_AUTH_*, and APP_ORIGIN to empty
+          // strings so the suite stays hermetic even when the developer has a
+          // real .dev.vars next to wrangler.test.toml (wrangler's dev-vars
+          // loader auto-loads it and would otherwise leak live credentials
+          // and a local APP_ORIGIN into the suite).
           bindings: {
             TEST_MIGRATIONS: migrations,
             ...oauthUnset,
-            EMAIL_TRANSPORT: "test",
           },
         },
       }),

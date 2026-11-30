@@ -1,5 +1,6 @@
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { z } from "zod";
+import { DEFAULT_LOCALE, getMessages } from "../i18n";
 import { AdminApp } from "../pages/AdminApp";
 import { resolveRouteMe } from "../route-auth";
 
@@ -20,6 +21,9 @@ export const Route = createFileRoute("/admin")({
     if (me.role !== "admin") throw redirect({ to: "/dashboard" });
     return { me };
   },
+  head: ({ match }) => ({
+    meta: [{ title: getMessages(match.context.lang ?? DEFAULT_LOCALE).meta.adminTitle }],
+  }),
   component: AdminRoute,
 });
 

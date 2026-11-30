@@ -7,6 +7,7 @@ import { Dialog, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldError, NativeSelect } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { SignOutButton } from "../components/SignOutButton";
 import {
   BillingPanelDialog,
@@ -14,6 +15,7 @@ import {
   InspectionPauseBanner,
   RateCardEditor,
 } from "../components/billing";
+import { useI18n } from "../i18n";
 
 export interface AdminSearchParams {
   status?: SourceStatus;
@@ -33,14 +35,9 @@ type Tab = "links" | "users" | "ratecard" | "audit";
 
 const STATUS_FLOW: SourceStatus[] = ["backing_up", "backed_up", "cancelled"];
 
-const STATUS_LABELS: Record<SourceStatus, string> = {
-  backing_up: "Backing up",
-  backed_up: "Backed up",
-  cancelled: "Cancelled",
-};
-
 export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
   const [tab, setTab] = useState<Tab>("links");
+  const { t } = useI18n();
 
   return (
     // `viewport-fit=cover` is a document-level meta (see `routes/__root.tsx`),
@@ -49,26 +46,27 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
     // home indicator. Resolves to 0 where `env()` is 0, so desktop is unchanged.
     <div className="min-h-screen bg-muted/40 pb-[env(safe-area-inset-bottom)]">
       <header className="border-b border-border bg-card">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4">
-          <h1 className="text-lg font-semibold text-foreground">Photo Backup Portal — Admin</h1>
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4">
+          <h1 className="text-lg font-semibold text-foreground">{t.admin.headerTitle}</h1>
           <div className="flex items-center gap-3">
+            <LanguageSwitcher />
             <span className="text-sm text-muted-foreground">{me.name}</span>
             <SignOutButton onDone={onLogout} />
           </div>
         </div>
         <div className="mx-auto flex max-w-5xl gap-1 px-4">
-          {(["links", "users", "ratecard", "audit"] as Tab[]).map((t) => (
+          {(["links", "users", "ratecard", "audit"] as Tab[]).map((tabKey) => (
             <Button
-              key={t}
+              key={tabKey}
               variant="ghost"
-              onClick={() => setTab(t)}
-              className={`h-auto rounded-t-lg rounded-b-none px-4 py-2 capitalize ${
-                tab === t
+              onClick={() => setTab(tabKey)}
+              className={`h-auto rounded-t-lg rounded-b-none px-4 py-2 ${
+                tab === tabKey
                   ? "border-b-2 border-foreground text-foreground"
                   : "text-muted-foreground hover:text-foreground/80"
               }`}
             >
-              {t === "audit" ? "Audit log" : t === "ratecard" ? "Rate card" : t}
+              {t.admin.tabs[tabKey]}
             </Button>
           ))}
         </div>
@@ -91,16 +89,19 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
 // ---------------------------------------------------------------------------
 
 function UsersTab() {
+  const { t } = useI18n();
   const [users, setUsers] = useState<UserRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<UserRow | null>(null);
+  const fallbackErrorRef = useRef(t.common.somethingWentWrong);
+  fallbackErrorRef.current = t.common.somethingWentWrong;
 
   const load = () =>
     api
       .users()
       .then((r) => setUsers(r.users))
-      .catch((e) => setError(msg(e)));
+      .catch((e) => setError(msg(e, fallbackErrorRef.current)));
 
   useEffect(() => {
     load();
@@ -109,19 +110,21 @@ function UsersTab() {
   return (
     <section className="space-y-4">
       <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-foreground">Customers</h2>
-        <Button onClick={() => setCreating(true)}>Add customer</Button>
+        <h2 className="text-base font-semibold text-foreground">{t.admin.users.heading}</h2>
+        <Button onClick={() => setCreating(true)}>{t.admin.users.addCustomer}</Button>
       </div>
       <FieldError>{error}</FieldError>
-      {users === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {users === null && !error && (
+        <p className="text-sm text-muted-foreground">{t.common.loading}</p>
+      )}
       {users !== null && (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Email</th>
-                <th className="px-4 py-3">Name</th>
-                <th className="px-4 py-3">Created</th>
+                <th className="px-4 py-3">{t.admin.users.colEmail}</th>
+                <th className="px-4 py-3">{t.admin.users.colName}</th>
+                <th className="px-4 py-3">{t.admin.users.colCreated}</th>
                 <th className="px-4 py-3" />
               </tr>
             </thead>
@@ -133,7 +136,7 @@ function UsersTab() {
                   <td className="px-4 py-3 text-muted-foreground">{u.createdAt}</td>
                   <td className="px-4 py-3 text-right">
                     <Button variant="outline" onClick={() => setEditing(u)}>
-                      Edit name
+                      {t.admin.users.editName}
                     </Button>
                   </td>
                 </tr>
@@ -141,7 +144,7 @@ function UsersTab() {
               {users.length === 0 && (
                 <tr>
                   <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
-                    No customers yet.
+                    {t.admin.users.empty}
                   </td>
                 </tr>
               )}
@@ -173,6 +176,7 @@ function UsersTab() {
 }
 
 function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
+  const { t } = useI18n();
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -186,7 +190,7 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
       await api.createUser(email, name);
       onDone();
     } catch (err) {
-      setError(msg(err));
+      setError(msg(err, t.common.somethingWentWrong));
     } finally {
       setBusy(false);
     }
@@ -201,11 +205,11 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
       aria-describedby={error ? "create-user-error" : undefined}
     >
       <DialogHeader>
-        <DialogTitle>Add customer</DialogTitle>
+        <DialogTitle>{t.admin.users.createTitle}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <Field describedById={error ? "create-user-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="create-user-email">Email</Label>
+          <Label htmlFor="create-user-email">{t.admin.users.colEmail}</Label>
           <Input
             id="create-user-email"
             type="email"
@@ -215,7 +219,7 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           />
         </Field>
         <Field>
-          <Label htmlFor="create-user-name">Name</Label>
+          <Label htmlFor="create-user-name">{t.admin.users.colName}</Label>
           <Input
             id="create-user-name"
             required
@@ -224,7 +228,7 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
           />
         </Field>
         <FieldError id="create-user-error">{error}</FieldError>
-        <p className="text-xs text-muted-foreground/70">Emails cannot be changed later.</p>
+        <p className="text-xs text-muted-foreground/70">{t.admin.users.emailImmutableNote}</p>
         <div className="flex justify-end gap-2">
           <Button
             type="button"
@@ -233,10 +237,10 @@ function CreateUserDialog({ onClose, onDone }: { onClose: () => void; onDone: ()
               onClose();
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy}>
-            Create
+            {t.common.create}
           </Button>
         </div>
       </form>
@@ -253,6 +257,7 @@ function EditUserDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const [name, setName] = useState(user.name);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -265,7 +270,7 @@ function EditUserDialog({
       await api.updateUser(user.id, name);
       onDone();
     } catch (err) {
-      setError(msg(err));
+      setError(msg(err, t.common.somethingWentWrong));
     } finally {
       setBusy(false);
     }
@@ -280,11 +285,11 @@ function EditUserDialog({
       aria-describedby={error ? "edit-user-error" : undefined}
     >
       <DialogHeader>
-        <DialogTitle>Edit {user.email}</DialogTitle>
+        <DialogTitle>{t.admin.users.editTitle(user.email)}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <Field describedById={error ? "edit-user-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="edit-user-name">Name</Label>
+          <Label htmlFor="edit-user-name">{t.admin.users.colName}</Label>
           <Input
             id="edit-user-name"
             required
@@ -301,10 +306,10 @@ function EditUserDialog({
               onClose();
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy}>
-            Save
+            {t.common.save}
           </Button>
         </div>
       </form>
@@ -323,6 +328,7 @@ function LinksTab({
   urlSearch?: AdminSearchParams;
   onUrlSearchChange?: (next: AdminSearchParams) => void;
 }) {
+  const { t } = useI18n();
   const [links, setLinks] = useState<LinkRow[] | null>(null);
   const [nextLinksCursor, setNextLinksCursor] = useState<string | null>(null);
   const [loadingMoreLinks, setLoadingMoreLinks] = useState(false);
@@ -357,6 +363,10 @@ function LinksTab({
   const loadRef = useRef(0);
   const filtersRef = useRef({ statusFilter, customerFilter, includeCancelled });
   filtersRef.current = { statusFilter, customerFilter, includeCancelled };
+  const fallbackErrorRef = useRef(t.common.somethingWentWrong);
+  fallbackErrorRef.current = t.common.somethingWentWrong;
+  const failedLoadCustomersRef = useRef(t.admin.links.failedLoadCustomers);
+  failedLoadCustomersRef.current = t.admin.links.failedLoadCustomers;
 
   const load = () => {
     const gen = ++loadRef.current;
@@ -375,7 +385,7 @@ function LinksTab({
       })
       .catch((e) => {
         if (gen !== loadRef.current) return;
-        setError(msg(e));
+        setError(msg(e, fallbackErrorRef.current));
       });
   };
 
@@ -385,7 +395,9 @@ function LinksTab({
     api
       .users()
       .then((r) => setUsers(r.users))
-      .catch((e) => setError(`Failed to load customers: ${msg(e)}`));
+      .catch((e) =>
+        setError(failedLoadCustomersRef.current(msg(e, fallbackErrorRef.current))),
+      );
   }, []);
 
   useEffect(() => {
@@ -399,34 +411,34 @@ function LinksTab({
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold text-foreground">Links</h2>
-        <Button onClick={() => setAddingLink(true)}>Add link</Button>
+        <h2 className="text-base font-semibold text-foreground">{t.admin.links.heading}</h2>
+        <Button onClick={() => setAddingLink(true)}>{t.admin.links.addLink}</Button>
       </div>
 
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
         <Field>
-          <Label htmlFor="status-filter">Status</Label>
+          <Label htmlFor="status-filter">{t.admin.links.filterStatus}</Label>
           <NativeSelect
             id="status-filter"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as "" | SourceStatus)}
           >
-            <option value="">All</option>
+            <option value="">{t.common.all}</option>
             {STATUS_FLOW.map((s) => (
               <option key={s} value={s}>
-                {STATUS_LABELS[s]}
+                {t.admin.statuses[s]}
               </option>
             ))}
           </NativeSelect>
         </Field>
         <Field>
-          <Label htmlFor="customer-filter">Customer</Label>
+          <Label htmlFor="customer-filter">{t.admin.links.filterCustomer}</Label>
           <NativeSelect
             id="customer-filter"
             value={customerFilter}
             onChange={(e) => setCustomerFilter(e.target.value === "" ? "" : Number(e.target.value))}
           >
-            <option value="">All</option>
+            <option value="">{t.common.all}</option>
             {users.map((u) => (
               <option key={u.id} value={u.id}>
                 {u.name} ({u.email})
@@ -437,16 +449,18 @@ function LinksTab({
       </div>
 
       <FieldError>{error}</FieldError>
-      {links === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {links === null && !error && (
+        <p className="text-sm text-muted-foreground">{t.common.loading}</p>
+      )}
       {links !== null && (
         <div className="overflow-x-auto rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Source</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3">Google Photos share links</th>
+                <th className="px-4 py-3">{t.admin.links.colSource}</th>
+                <th className="px-4 py-3">{t.admin.links.colStatus}</th>
+                <th className="px-4 py-3">{t.admin.links.colCustomer}</th>
+                <th className="px-4 py-3">{t.admin.links.colShareLinks}</th>
                 <th className="px-4 py-3" />
               </tr>
             </thead>
@@ -463,7 +477,9 @@ function LinksTab({
                       {link.title}
                     </a>
                     <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
-                    {link.description && <p className="mt-1 text-xs text-muted-foreground">{link.description}</p>}
+                    {link.description && (
+                      <p className="mt-1 text-xs text-muted-foreground">{link.description}</p>
+                    )}
                     {link.type === "source" && (
                       <InspectionControls sourceId={link.id} url={link.url} onChanged={load} />
                     )}
@@ -477,11 +493,11 @@ function LinksTab({
                           : undefined
                       }
                     >
-                      {STATUS_LABELS[link.status ?? "backing_up"]}
+                      {t.admin.statuses[link.status ?? "backing_up"]}
                     </Badge>
                     {link.type === "source" && link.billingUnsettled && (
                       <Badge variant="outline" className="ml-1 border-amber-500/40 text-amber-600">
-                        unsettled
+                        {t.admin.links.unsettledBadge}
                       </Badge>
                     )}
                     {link.type === "source" && link.quotationState && (
@@ -496,19 +512,7 @@ function LinksTab({
                               : "ml-1"
                         }
                       >
-                        {link.quotationState === "holding"
-                          ? "held"
-                          : link.quotationState === "issued"
-                            ? "priced"
-                            : link.quotationState === "awaiting_updated_quote"
-                              ? "re-price due"
-                              : link.quotationState === "awaiting_quote"
-                                ? "quote pending"
-                                : link.quotationState === "settled"
-                                  ? "settled"
-                                  : link.quotationState === "cancelled"
-                                    ? "billing stopped"
-                                    : "nothing to bill"}
+                        {t.admin.quotationStates[link.quotationState]}
                       </Badge>
                     )}
                     {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
@@ -516,7 +520,7 @@ function LinksTab({
                         variant="outline"
                         className="ml-1 border-destructive/40 text-destructive"
                       >
-                        gate
+                        {t.admin.links.gateBadge}
                       </Badge>
                     )}
                   </td>
@@ -540,14 +544,14 @@ function LinksTab({
                             data-slot="admin-share-link"
                             className={buttonVariants({ variant: "outline" })}
                           >
-                            Open in Google Photos
+                            {t.common.openInGooglePhotos}
                           </a>
                         </li>
                       ))}
                       {link.status !== "cancelled" && (
                         <li>
                           <Button variant="ghost" size="sm" onClick={() => setAddingShareFor(link)}>
-                            + Add GP share link
+                            {t.admin.links.addGpShareLink}
                           </Button>
                         </li>
                       )}
@@ -559,11 +563,11 @@ function LinksTab({
                         <StatusCancel link={link} onDone={load} onError={(m) => setError(m)} />
                       )}
                       <Button variant="outline" onClick={() => setEditingSource(link)}>
-                        Edit
+                        {t.common.edit}
                       </Button>
                       {link.type === "source" && (
                         <Button variant="outline" onClick={() => setBillingSource(link)}>
-                          Billing
+                          {t.admin.links.billing}
                         </Button>
                       )}
                     </div>
@@ -573,7 +577,7 @@ function LinksTab({
               {links.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
-                    No links match the current filters.
+                    {t.admin.links.empty}
                   </td>
                 </tr>
               )}
@@ -606,12 +610,12 @@ function LinksTab({
                 })
                 .catch((e) => {
                   if (gen !== loadRef.current) return; // stale failure — ignore
-                  setError(msg(e));
+                  setError(msg(e, t.common.somethingWentWrong));
                 })
                 .finally(() => setLoadingMoreLinks(false));
             }}
           >
-            {loadingMoreLinks ? "Loading…" : "Load more links"}
+            {loadingMoreLinks ? t.common.loading : t.admin.links.loadMore}
           </Button>
         </div>
       )}
@@ -670,6 +674,7 @@ function StatusCancel({
   onDone: () => void;
   onError: (message: string) => void;
 }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
 
   async function cancel() {
@@ -680,7 +685,7 @@ function StatusCancel({
       onError("");
       onDone();
     } catch (err) {
-      onError(err instanceof ApiError ? err.message : "Cancellation failed — please retry");
+      onError(err instanceof ApiError ? err.message : t.admin.links.cancelFailed);
     } finally {
       setBusy(false);
     }
@@ -693,7 +698,7 @@ function StatusCancel({
       disabled={busy}
       className="text-destructive hover:text-destructive"
     >
-      {busy ? "Cancelling…" : "Cancel"}
+      {busy ? t.admin.links.cancelling : t.common.cancel}
     </Button>
   );
 }
@@ -712,6 +717,7 @@ function AddLinkDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const [customerId, setCustomerId] = useState("");
   const [url, setUrl] = useState("");
   const [title, setTitle] = useState("");
@@ -733,7 +739,7 @@ function AddLinkDialog({
       });
       onDone();
     } catch (err) {
-      setError(msg(err));
+      setError(msg(err, t.common.somethingWentWrong));
     } finally {
       setBusy(false);
     }
@@ -748,18 +754,18 @@ function AddLinkDialog({
       aria-describedby={error ? "add-link-error" : undefined}
     >
       <DialogHeader>
-        <DialogTitle>Add link</DialogTitle>
+        <DialogTitle>{t.admin.links.addDialogTitle}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <Field>
-          <Label htmlFor="add-link-customer">Customer</Label>
+          <Label htmlFor="add-link-customer">{t.admin.links.colCustomer}</Label>
           <NativeSelect
             id="add-link-customer"
             required
             value={customerId}
             onChange={(e) => setCustomerId(e.target.value)}
           >
-            <option value="">Select customer…</option>
+            <option value="">{t.admin.links.selectCustomer}</option>
             {users.map((u) => (
               <option key={u.id} value={u.id}>
                 {u.name} ({u.email})
@@ -768,7 +774,7 @@ function AddLinkDialog({
           </NativeSelect>
         </Field>
         <Field describedById={error ? "add-link-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="add-link-url">Drive URL (https://)</Label>
+          <Label htmlFor="add-link-url">{t.admin.links.driveUrlLabel}</Label>
           <Input
             id="add-link-url"
             required
@@ -778,7 +784,7 @@ function AddLinkDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="add-link-title">Title</Label>
+          <Label htmlFor="add-link-title">{t.admin.links.titleLabel}</Label>
           <Input
             id="add-link-title"
             required
@@ -787,13 +793,12 @@ function AddLinkDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="add-link-description">Description (optional)</Label>
+          <Label htmlFor="add-link-description">{t.admin.links.descriptionOptionalLabel}</Label>
           <Input id="add-link-description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
         <FieldError id="add-link-error">{error}</FieldError>
         <p className="text-xs text-muted-foreground/70">
-          The owning customer is set now and cannot be changed later — cancel and recreate if it is
-          wrong.
+          {t.admin.links.ownershipImmutableCreate}
         </p>
         <div className="flex justify-end gap-2">
           <Button
@@ -803,10 +808,10 @@ function AddLinkDialog({
               onClose();
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy}>
-            Create
+            {t.common.create}
           </Button>
         </div>
       </form>
@@ -824,6 +829,7 @@ function EditSourceDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const [title, setTitle] = useState(link.title);
   const [url, setUrl] = useState(link.url);
   const [description, setDescription] = useState(link.description ?? "");
@@ -838,7 +844,7 @@ function EditSourceDialog({
       await api.updateLink(link.id, { title, url, description: description || null });
       onDone();
     } catch (err) {
-      setError(msg(err));
+      setError(msg(err, t.common.somethingWentWrong));
     } finally {
       setBusy(false);
     }
@@ -853,11 +859,11 @@ function EditSourceDialog({
       aria-describedby={error ? "edit-source-error" : undefined}
     >
       <DialogHeader>
-        <DialogTitle>Edit “{link.title}”</DialogTitle>
+        <DialogTitle>{t.admin.links.editDialogTitle(link.title)}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <Field describedById={error ? "edit-source-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="edit-source-title">Title</Label>
+          <Label htmlFor="edit-source-title">{t.admin.links.titleLabel}</Label>
           <Input
             id="edit-source-title"
             required
@@ -866,7 +872,7 @@ function EditSourceDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="edit-source-url">URL (https://)</Label>
+          <Label htmlFor="edit-source-url">{t.admin.links.urlLabel}</Label>
           <Input
             id="edit-source-url"
             required
@@ -875,13 +881,13 @@ function EditSourceDialog({
           />
         </Field>
         <Field>
-          <Label htmlFor="edit-source-description">Description (optional)</Label>
+          <Label htmlFor="edit-source-description">{t.admin.links.descriptionOptionalLabel}</Label>
           <Input id="edit-source-description" value={description} onChange={(e) => setDescription(e.target.value)} />
         </Field>
         <FieldError id="edit-source-error">{error}</FieldError>
         {link.customer && (
           <p className="text-xs text-muted-foreground/70">
-            Owned by {link.customer.name} ({link.customer.email}) — ownership cannot be changed.
+            {t.admin.links.ownedByImmutable(link.customer.name, link.customer.email)}
           </p>
         )}
         <div className="flex justify-end gap-2">
@@ -892,10 +898,10 @@ function EditSourceDialog({
               onClose();
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy}>
-            Save
+            {t.common.save}
           </Button>
         </div>
       </form>
@@ -916,6 +922,7 @@ function AddShareDialog({
   onClose: () => void;
   onDone: () => void;
 }) {
+  const { t } = useI18n();
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -932,7 +939,7 @@ function AddShareDialog({
       });
       onDone();
     } catch (err) {
-      setError(msg(err));
+      setError(msg(err, t.common.somethingWentWrong));
     } finally {
       setBusy(false);
     }
@@ -947,18 +954,18 @@ function AddShareDialog({
       aria-describedby={error ? "add-share-error" : undefined}
     >
       <DialogHeader>
-        <DialogTitle>Add GP share link — {source.title}</DialogTitle>
+        <DialogTitle>{t.admin.links.addShareTitle(source.title)}</DialogTitle>
       </DialogHeader>
       <form onSubmit={submit} className="space-y-4">
         <div className="rounded-lg bg-muted/40 p-3">
           <p className="text-xs uppercase tracking-wide text-muted-foreground/70">
-            Backs up source
+            {t.admin.links.backsUpSource}
           </p>
           <p className="text-sm font-medium text-foreground">{source.title}</p>
           <p className="break-all text-xs text-muted-foreground">{source.url}</p>
         </div>
         <Field describedById={error ? "add-share-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="add-share-url">Google Photos URL (https://)</Label>
+          <Label htmlFor="add-share-url">{t.admin.links.googlePhotosUrlLabel}</Label>
           <Input
             id="add-share-url"
             required
@@ -976,10 +983,10 @@ function AddShareDialog({
               onClose();
             }}
           >
-            Cancel
+            {t.common.cancel}
           </Button>
           <Button type="submit" disabled={busy}>
-            Create
+            {t.common.create}
           </Button>
         </div>
       </form>
@@ -992,10 +999,13 @@ function AddShareDialog({
 // ---------------------------------------------------------------------------
 
 function AuditTab() {
+  const { t } = useI18n();
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const fallbackErrorRef = useRef(t.common.somethingWentWrong);
+  fallbackErrorRef.current = t.common.somethingWentWrong;
 
   useEffect(() => {
     api
@@ -1004,7 +1014,7 @@ function AuditTab() {
         setEntries(r.entries);
         setNextCursor(r.nextCursor);
       })
-      .catch((e) => setError(msg(e)));
+      .catch((e) => setError(msg(e, fallbackErrorRef.current)));
   }, []);
 
   async function loadMore() {
@@ -1019,7 +1029,7 @@ function AuditTab() {
       });
       setNextCursor(r.nextCursor);
     } catch (e) {
-      setError(msg(e));
+      setError(msg(e, t.common.somethingWentWrong));
     } finally {
       setLoadingMore(false);
     }
@@ -1027,19 +1037,21 @@ function AuditTab() {
 
   return (
     <section className="space-y-4">
-      <h2 className="text-base font-semibold text-foreground">Audit log</h2>
+      <h2 className="text-base font-semibold text-foreground">{t.admin.audit.heading}</h2>
       <FieldError>{error}</FieldError>
-      {entries === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {entries === null && !error && (
+        <p className="text-sm text-muted-foreground">{t.common.loading}</p>
+      )}
       {entries !== null && (
         <div className="overflow-hidden rounded-xl border border-border bg-card">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">When</th>
-                <th className="px-4 py-3">Actor</th>
-                <th className="px-4 py-3">Action</th>
-                <th className="px-4 py-3">Entity</th>
-                <th className="px-4 py-3">Detail</th>
+                <th className="px-4 py-3">{t.admin.audit.colWhen}</th>
+                <th className="px-4 py-3">{t.admin.audit.colActor}</th>
+                <th className="px-4 py-3">{t.admin.audit.colAction}</th>
+                <th className="px-4 py-3">{t.admin.audit.colEntity}</th>
+                <th className="px-4 py-3">{t.admin.audit.colDetail}</th>
               </tr>
             </thead>
             <tbody>
@@ -1048,7 +1060,9 @@ function AuditTab() {
                   <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
                     {e.createdAt}
                   </td>
-                  <td className="px-4 py-3 text-foreground/80">{e.actorEmail ?? "unknown"}</td>
+                  <td className="px-4 py-3 text-foreground/80">
+                    {e.actorEmail ?? t.common.unknown}
+                  </td>
                   <td className="px-4 py-3">
                     <Badge>{e.action}</Badge>
                   </td>
@@ -1065,7 +1079,7 @@ function AuditTab() {
               {entries.length === 0 && (
                 <tr>
                   <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
-                    No audit entries yet.
+                    {t.admin.audit.empty}
                   </td>
                 </tr>
               )}
@@ -1076,7 +1090,7 @@ function AuditTab() {
       {nextCursor !== null && entries !== null && (
         <div className="flex justify-center">
           <Button variant="outline" onClick={loadMore} disabled={loadingMore}>
-            {loadingMore ? "Loading…" : "Load older entries"}
+            {loadingMore ? t.common.loading : t.admin.audit.loadOlder}
           </Button>
         </div>
       )}
@@ -1093,6 +1107,6 @@ function formatDetail(detail: string | null): string {
   }
 }
 
-function msg(err: unknown): string {
-  return err instanceof ApiError ? err.message : "Something went wrong";
+function msg(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
 }

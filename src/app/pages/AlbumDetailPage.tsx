@@ -3,6 +3,8 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { Album } from "../api";
 import { api } from "../api";
 import { readAlbums, writeAlbums } from "../albums-cache";
+import { LanguageSwitcher } from "../components/LanguageSwitcher";
+import { useI18n } from "../i18n";
 import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
@@ -26,10 +28,11 @@ import { fullDateLabel } from "@/components/ui/sticky-month-header";
  * unknown, or foreign-owned id renders not-found without revealing existence.
  */
 export function AlbumDetailPage({ id }: { id: string }) {
+  const { t } = useI18n();
   // See `albums-cache.ts`: the cache is navigation continuity, not a source of
   // truth, and the fetch below still runs as a background revalidation.
   const [albums, setAlbums] = useState<Album[] | null>(() => readAlbums());
-  const [error, setError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   // Whether the first background revalidation has settled. Needed because a
   // NON-EMPTY cache that lacks this id must not render not-found immediately:
   // the album may have been created on another device, or the cache may be from
@@ -46,7 +49,7 @@ export function AlbumDetailPage({ id }: { id: string }) {
   const load = useCallback((opts?: { silent?: boolean }): Promise<boolean> => {
     const silent = opts?.silent === true;
     if (!silent) {
-      setError(null);
+      setLoadFailed(false);
       // Reset alongside the error. Without this, a Retry from the "warm cache
       // lacks this id and the fetch failed" state falls straight through to the
       // not-found view: `revalidated` is still true from the attempt that failed
@@ -66,11 +69,11 @@ export function AlbumDetailPage({ id }: { id: string }) {
         // list provably lacks — the error branch outranks the confirmed-absent
         // one, so the customer keeps getting a Retry for a not-found.
         setRevalidated(true);
-        setError(null);
+        setLoadFailed(false);
         return true;
       })
       .catch(() => {
-        if (!silent) setError("Could not load this album");
+        if (!silent) setLoadFailed(true);
         return false;
       })
       .finally(() => {
@@ -112,10 +115,10 @@ export function AlbumDetailPage({ id }: { id: string }) {
   if (albums === null) {
     return (
       <StateFrame>
-        {error ? (
-          <ErrorState message={error} onRetry={retry} />
+        {loadFailed ? (
+          <ErrorState message={t.portal.loadAlbumError} onRetry={retry} />
         ) : (
-          <LoadingState message="Loading album…" />
+          <LoadingState message={t.portal.loadingAlbum} />
         )}
       </StateFrame>
     );
@@ -130,17 +133,17 @@ export function AlbumDetailPage({ id }: { id: string }) {
     if (!revalidated) {
       return (
         <StateFrame>
-          <LoadingState message="Loading album…" />
+          <LoadingState message={t.portal.loadingAlbum} />
         </StateFrame>
       );
     }
     // The revalidation failed and the cache has nothing for this id, so "not
     // yours" and "could not check" are indistinguishable — offer a retry rather
     // than a not-found view the data does not support.
-    if (error) {
+    if (loadFailed) {
       return (
         <StateFrame>
-          <ErrorState message={error} onRetry={retry} />
+          <ErrorState message={t.portal.loadAlbumError} onRetry={retry} />
         </StateFrame>
       );
     }
@@ -167,9 +170,10 @@ function StateFrame({ children }: { children: ReactNode }) {
 
 /** Mirrors the router's root not-found presentation, inset padding included. */
 function NotFoundView() {
+  const { t } = useI18n();
   return (
     <div className="flex min-h-screen items-center justify-center bg-muted/40 pb-[env(safe-area-inset-bottom)] text-muted-foreground">
-      Not found.
+      {t.meta.notFound}
     </div>
   );
 }
@@ -245,10 +249,6 @@ function formatIdr(amount: number): string {
   return `Rp ${amount.toLocaleString("id-ID")}`;
 }
 
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
-}
-
 function BreakdownRow({ label, charge }: { label: string; charge?: number }) {
   return (
     <div className="flex items-baseline justify-between gap-4 py-1.5">
@@ -269,11 +269,11 @@ function BreakdownRow({ label, charge }: { label: string; charge?: number }) {
  * component split is never shown.
  */
 function PriceBreakdown({ album }: { album: Album }) {
+  const { t } = useI18n();
+
   if (!album.stats) {
     return (
-      <p className="text-sm text-muted-foreground">
-        Not quoted yet — your price will appear here once the backup has been inspected.
-      </p>
+      <p className="text-sm text-muted-foreground">{t.portal.detail.notQuotedYet}</p>
     );
   }
 
@@ -292,7 +292,7 @@ function PriceBreakdown({ album }: { album: Album }) {
           count > 0 ? (
             <BreakdownRow
               key={`photo-${i}`}
-              label={`${plural(count, "photo")} ${tiers[i]}`}
+              label={`${t.common.photosCount(count)} ${tiers[i]}`}
               charge={count * photoUnit[i]}
             />
           ) : null,
@@ -301,14 +301,16 @@ function PriceBreakdown({ album }: { album: Album }) {
           count > 0 ? (
             <BreakdownRow
               key={`video-${i}`}
-              label={`${plural(count, "video")} ${VIDEO_TIERS[i]} (${detail.videoMinutes[i]} min)`}
+              label={`${t.common.videosCount(count)} ${VIDEO_TIERS[i]} (${detail.videoMinutes[i]} ${t.common.minuteShort})`}
               charge={detail.videoChargedIdr[i]}
             />
           ) : null,
         )}
         {detail.bytesBrackets && detail.bytesBrackets.some((b) => b > 0) && (
           <BreakdownRow
-            label={`Bytes per bracket: ${detail.bytesBrackets.map(formatBytesGb).join(" / ")}`}
+            label={t.portal.detail.bytesPerBracket(
+              detail.bytesBrackets.map(formatBytesGb).join(" / "),
+            )}
           />
         )}
       </div>
@@ -319,16 +321,19 @@ function PriceBreakdown({ album }: { album: Album }) {
     // v1: quantities were frozen, per-item charges were not.
     return (
       <div className="space-y-1 text-sm">
+        <p>{t.portal.detail.legacyPhotosLine(detail.photos[0], detail.photos[1], detail.photos[2])}</p>
         <p>
-          Photos: {detail.photos[0]} ≤12MP · {detail.photos[1]} 12–50MP · {detail.photos[2]} &gt;50MP
-        </p>
-        <p>
-          Videos: {detail.videos[0]} ≤720p ({detail.videoMinutes[0]} min) · {detail.videos[1]}{" "}
-          721–2159px ({detail.videoMinutes[1]} min) · {detail.videos[2]} ≥2160px (
-          {detail.videoMinutes[2]} min)
+          {t.portal.detail.legacyVideosLine(
+            detail.videos[0],
+            detail.videoMinutes[0],
+            detail.videos[1],
+            detail.videoMinutes[1],
+            detail.videos[2],
+            detail.videoMinutes[2],
+          )}
         </p>
         <p className="pt-2 text-xs text-muted-foreground">
-          Per-item charges were not recorded for this quote.
+          {t.portal.detail.perItemNotRecorded}
         </p>
       </div>
     );
@@ -338,11 +343,10 @@ function PriceBreakdown({ album }: { album: Album }) {
   return (
     <div className="space-y-1 text-sm">
       <p>
-        {plural(album.stats.photoCount, "photo")} · {plural(album.stats.videoCount, "video")}
+        {t.common.photosCount(album.stats.photoCount)} ·{" "}
+        {t.common.videosCount(album.stats.videoCount)}
       </p>
-      <p className="pt-2 text-xs text-muted-foreground">
-        Per-item charges were not recorded for this quote.
-      </p>
+      <p className="pt-2 text-xs text-muted-foreground">{t.portal.detail.perItemNotRecorded}</p>
     </div>
   );
 }
@@ -377,6 +381,7 @@ const PILL =
   "inline-flex h-14 items-center justify-center rounded-full px-8 font-heading text-base font-medium";
 
 function AlbumActionButton({ album }: { album: Album }) {
+  const { t } = useI18n();
   const action = albumAction(album);
   switch (action.kind) {
     case "open":
@@ -403,7 +408,7 @@ function AlbumActionButton({ album }: { album: Album }) {
             "bg-primary text-primary-foreground shadow-lg transition-transform duration-(--duration-press) ease-(--ease-out) active:translate-y-px",
           )}
         >
-          Open in Google Photos
+          {t.portal.detail.actionOpen}
         </a>
       );
     case "pay":
@@ -414,13 +419,13 @@ function AlbumActionButton({ album }: { album: Album }) {
       // is backlog.
       return (
         <Button className={cn(PILL, "bg-primary text-primary-foreground shadow-lg")}>
-          Pay
+          {t.portal.detail.actionPay}
         </Button>
       );
     case "cancelled":
       return (
         <Button disabled className={cn(PILL, "bg-muted text-muted-foreground")}>
-          Cancelled
+          {t.portal.detail.actionCancelled}
         </Button>
       );
     case "progress":
@@ -437,7 +442,7 @@ function AlbumActionButton({ album }: { album: Album }) {
               so the single reduced-motion policy in `index.css` neutralizes
               `.animate-pulse` outright rather than shortening it; the label and
               the muted container color still convey the state. */}
-          <span className="animate-pulse">Backing up…</span>
+          <span className="animate-pulse">{t.portal.detail.actionBackingUp}</span>
         </Button>
       );
   }
@@ -448,14 +453,20 @@ function AlbumActionButton({ album }: { album: Album }) {
 // ---------------------------------------------------------------------------
 
 function AlbumDetailView({ album }: { album: Album }) {
+  const { t, localeTag } = useI18n();
   return (
-    <div className="flex h-dvh flex-col bg-background">
+    <div className="relative flex h-dvh flex-col bg-background">
+      <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-4 z-10">
+        <LanguageSwitcher className="bg-background/80 backdrop-blur-md" />
+      </div>
       <AlbumIllustration id={album.id} />
 
       <div className="max-h-[40dvh] shrink-0 overflow-y-auto px-6 pt-4">
         {/* Date left, total price right — latest issued quote amount. */}
         <div className="flex items-baseline justify-between gap-4">
-          <p className="text-sm text-muted-foreground">{fullDateLabel(album.createdAt)}</p>
+          <p className="text-sm text-muted-foreground">
+            {fullDateLabel(album.createdAt, localeTag)}
+          </p>
           {album.stats && (
             <p className="font-heading text-lg font-semibold text-foreground">
               {formatIdr(album.stats.amountIdr)}
@@ -482,10 +493,10 @@ function AlbumDetailView({ album }: { album: Album }) {
         className="mt-4 min-h-0 flex-1 px-6 pb-1"
         role="region"
         tabIndex={0}
-        aria-label="Price breakdown"
+        aria-label={t.portal.detail.priceBreakdown}
       >
         <p className="pb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          Price breakdown
+          {t.portal.detail.priceBreakdown}
         </p>
         <PriceBreakdown album={album} />
       </ScrollRegion>
