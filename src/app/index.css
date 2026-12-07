@@ -417,7 +417,8 @@
    hide instantaneous, while the later reveal — governed by the component's own
    list once this rule stops matching — still fades. This block is unlayered, so
    it outranks the utilities-layer `transition-property` it narrows. */
-:root:active-view-transition [data-slot="fab"] {
+:root:active-view-transition [data-slot="fab"],
+:root:active-view-transition [data-slot="language-switcher"] {
   opacity: 0;
   transition-property: box-shadow, scale;
 }

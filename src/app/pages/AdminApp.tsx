@@ -44,12 +44,11 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
     // so it applies here too — and this page manages no insets of its own. The
     // padding keeps the last audit row and the "Load more links" control off the
     // home indicator. Resolves to 0 where `env()` is 0, so desktop is unchanged.
-    <div className="min-h-screen bg-muted/40 pb-[env(safe-area-inset-bottom)]">
+    <div className="min-h-screen bg-muted/40 pb-[max(4rem,calc(env(safe-area-inset-bottom)+3.5rem))]">
       <header className="border-b border-border bg-card">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4">
           <h1 className="text-lg font-semibold text-foreground">{t.admin.headerTitle}</h1>
           <div className="flex items-center gap-3">
-            <LanguageSwitcher />
             <span className="text-sm text-muted-foreground">{me.name}</span>
             <SignOutButton onDone={onLogout} />
           </div>
@@ -80,6 +79,9 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
         {tab === "ratecard" && <RateCardEditor />}
         {tab === "audit" && <AuditTab />}
       </main>
+      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40">
+        <LanguageSwitcher className="bg-background/85 shadow-sm backdrop-blur-md" />
+      </div>
     </div>
   );
 }

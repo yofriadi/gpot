@@ -5,8 +5,10 @@ import {
   FAST_WINDOW_MS,
   MAX_SILENT_FAILURES,
   SLOW_POLL_MS,
+  hasInFlightAlbums,
   nextPollInterval,
 } from "../src/app/use-album-revalidation";
+import type { Album } from "../src/app/api";
 
 describe("album revalidation bounding policy (task 6.4 / design D5)", () => {
   it("uses the fast poll interval inside the fast window with zero failures", () => {
@@ -43,5 +45,24 @@ describe("album revalidation bounding policy (task 6.4 / design D5)", () => {
     expect(nextPollInterval(0, MAX_SILENT_FAILURES)).toBeNull();
     expect(nextPollInterval(FAST_WINDOW_MS, MAX_SILENT_FAILURES)).toBeNull();
     expect(nextPollInterval(1_000_000, MAX_SILENT_FAILURES + 1)).toBeNull();
+  });
+
+  it("treats preparing_quote and backing_up as in-flight for background polling", () => {
+    const albumWithStatus = (status: Album["status"]): Album => ({
+      id: 1,
+      title: "Trip",
+      description: null,
+      createdAt: "2026-01-01 00:00:00",
+      status,
+      shareLinks: [],
+      stats: null,
+      breakdown: null,
+    });
+    expect(hasInFlightAlbums(null)).toBe(false);
+    expect(hasInFlightAlbums([albumWithStatus("preparing_quote")])).toBe(true);
+    expect(hasInFlightAlbums([albumWithStatus("backing_up")])).toBe(true);
+    expect(hasInFlightAlbums([albumWithStatus("awaiting_payment")])).toBe(false);
+    expect(hasInFlightAlbums([albumWithStatus("completed")])).toBe(false);
+    expect(hasInFlightAlbums([albumWithStatus("cancelled")])).toBe(false);
   });
 });

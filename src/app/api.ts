@@ -89,7 +89,7 @@ export interface Album {
   title: string;
   description: string | null;
   createdAt: string;
-  status: "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+  status: "preparing_quote" | "backing_up" | "awaiting_payment" | "completed" | "cancelled";
   shareLinks: ShareLinkRef[];
   stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
   breakdown: QuoteItemBreakdown | null;

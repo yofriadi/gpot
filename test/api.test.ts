@@ -48,7 +48,7 @@ interface AlbumDto {
   title: string;
   description: string | null;
   createdAt: string;
-  status: "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+  status: "preparing_quote" | "backing_up" | "awaiting_payment" | "completed" | "cancelled";
   shareLinks: { id: number; title: string; url: string }[];
   stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
   breakdown: Record<string, unknown> | null;
@@ -560,7 +560,7 @@ describe("customer portal scoping", () => {
     expect(submit.status).toBe(201);
     // POST answers with the album DTO, description included.
     const src = (await json(submit)) as unknown as AlbumDto;
-    expect(src.status).toBe("backing_up");
+    expect(src.status).toBe("preparing_quote");
     expect(src.description).toBe("holiday");
 
     // Admin adds a GP share traced to that source.
@@ -732,7 +732,7 @@ describe("album feed DTO (/api/me/sources)", () => {
     expect(created).toMatchObject({
       title: "Bali 2026",
       description: "holiday",
-      status: "backing_up",
+      status: "preparing_quote",
       shareLinks: [],
       stats: null,
       breakdown: null,
@@ -842,7 +842,7 @@ describe("album feed DTO (/api/me/sources)", () => {
     });
 
     const expected: [number, AlbumDto["status"]][] = [
-      [fresh.id, "backing_up"],
+      [fresh.id, "preparing_quote"],
       [delivered.id, "backing_up"], // backed up but NOT quoted
       [quotedNoShare.id, "awaiting_payment"],
       [quotedShared.id, "awaiting_payment"],
@@ -850,7 +850,7 @@ describe("album feed DTO (/api/me/sources)", () => {
       [settled.id, "completed"],
       [unsettled.id, "awaiting_payment"],
       [paidNoShare.id, "backing_up"],
-      [draft.id, "backing_up"],
+      [draft.id, "preparing_quote"],
     ];
     const feed = await myAlbums(customer.cookie);
     for (const [id, status] of expected) {

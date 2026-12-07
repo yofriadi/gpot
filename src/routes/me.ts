@@ -27,7 +27,12 @@ meRoutes.use("*", async (c, next) => {
 // Album DTO derivation (album-portal spec)
 // ---------------------------------------------------------------------------
 
-export type AlbumStatus = "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+export type AlbumStatus =
+  | "preparing_quote"
+  | "backing_up"
+  | "awaiting_payment"
+  | "completed"
+  | "cancelled";
 
 interface ShareLinkRef {
   id: number;
@@ -45,9 +50,11 @@ interface ShareLinkRef {
  *  - `awaiting_payment` ← billing state `unpaid` OR `awaiting_updated_quote`
  *                         (from the customer's seat both mean money owed)
  *  - `completed`        ← a share exists AND billing state is `paid`
- *  - `backing_up`       ← otherwise (incl. delivered-but-not-quoted: the
- *                         share URL is still exposed; the detail action keys
- *                         off share presence, not the label alone)
+ *  - `preparing_quote`  ← no share exists AND billing state is `not_quoted_yet`
+ *                         (checking the Drive folder and preparing a quote)
+ *  - `backing_up`       ← otherwise (paid without a share yet, or delivered
+ *                         but not yet quoted — the detail action keys off
+ *                         share presence, not the label alone)
  */
 export function deriveAlbumStatus(
   sourceStatus: SourceStatus | null,
@@ -59,6 +66,7 @@ export function deriveAlbumStatus(
     return "awaiting_payment";
   }
   if (hasShare && billingState === "paid") return "completed";
+  if (!hasShare && billingState === "not_quoted_yet") return "preparing_quote";
   return "backing_up";
 }
 
@@ -211,9 +219,9 @@ meRoutes.get("/sources", async (c) => {
 /**
  * A customer submits their own Drive folder for backup: stored as a source
  * link owned by the session user, starting at `backing_up`. Responds with the
- * same album DTO as the feed (fresh submission: derived `backing_up` status,
- * no shares, no quote) so the list can prepend it and request/response stay
- * symmetric.
+ * same album DTO as the feed (fresh submission: derived `preparing_quote`
+ * status, no shares, no quote) so the list can prepend it and request/response
+ * stay symmetric.
  */
 meRoutes.post("/sources", async (c) => {
   const user = c.get("user")!;

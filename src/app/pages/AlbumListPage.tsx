@@ -35,6 +35,7 @@ import { StickyMonthHeader, groupByMonth } from "@/components/ui/sticky-month-he
 const STATUS_SURFACE: Record<Album["status"], CardSurface> = {
   completed: "neutral",
   awaiting_payment: "secondary",
+  preparing_quote: "tertiary",
   backing_up: "tertiary",
   cancelled: "error-muted",
 };
@@ -215,14 +216,12 @@ export function AlbumListPage() {
   return (
     <div className="min-h-dvh bg-background">
       <main className="mx-auto w-full max-w-md px-4 pb-28">
-        <div className="flex justify-end pt-4">
-          <LanguageSwitcher />
-        </div>
         {/* One-handed reachability: title in the top area, first album card
             begins ≈ 25% of the viewport height. `dvh`, not `vh`: this page has
-            bottom-fixed UI (the FAB), and `vh` is the largest viewport, so it
-            overflows by the height of the collapsed browser chrome. */}
-        <h1 className="pt-[max(1rem,calc(10dvh-2.75rem))] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
+            bottom-fixed UI (the FAB and language toggle), and `vh` is the
+            largest viewport, so it overflows by the height of the collapsed
+            browser chrome. */}
+        <h1 className="pt-[max(2rem,10dvh)] pb-2 font-heading text-4xl font-semibold tracking-tight text-foreground">
           {t.portal.pageTitle}
         </h1>
 
@@ -251,6 +250,13 @@ export function AlbumListPage() {
             </section>
           ))}
       </main>
+
+      <div
+        data-slot="language-switcher"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40 [view-transition-name:none] transition-opacity duration-(--duration-press) ease-(--ease-out)"
+      >
+        <LanguageSwitcher className="bg-background/85 shadow-sm backdrop-blur-md" />
+      </div>
 
       <Fab label={t.portal.submit.fabLabel} onClick={() => setSheetOpen(true)} />
 

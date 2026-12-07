@@ -297,6 +297,7 @@ export const en = {
     loadingAlbum: "Loading album…",
     loadAlbumError: "Could not load this album",
     statuses: {
+      preparing_quote: "Preparing quote",
       backing_up: "Backing up",
       awaiting_payment: "Awaiting payment",
       completed: "Backed up",
@@ -345,6 +346,7 @@ export const en = {
       actionOpen: "Open in Google Photos",
       actionPay: "Pay",
       actionCancelled: "Cancelled",
+      actionPreparingQuote: "Checking & preparing quote…",
       actionBackingUp: "Backing up…",
     },
   },

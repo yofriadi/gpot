@@ -359,7 +359,7 @@ type AlbumAction =
   | { kind: "open"; url: string }
   | { kind: "pay" }
   | { kind: "cancelled" }
-  | { kind: "progress" };
+  | { kind: "progress"; status: "preparing_quote" | "backing_up" };
 
 /**
  * The action button encodes the album status (no separate status text).
@@ -368,13 +368,17 @@ type AlbumAction =
  *  - payment due → "Pay" — regardless of share delivery
  *  - share delivered (completed, or delivered-but-not-quoted) → open Google
  *    Photos at the primary (latest) share URL
+ *  - preparing_quote → non-link "Checking & preparing quote…" progress state
  *  - otherwise → non-link "Backing up…" progress state
  */
 function albumAction(album: Album): AlbumAction {
   if (album.status === "cancelled") return { kind: "cancelled" };
   if (album.status === "awaiting_payment") return { kind: "pay" };
   if (album.shareLinks.length > 0) return { kind: "open", url: album.shareLinks[0].url };
-  return { kind: "progress" };
+  return {
+    kind: "progress",
+    status: album.status === "preparing_quote" ? "preparing_quote" : "backing_up",
+  };
 }
 
 const PILL =
@@ -442,7 +446,11 @@ function AlbumActionButton({ album }: { album: Album }) {
               so the single reduced-motion policy in `index.css` neutralizes
               `.animate-pulse` outright rather than shortening it; the label and
               the muted container color still convey the state. */}
-          <span className="animate-pulse">{t.portal.detail.actionBackingUp}</span>
+          <span className="animate-pulse">
+            {action.status === "preparing_quote"
+              ? t.portal.detail.actionPreparingQuote
+              : t.portal.detail.actionBackingUp}
+          </span>
         </Button>
       );
   }
@@ -456,9 +464,6 @@ function AlbumDetailView({ album }: { album: Album }) {
   const { t, localeTag } = useI18n();
   return (
     <div className="relative flex h-dvh flex-col bg-background">
-      <div className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-4 z-10">
-        <LanguageSwitcher className="bg-background/80 backdrop-blur-md" />
-      </div>
       <AlbumIllustration id={album.id} />
 
       <div className="max-h-[40dvh] shrink-0 overflow-y-auto px-6 pt-4">
@@ -503,8 +508,13 @@ function AlbumDetailView({ album }: { album: Album }) {
 
       {/* Safe-area bottom padding clears the home indicator now that
           `viewport-fit=cover` is set; `pt-4` keeps the previous top gap. */}
-      <div className="flex shrink-0 justify-center px-6 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <AlbumActionButton album={album} />
+      <div className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+        <div className="flex justify-center px-2">
+          <AlbumActionButton album={album} />
+        </div>
+        <div className="flex justify-start">
+          <LanguageSwitcher />
+        </div>
       </div>
     </div>
   );

@@ -300,6 +300,7 @@ export const id: Messages = {
     loadingAlbum: "Memuat album…",
     loadAlbumError: "Gagal memuat album ini",
     statuses: {
+      preparing_quote: "Menyiapkan penawaran",
       backing_up: "Sedang dicadangkan",
       awaiting_payment: "Menunggu pembayaran",
       completed: "Tercadangkan",
@@ -348,6 +349,7 @@ export const id: Messages = {
       actionOpen: "Buka di Google Photos",
       actionPay: "Bayar",
       actionCancelled: "Dibatalkan",
+      actionPreparingQuote: "Memeriksa & menyiapkan penawaran…",
       actionBackingUp: "Sedang dicadangkan…",
     },
   },

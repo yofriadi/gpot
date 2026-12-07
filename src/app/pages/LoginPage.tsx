@@ -121,8 +121,8 @@ function LoginAlert({ error }: { error?: string }) {
 export function LoginPage({ error }: LoginPageProps) {
   const { t } = useI18n();
   return (
-    <div className="relative flex min-h-screen items-center justify-center bg-muted/40 px-4 pb-[env(safe-area-inset-bottom)]">
-      <div className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-muted/40 px-4 py-16 pb-[max(4rem,env(safe-area-inset-bottom))]">
+      <div className="absolute bottom-[max(1rem,env(safe-area-inset-bottom))] left-4">
         <LanguageSwitcher />
       </div>
       <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-7 shadow-sm">

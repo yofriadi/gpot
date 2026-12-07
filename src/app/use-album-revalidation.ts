@@ -4,7 +4,7 @@ import type { Album } from "./api";
 /** Interval while a submission is freshly in flight. */
 export const FAST_POLL_MS = 10_000;
 
-/** Interval after the fast window, while something is still `backing_up`. */
+/** Interval after the fast window, while something is still in flight. */
 export const SLOW_POLL_MS = 60_000;
 
 /** How long the fast interval lasts, measured from the in-flight episode's start. */
@@ -50,14 +50,15 @@ export function nextPollInterval(elapsedMs: number, consecutiveFailures: number)
  *
  * Why this exists: both album pages fetched only on mount. The submission kick
  * quotes a folder within seconds of `POST /api/me/sources`, so without this the
- * customer keeps staring at the stale `backing_up` the POST returned while the
- * quote sits in the database unread.
+ * customer keeps staring at the stale `preparing_quote` the POST returned while
+ * the quote sits in the database unread.
  *
- * Why it is bounded: `backing_up` is `deriveAlbumStatus`'s catch-all, and it is
- * also what a customer sees when inspection *failed* — an unshared Drive folder
- * never leaves it without an admin Retry. Polling on that condition alone would
- * therefore run for as long as the page stayed open. The timer stops entirely
- * once no album is `backing_up`, pauses while the page is hidden, backs off
+ * Why it is bounded: `preparing_quote` is what a customer sees while waiting on
+ * inspection/quoting — and an unshared Drive folder that fails inspection never
+ * leaves it without an admin Retry — while `backing_up` covers paid albums
+ * waiting for a share link. Polling on those conditions alone would run for as
+ * long as the page stayed open. The timer stops entirely once no album is
+ * `preparing_quote` or `backing_up`, pauses while the page is hidden, backs off
  * after three minutes, and gives up after repeated failures.
  *
  * `revalidate` resolves `true` when the request succeeded and `false` when it
@@ -73,11 +74,20 @@ export function nextPollInterval(elapsedMs: number, consecutiveFailures: number)
  * starts `true` on both server and client so hydration cannot mismatch; the
  * effect below corrects it immediately when the page is in fact hidden.
  */
+/** Whether any album is still awaiting quotation or share delivery. */
+export function hasInFlightAlbums(albums: Album[] | null): boolean {
+  return (
+    albums?.some(
+      (album) => album.status === "preparing_quote" || album.status === "backing_up",
+    ) ?? false
+  );
+}
+
 export function useAlbumRevalidation(
   albums: Album[] | null,
   revalidate: () => Promise<boolean>,
 ): void {
-  const inFlight = albums?.some((album) => album.status === "backing_up") ?? false;
+  const inFlight = hasInFlightAlbums(albums);
   const [visible, setVisible] = useState(true);
   const revalidateRef = useRef(revalidate);
   const visibleRef = useRef(true);
@@ -141,7 +151,7 @@ export function useAlbumRevalidation(
   // those are unordered, which is why the pages guard stale responses.)
   useEffect(() => {
     if (!inFlight) {
-      // End the episode, so a different album going `backing_up` later gets a
+      // End the episode, so a different album becoming in-flight later gets a
       // full fast window of its own.
       episodeStartRef.current = 0;
       return;

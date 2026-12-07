@@ -369,7 +369,7 @@ it("customer submission triggers kick end-to-end (task 4.3)", async () => {
   const res = await app.fetch(req, configured, ctx);
   expect(res.status).toBe(201);
   const body = await res.json<{ id: number; status: string }>();
-  expect(body.status).toBe("backing_up");
+  expect(body.status).toBe("preparing_quote");
 
   await waitOnExecutionContext(ctx);
 
