@@ -10,7 +10,7 @@ import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
 import { separateBackupRateCards } from "../db/schema";
 import { parseValidatedOAuthOrigin } from "../routes/auth";
-import type { Env, SessionUser } from "../types";
+import type { Env, SessionUser, SourceStatus } from "../types";
 import {
   computeQuotePrice,
   parseItemBreakdown,
@@ -119,6 +119,13 @@ export interface SeparateBackupDownloadRequestDTO {
 export interface AdminSeparateBackupDownloadRequestDTO extends SeparateBackupDownloadRequestDTO {
   downloadUrl: string | null;
   fulfilledBy: number | null;
+}
+
+export interface AdminSeparateBackupPanelDTO {
+  source: { id: number; title: string; status: SourceStatus };
+  activeOrder: SeparateBackupOrderDTO | null;
+  downloadQuota: SeparateBackupDownloadQuotaDTO | null;
+  downloadRequests: AdminSeparateBackupDownloadRequestDTO[];
 }
 
 export interface PendingSeparateBackupDownloadDTO {
@@ -2239,4 +2246,63 @@ export async function listPendingSeparateBackupDownloads(
     usedBonusCredit: r.used_bonus_credit === 1,
     createdAt: r.created_at,
   }));
+}
+
+/** Focused operational panel for a source's separate backup archive & download links. */
+export async function getAdminSeparateBackupPanel(
+  d1: D1Database,
+  sourceId: number,
+  nowMs: number = Date.now(),
+): Promise<AdminSeparateBackupPanelDTO> {
+  const [ctx, orderRows, downloadRows] = await Promise.all([
+    loadPaidSourceContext(d1, sourceId),
+    d1
+      .prepare(
+        `SELECT * FROM separate_backup_orders
+         WHERE source_link_id = ? ORDER BY id DESC LIMIT 20`,
+      )
+      .bind(sourceId)
+      .all<RawSeparateBackupOrder>(),
+    d1
+      .prepare(
+        `SELECT * FROM separate_backup_download_requests
+         WHERE source_link_id = ? ORDER BY id DESC LIMIT 50`,
+      )
+      .bind(sourceId)
+      .all<RawSeparateBackupDownloadRequest>(),
+  ]);
+
+  if (!ctx) throw new BillingError(404, "Source link not found");
+
+  const nowStamp = stamp(nowMs);
+  const orders = orderRows.results.map(mapOrderRow);
+  const activeOrder =
+    ctx.latestQuote
+      ? orders.find(
+          (o) =>
+            o.baseQuoteId === ctx.latestQuote!.id &&
+            (o.status === "paid" || o.status === "completed"),
+        ) ?? null
+      : null;
+
+  const downloadRequests = downloadRows.results.map((r) => mapAdminDownloadRequestRow(r, nowStamp));
+  const downloadQuota = activeOrder
+    ? computeDownloadQuota(
+        activeOrder.status,
+        downloadRequests.filter((r) => r.orderRowId === activeOrder.id),
+        activeOrder.extraDownloadCredits,
+        nowMs,
+      )
+    : null;
+
+  return {
+    source: {
+      id: ctx.source.id,
+      title: ctx.source.title,
+      status: (ctx.source.status ?? "backing_up") as SourceStatus,
+    },
+    activeOrder,
+    downloadQuota,
+    downloadRequests,
+  };
 }

@@ -493,7 +493,7 @@ export const en = {
       colSource: "Source",
       colStatus: "Status",
       colCustomer: "Customer",
-      colShareLinks: "Google Photos share links",
+      colDeliverables: "Deliverables",
       unsettledBadge: "unsettled",
       gateBadge: "gate",
       separateBackupPaidBadge: "separate backup paid",
@@ -510,6 +510,10 @@ export const en = {
       awaitingReviewDetail: (count: number) =>
         `Review required for ${count} ${count === 1 ? "entry" : "entries"} before quoting`,
       addGpShareLink: "+ Add GP share link",
+      separateBackupArchiveAction: "Archive separate backup",
+      separateBackupFulfillAction: "Fulfill download",
+      separateBackupManageLinkAction: "Manage download link",
+      separateBackupManageAction: "Separate backup",
       billing: "Billing",
       empty: "No links match the current filters.",
       loadMore: "Load more links",
@@ -721,6 +725,12 @@ export const en = {
         feeShort: "fee",
       },
       separateBackup: {
+        dialogTitle: (title: string) => `Separate backup — ${title}`,
+        noActiveOrder:
+          "No paid separate backup order exists for this source yet. Record payment in Billing first.",
+        archivePendingHint:
+          "Mark as archived once the compressed archive is stored in separate storage to unlock customer download requests.",
+        fulfillTtlInvalid: "Expires in days must be a whole number between 1 and 30",
         sectionHeading: "Separate backup add-on",
         statusNotAdded: "Not added yet",
         statusPaid: "Paid (pending archive)",

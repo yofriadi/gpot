@@ -24,6 +24,7 @@ import {
   createSeparateBackupRateCardVersion,
   expireSeparateBackupDownloadRequest,
   fulfillSeparateBackupDownloadRequest,
+  getAdminSeparateBackupPanel,
   grantSeparateBackupDownloadCredit,
   listPendingSeparateBackupDownloads,
   listSeparateBackupRateCards,
@@ -232,6 +233,16 @@ billingRoutes.post("/separate-backup/:id/download-credits", async (c) => {
 });
 
 // -------------------------------------------------------------- quote panel
+
+/** Per-source separate backup operational panel: archive status, download quota & link requests. */
+billingRoutes.get("/sources/:id/separate-backup", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "source id");
+  try {
+    return c.json(await getAdminSeparateBackupPanel(c.env.DB, id));
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
 
 /** Per-source billing panel: ledger counts, quotes, payments, rate card. */
 billingRoutes.get("/sources/:id/panel", async (c) => {

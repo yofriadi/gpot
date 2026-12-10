@@ -1020,3 +1020,137 @@ describe("Separate backup download flow, rate limiting, and admin fulfillment", 
     ).rejects.toMatchObject({ status: 410 });
   });
 });
+
+describe("Admin separate backup operational panel endpoint", () => {
+  it("enforces admin auth, returns 404 for unknown sources, and tracks archive & download lifecycle", async () => {
+    const customerEmail = `sb-panel-${crypto.randomUUID()}@gpot.test`;
+    const customerId = await insertCustomer(customerEmail, "Panel Customer");
+    const admin = await firstRow<{ id: number }>("SELECT id FROM users WHERE role = 'admin' LIMIT 1");
+    const adminId = admin!.id;
+    const { sourceId } = await seedPaidSource(customerId, adminId);
+
+    const customerCookie = await loginViaApi(customerEmail);
+    const adminCookie = await loginViaApi("admin@gpot.test");
+
+    // Non-admin → 403
+    const forbidden = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: customerCookie } },
+    );
+    expect(forbidden.status).toBe(403);
+
+    // Non-existent source → 404
+    const missing = await SELF.fetch(
+      "http://localhost/api/billing/sources/999999/separate-backup",
+      { headers: { cookie: adminCookie } },
+    );
+    expect(missing.status).toBe(404);
+
+    // Source without paid separate backup order → activeOrder null
+    const emptyRes = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: adminCookie } },
+    );
+    expect(emptyRes.status).toBe(200);
+    const emptyBody = (await emptyRes.json()) as {
+      source: { id: number; title: string; status: string };
+      activeOrder: null | { id: number; status: string };
+      downloadQuota: null | { canRequest: boolean };
+      downloadRequests: unknown[];
+    };
+    expect(emptyBody.source.id).toBe(sourceId);
+    expect(emptyBody.activeOrder).toBeNull();
+    expect(emptyBody.downloadQuota).toBeNull();
+    expect(emptyBody.downloadRequests).toEqual([]);
+
+    // Record separate backup manual payment → activeOrder is "paid"
+    const previewRes = await SELF.fetch(
+      `http://localhost/api/me/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: customerCookie } },
+    );
+    const preview = (await previewRes.json()) as { amountIdr: number };
+    const payRes = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup/payments`,
+      {
+        method: "POST",
+        headers: { ...ORIGIN, cookie: adminCookie },
+        body: JSON.stringify({ amount_idr: preview.amountIdr, note: "QRIS-PANEL" }),
+      },
+    );
+    expect(payRes.status).toBe(201);
+
+    const paidRes = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: adminCookie } },
+    );
+    expect(paidRes.status).toBe(200);
+    const paidBody = (await paidRes.json()) as {
+      activeOrder: { id: number; status: string } | null;
+      downloadQuota: { canRequest: boolean; blockedReason: string | null } | null;
+      downloadRequests: unknown[];
+    };
+    expect(paidBody.activeOrder?.status).toBe("paid");
+    expect(paidBody.downloadQuota?.canRequest).toBe(false);
+    expect(paidBody.downloadQuota?.blockedReason).toBe("not_archived");
+
+    // Mark archived → activeOrder is "completed", customer can request download
+    const completeRes = await SELF.fetch(
+      `http://localhost/api/billing/separate-backup/${paidBody.activeOrder!.id}/complete`,
+      { method: "POST", headers: { ...ORIGIN, cookie: adminCookie } },
+    );
+    expect(completeRes.status).toBe(200);
+
+    // Customer requests download → admin panel shows requested
+    const reqRes = await SELF.fetch(
+      `http://localhost/api/me/sources/${sourceId}/separate-backup/downloads`,
+      {
+        method: "POST",
+        headers: { ...ORIGIN, cookie: customerCookie },
+        body: JSON.stringify({ note: "Need ZIP" }),
+      },
+    );
+    expect(reqRes.status).toBe(201);
+
+    const requestedRes = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: adminCookie } },
+    );
+    const requestedBody = (await requestedRes.json()) as {
+      activeOrder: { id: number; status: string } | null;
+      downloadQuota: { canRequest: boolean; blockedReason: string | null } | null;
+      downloadRequests: { id: number; status: string; customerNote: string | null }[];
+    };
+    expect(requestedBody.activeOrder?.status).toBe("completed");
+    expect(requestedBody.downloadQuota?.blockedReason).toBe("active_request");
+    expect(requestedBody.downloadRequests).toHaveLength(1);
+    expect(requestedBody.downloadRequests[0]).toMatchObject({
+      status: "requested",
+      customerNote: "Need ZIP",
+    });
+
+    // Admin fulfills → admin panel shows ready + downloadUrl
+    const fulfillRes = await SELF.fetch(
+      `http://localhost/api/billing/separate-backup/downloads/${requestedBody.downloadRequests[0].id}/fulfill`,
+      {
+        method: "POST",
+        headers: { ...ORIGIN, cookie: adminCookie },
+        body: JSON.stringify({ download_url: "https://files.example/archive.zip", expires_in_days: 7 }),
+      },
+    );
+    expect(fulfillRes.status).toBe(200);
+
+    const readyRes = await SELF.fetch(
+      `http://localhost/api/billing/sources/${sourceId}/separate-backup`,
+      { headers: { cookie: adminCookie } },
+    );
+    const readyBody = (await readyRes.json()) as {
+      downloadQuota: { blockedReason: string | null } | null;
+      downloadRequests: { status: string; downloadUrl: string | null }[];
+    };
+    expect(readyBody.downloadQuota?.blockedReason).toBe("ready_link_active");
+    expect(readyBody.downloadRequests[0]).toMatchObject({
+      status: "ready",
+      downloadUrl: "https://files.example/archive.zip",
+    });
+  });
+});

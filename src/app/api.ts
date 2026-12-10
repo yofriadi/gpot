@@ -3,6 +3,7 @@ import type { QuoteItemBreakdown } from "../billing/pricing";
 import type { QuotationState } from "../billing/quotation-state";
 import type {
   AdminSeparateBackupDownloadRequestDTO,
+  AdminSeparateBackupPanelDTO,
   PendingSeparateBackupDownloadDTO,
   SeparateBackupBreakdown,
   SeparateBackupDownloadQuotaDTO,
@@ -16,6 +17,7 @@ export type { QuoteItemBreakdown } from "../billing/pricing";
 export type { QuotationState } from "../billing/quotation-state";
 export type {
   AdminSeparateBackupDownloadRequestDTO,
+  AdminSeparateBackupPanelDTO,
   PendingSeparateBackupDownloadDTO,
   SeparateBackupBreakdown,
   SeparateBackupCustomerDownloadsDTO,
@@ -515,6 +517,8 @@ export const api = {
       { method: "POST", body: JSON.stringify({ count, ...(note ? { note } : {}) }) },
     ),
 
+  separateBackupPanel: (sourceId: number) =>
+    request<AdminSeparateBackupPanelDTO>(`/api/billing/sources/${sourceId}/separate-backup`),
   billingPanel: (sourceId: number) =>
     request<BillingPanelPayload>(`/api/billing/sources/${sourceId}/panel`).then(normalizeBillingPanel),
   reviewList: (sourceId: number) =>

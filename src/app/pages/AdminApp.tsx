@@ -23,6 +23,7 @@ import {
   RateCardEditor,
   SeparateBackupRateCardEditor,
 } from "../components/billing";
+import { SeparateBackupDialog } from "../components/separate-backup";
 import { useI18n } from "../i18n";
 
 export interface AdminSearchParams {
@@ -370,6 +371,11 @@ function LinksTab({
   const [addingShareFor, setAddingShareFor] = useState<LinkRow | null>(null);
   // Source whose billing panel (quote/payment/review) is open.
   const [billingSource, setBillingSource] = useState<{ id: number; title: string } | null>(null);
+  // Source whose separate backup management dialog (archive/download links) is open.
+  const [separateBackupSource, setSeparateBackupSource] = useState<{
+    id: number;
+    title: string;
+  } | null>(null);
   const [pendingDownloads, setPendingDownloads] = useState<PendingSeparateBackupDownloadDTO[]>([]);
 
   // Request-generation guard: a slow response for stale filters must never
@@ -475,7 +481,7 @@ function LinksTab({
                   size="xs"
                   variant="secondary"
                   onClick={() =>
-                    setBillingSource({ id: req.sourceLinkId, title: req.sourceTitle })
+                    setSeparateBackupSource({ id: req.sourceLinkId, title: req.sourceTitle })
                   }
                 >
                   {t.admin.links.pendingDownloadsManage}
@@ -531,7 +537,7 @@ function LinksTab({
                 <th className="px-4 py-3">{t.admin.links.colSource}</th>
                 <th className="px-4 py-3">{t.admin.links.colStatus}</th>
                 <th className="px-4 py-3">{t.admin.links.colCustomer}</th>
-                <th className="px-4 py-3">{t.admin.links.colShareLinks}</th>
+                <th className="px-4 py-3">{t.admin.links.colDeliverables}</th>
                 <th className="px-4 py-3" />
               </tr>
             </thead>
@@ -664,10 +670,34 @@ function LinksTab({
                           </a>
                         </li>
                       ))}
-                      {link.status !== "cancelled" && (
+                      {link.status !== "cancelled" && link.shareLinks.length === 0 && (
                         <li>
                           <Button variant="ghost" size="sm" onClick={() => setAddingShareFor(link)}>
                             {t.admin.links.addGpShareLink}
+                          </Button>
+                        </li>
+                      )}
+                      {link.type === "source" && link.separateBackupStatus && (
+                        <li>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className={
+                              link.separateBackupDownloadStatus === "requested"
+                                ? "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
+                                : undefined
+                            }
+                            onClick={() =>
+                              setSeparateBackupSource({ id: link.id, title: link.title })
+                            }
+                          >
+                            {link.separateBackupDownloadStatus === "requested"
+                              ? t.admin.links.separateBackupFulfillAction
+                              : link.separateBackupDownloadStatus === "ready"
+                                ? t.admin.links.separateBackupManageLinkAction
+                                : link.separateBackupStatus === "paid"
+                                  ? t.admin.links.separateBackupArchiveAction
+                                  : t.admin.links.separateBackupManageAction}
                           </Button>
                         </li>
                       )}
@@ -771,6 +801,17 @@ function LinksTab({
           sourceId={billingSource.id}
           title={billingSource.title}
           onClose={() => setBillingSource(null)}
+          onChanged={() => {
+            load();
+            loadPendingDownloads();
+          }}
+        />
+      )}
+      {separateBackupSource && (
+        <SeparateBackupDialog
+          sourceId={separateBackupSource.id}
+          title={separateBackupSource.title}
+          onClose={() => setSeparateBackupSource(null)}
           onChanged={() => {
             load();
             loadPendingDownloads();

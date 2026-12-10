@@ -496,7 +496,7 @@ export const id: Messages = {
       colSource: "Sumber",
       colStatus: "Status",
       colCustomer: "Pelanggan",
-      colShareLinks: "Tautan berbagi Google Photos",
+      colDeliverables: "Hasil cadangan",
       unsettledBadge: "belum lunas",
       gateBadge: "terkunci",
       separateBackupPaidBadge: "cadangan terpisah lunas",
@@ -513,6 +513,10 @@ export const id: Messages = {
       awaitingReviewDetail: (count: number) =>
         `Perlu tinjauan untuk ${count} entri sebelum penawaran terbit`,
       addGpShareLink: "+ Tambah tautan GP",
+      separateBackupArchiveAction: "Arsipkan cadangan terpisah",
+      separateBackupFulfillAction: "Kirim tautan unduhan",
+      separateBackupManageLinkAction: "Kelola tautan unduhan",
+      separateBackupManageAction: "Cadangan terpisah",
       billing: "Penagihan",
       empty: "Tidak ada tautan yang cocok dengan filter saat ini.",
       loadMore: "Muat tautan lainnya",
@@ -724,6 +728,12 @@ export const id: Messages = {
         feeShort: "biaya",
       },
       separateBackup: {
+        dialogTitle: (title: string) => `Cadangan terpisah — ${title}`,
+        noActiveOrder:
+          "Belum ada pesanan cadangan terpisah yang lunas untuk sumber ini. Catat pembayaran di Penagihan terlebih dahulu.",
+        archivePendingHint:
+          "Tandai sudah diarsipkan setelah arsip terkompresi tersimpan di penyimpanan terpisah agar pelanggan dapat meminta unduhan.",
+        fulfillTtlInvalid: "Masa berlaku harus berupa bilangan bulat antara 1 hingga 30 hari",
         sectionHeading: "Tambahan cadangan terpisah",
         statusNotAdded: "Belum ditambahkan",
         statusPaid: "Lunas (menunggu arsip)",
