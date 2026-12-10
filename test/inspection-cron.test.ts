@@ -13,6 +13,7 @@ interface Case {
   name: string;
   cursorHours?: number | null;
   pending?: boolean;
+  needsReview?: boolean;
   billable?: boolean;
   quote?: "issued" | "stale" | "paid" | "draft" | "void";
   issuedHours?: number;
@@ -32,6 +33,10 @@ async function seed(c: Case): Promise<number> {
     await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,width,height,pending_metadata,drive_modified_time,metered_at)
       VALUES (?, ?, 'p.jpg', 'image/jpeg', 1000, 100, 100, ?, '2026-07-01', '2026-07-01 00:00:00')`).bind(id, pending ? "pending" : "billable", pending ? 1 : 0).run();
   }
+  if (c.needsReview) {
+    await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,needs_review,drive_modified_time,metered_at)
+      VALUES (?, 'review', 'mystery.bin', 'application/octet-stream', 1000, 1, '2026-07-01', '2026-07-01 00:00:00')`).bind(id).run();
+  }
   if (c.quote) await env.DB.prepare(`INSERT INTO quotes (source_link_id,rate_card_version,photo_count,video_count,bytes,amount_idr,status,issued_at)
     VALUES (?,4,1,0,1000,13,?,?)`).bind(id, c.quote, c.quote === "draft" ? null : stamp(T0 - (c.issuedHours ?? 25) * 3600000)).run();
   return id;
@@ -39,14 +44,11 @@ async function seed(c: Case): Promise<number> {
 
 const cases: Case[] = [
   { name: "held inside 24h", pending: true, expected: "held" },
-  { name: "held past 24h", pending: true, cursorHours: 25, expected: "held" },
-  { name: "issued subset still polls pending", pending: true, cursorHours: 25, quote: "issued", expected: "held" },
+  { name: "held past 24h drains pending via poll", pending: true, cursorHours: 25, expected: "held" },
+  { name: "held past 168h still drains pending to review via poll", pending: true, cursorHours: 169, expected: "held" },
+  { name: "needs_review blocks automatic quoting without spinning cron", needsReview: true, expected: null },
+  { name: "needs_review blocks stale reissue until admin resolves", needsReview: true, quote: "stale", expected: null },
   { name: "no pending with current quote", quote: "issued", expected: null },
-  { name: "missing price at exact 168h polling cutoff", pending: true, cursorHours: 168, expected: "needs_new_price" },
-  { name: "missing price after polling expired", pending: true, cursorHours: 169, expected: "needs_new_price" },
-  { name: "issued subset stops polling at cutoff without repricing", pending: true, cursorHours: 168, quote: "issued", expected: null },
-  { name: "pending stale still respects cooldown after cutoff", pending: true, cursorHours: 169, quote: "stale", issuedHours: 23, expected: null },
-  { name: "pending only stops polling without an empty quote", pending: true, billable: false, cursorHours: 169, expected: null },
   { name: "stale beyond cooldown", quote: "stale", expected: "needs_new_price" },
   { name: "stale at exact cooldown", quote: "stale", issuedHours: 24, expected: "needs_new_price" },
   { name: "stale inside cooldown", quote: "stale", issuedHours: 23, expected: null },

@@ -16,3 +16,14 @@ export function stamp(ms: number): string {
 export function stampHoursBefore(nowMs: number, hours: number): string {
   return stamp(nowMs - hours * 3_600_000);
 }
+
+/** Days offset from `nowMs` (positive for future, negative for past), as a comparable stamp. */
+export function stampDaysOffset(nowMs: number, days: number): string {
+  return stamp(nowMs + days * 86_400_000);
+}
+
+/** Parse a stored SQLite UTC stamp ("YYYY-MM-DD HH:MM:SS") or ISO string into epoch ms. */
+export function parseStampMs(value: string): number {
+  const iso = /^\d{4}-\d{2}-\d{2} /.test(value) ? `${value.replace(" ", "T")}Z` : value;
+  return Date.parse(iso);
+}

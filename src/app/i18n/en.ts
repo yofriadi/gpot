@@ -227,13 +227,25 @@ export const en = {
         },
         {
           title: "Staging deleted after delivery",
-          body: "Once the album link is confirmed working, the working copy used during the transfer is removed. No second library of your clients' work is kept anywhere.",
+          body: "Once the album link is confirmed working, the temporary working copy used during the transfer is removed. If you add the separate backup option, only the compressed archive in separate storage is kept.",
         },
         {
           title: "Shoots treated as confidential",
           body: "Wedding, portrait and event coverage is private by default. Nothing from a job appears in a portfolio, a sample album or a social post without your written permission — and a sample is only ever built from a shoot that asked for one.",
         },
       ],
+    },
+    oneMoreThing: {
+      eyebrow: "Added value",
+      title: "Add a separate compressed backup — at half the price.",
+      body: "On top of your shared photos gallery, you can add a separate compressed archive of every supported photo and video in independent storage for half the price — backed by a lifetime safety guarantee.",
+      highlights: [
+        "Add separate backup at half the price",
+        "Compressed archive in separate storage",
+        "Lifetime safety guarantee*",
+      ] as readonly [string, string, string],
+      footnote:
+        "*In the event of force majeure (primarily from the infrastructure provider we rely on), we will provide a full explanation of what happened. If a loss occurs due to our fault outside force majeure, we will refund your payment.",
     },
     faq: {
       eyebrow: "Before you ask",
@@ -245,7 +257,7 @@ export const en = {
         },
         {
           q: "Which files can you take?",
-          a: "JPEG, HEIC, PNG, DNG and common camera raws (ARW, CR3, NEF, RAF) up to 200 MB or 200 MP, plus MP4 and MOV up to 4K and 10 GB per video file. Shared albums hold up to 20,000 items. Photos are priced by megapixels and videos by billable minute, so a 4K clip is charged at the 4K rate rather than by file size.",
+          a: "Photos (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) and camera RAWs (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) up to 200 MB or 200 MP, plus videos (.mp4, .mov) up to 4K and 10 GB per video file. System and non-media files in your Drive folder (such as .DS_Store, Thumbs.db, documents, shortcuts, or ZIP archives) are automatically ignored and never billed. Shared albums hold up to 20,000 items. Photos are priced by megapixels and videos by billable minute, so a 4K clip is charged at the 4K rate rather than by file size.",
         },
         {
           q: "How long does a shoot take?",
@@ -303,6 +315,13 @@ export const en = {
       completed: "Backed up",
       cancelled: "Cancelled",
     },
+    listStage: {
+      scanning: "Scanning folder…",
+      holding: "Checking file metadata…",
+      awaiting_review: "Under review",
+      issue_pending: "Finalizing quote…",
+      attention_needed: "Folder check paused",
+    },
     empty: {
       message: "No albums yet. Back up your first folder to get started.",
       seeExample: "See an example",
@@ -319,6 +338,8 @@ export const en = {
       heading: "Back up a folder",
       description:
         "Share a Google Drive folder link and we will upload its photos and videos — it does not use your own Google storage quota.",
+      fileNotice:
+        "Supported files: photos (.jpg, .jpeg, .png, .heic, .webp, .gif, .tiff, .dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) and videos (.mp4, .mov). System and non-media files (such as .DS_Store, documents, or archives) are automatically ignored.",
       driveLinkLabel: "Google Drive folder link",
       albumTitleLabel: "Album title",
       descriptionLabel: "Description",
@@ -328,8 +349,10 @@ export const en = {
     },
     detail: {
       priceBreakdown: "Price breakdown",
-      notQuotedYet:
-        "Not quoted yet — your price will appear here once the backup has been inspected.",
+      notQuotedNothingToBill:
+        "Folder scan complete — no billable photos or videos were found yet.",
+      notQuotedAttentionNeeded:
+        "We could not finish checking this folder. Please make sure the Google Drive folder is shared with view access, or contact support.",
       bytesPerBracket: (brackets: string) => `Bytes per bracket: ${brackets}`,
       perItemNotRecorded: "Per-item charges were not recorded for this quote.",
       legacyPhotosLine: (p0: number, p1: number, p2: number) =>
@@ -345,9 +368,86 @@ export const en = {
         `Videos: ${v0} ≤720p (${m0} min) · ${v1} 721–2159px (${m1} min) · ${v2} ≥2160px (${m2} min)`,
       actionOpen: "Open in Google Photos",
       actionPay: "Pay",
+      actionPaying: "Opening payment…",
+      actionConfirmingPayment: "Confirming payment…",
+      actionUpdatingQuote: "Updating quote…",
       actionCancelled: "Cancelled",
       actionPreparingQuote: "Checking & preparing quote…",
+      actionScanning: "Scanning folder…",
+      actionWaitingMetadata: "Checking file metadata…",
+      actionAwaitingReview: "Under review…",
+      actionFinalizingQuote: "Finalizing quote…",
+      actionNothingToBill: "No billable media",
+      actionAttentionNeeded: "Folder access needed",
       actionBackingUp: "Backing up…",
+      paymentStartError: "Could not start payment — please try again",
+      paymentCancelledNote: "Payment was cancelled. You can try again whenever you're ready.",
+      separateBackup: {
+        ghostAddHalf: "Add separate backup",
+        ghostAddCustom: "Add separate backup",
+        safetyNote:
+          "Your album link and hosting stay active for a guaranteed minimum of 6 months. Add a separate backup for extra safety.",
+        ghostConfirming: "Confirming separate backup payment…",
+        ghostPaid: "Separate backup added · Waiting to be processed",
+        actionActive: "Request separate backup",
+        actionDownloadRequested: "Download requested",
+        actionDownloadReady: "Backup ready to download",
+        downloadExpiredNotice:
+          "Your separate backup download link has expired. Open your separate backup to check availability.",
+        cancelledNote:
+          "Separate backup payment was cancelled. You can try again whenever you're ready.",
+        modalTitle: "Add separate backup",
+        modalTitleAdded: "Separate backup",
+        modalTitleCompleted: "Request separate backup",
+        badgePaid: "Paid · Archiving",
+        subtitle:
+          "Keep an extra backup copy of every photo and video in independent storage, separate from your shared album.",
+        loadingBreakdown: "Calculating separate backup breakdown…",
+        loadError: "Could not load separate backup details",
+        priceBreakdownLabel: "Separate backup breakdown",
+        fixedFeeRow: "Fixed job fee",
+        bytesRow: "Storage bytes",
+        totalLabel: "Separate backup total",
+        guaranteeTitle: "Lifetime backup safety guarantee*",
+        guaranteeBody:
+          "Your separate backup is safely preserved for a lifetime in independent storage.",
+        guaranteeDisclaimer:
+          "*In the event of force majeure — mostly originating from the third-party infrastructure provider I rely on — I will provide a clear explanation of why the force majeure happened. If a loss occurs outside force majeure and it is my fault, I will refund your payment in full.",
+        payButton: (amount: string) => `Pay ${amount}`,
+        payingButton: "Opening payment…",
+        payStartError: "Could not start separate backup payment — please try again",
+        paidOn: (formatted: string) => `Paid ${formatted}`,
+        downloadSectionHeading: "Download from separate backup",
+        downloadArchivingWait:
+          "Your archive is being prepared in separate storage. Download requests will unlock once archiving completes.",
+        downloadReadyTitle: "Archive ready to download",
+        downloadReadyButton: "Download archive",
+        downloadExpiresAt: (formatted: string) => `Link expires ${formatted}`,
+        downloadOperatorNoteLabel: "Note from operator:",
+        downloadPendingTitle: "Download requested",
+        downloadPendingBody:
+          "We received your request and are preparing your temporary archive download link. Check back here shortly.",
+        downloadRequestedOn: (formatted: string) => `Requested ${formatted}`,
+        downloadLimitSummary: (max: number, days: number) =>
+          `Limited to ${max} ${max === 1 ? "request" : "requests"} per ${days} days`,
+        downloadExtraCreditNotice: (count: number) =>
+          `${count} extra download ${count === 1 ? "credit" : "credits"} available from support.`,
+        downloadRequestButton: "Request download",
+        downloadRequestingButton: "Requesting…",
+        downloadRequestError: "Could not request separate backup download — please try again",
+        downloadRateLimitedTitle: "Download limit reached",
+        downloadRateLimitedBody: (max: number, days: number, nextDate: string | null) =>
+          nextDate
+            ? `You've used your allowance of ${max} ${max === 1 ? "download" : "downloads"} per ${days} days. Next request available after ${nextDate}.`
+            : `You've used your allowance of ${max} ${max === 1 ? "download" : "downloads"} per ${days} days.`,
+        downloadHistoryHeading: "Recent download requests",
+        downloadStatuses: {
+          requested: "Pending",
+          ready: "Ready",
+          expired: "Expired",
+          cancelled: "Cancelled",
+        },
+      },
     },
   },
   admin: {
@@ -364,7 +464,8 @@ export const en = {
       cancelled: "Cancelled",
     },
     quotationStates: {
-      holding: "held",
+      holding: "checking metadata",
+      awaiting_review: "needs review",
       issued: "priced",
       awaiting_updated_quote: "re-price due",
       awaiting_quote: "quote pending",
@@ -395,6 +496,19 @@ export const en = {
       colShareLinks: "Google Photos share links",
       unsettledBadge: "unsettled",
       gateBadge: "gate",
+      separateBackupPaidBadge: "separate backup paid",
+      separateBackupCompletedBadge: "separate backup done",
+      separateBackupDownloadRequestedBadge: "download requested",
+      separateBackupDownloadReadyBadge: "download ready",
+      pendingDownloadsHeading: (count: number) =>
+        `${count} pending separate backup ${count === 1 ? "download request" : "download requests"}`,
+      pendingDownloadsManage: "Fulfill",
+      pendingDownloadsBonusTag: "extra credit",
+      holdingDetail: (count: number, holdBound: string | null) =>
+        `Resolving file metadata (${count})` +
+        (holdBound ? ` · escalates to review ${holdBound}` : ""),
+      awaitingReviewDetail: (count: number) =>
+        `Review required for ${count} ${count === 1 ? "entry" : "entries"} before quoting`,
       addGpShareLink: "+ Add GP share link",
       billing: "Billing",
       empty: "No links match the current filters.",
@@ -475,6 +589,9 @@ export const en = {
       inspectionFailed: "Inspection failed",
       inspecting: "Inspecting…",
       inspected: "Inspected",
+      backgroundCheckInProgress: "Background check in progress…",
+      holdingInlineNote: (count: number) =>
+        `Folder walk complete — waiting on Drive metadata for ${count} ${count === 1 ? "entry" : "entries"} before auto-quoting.`,
       meteredStats: (
         metered: number,
         pending: number,
@@ -511,10 +628,13 @@ export const en = {
         `${count} entries are pending metadata.${hasQuotation ? " Automatic polls continue within the polling window." : ""}`,
       unresolvedAtIssueWarning: (count: number) =>
         `This quote was issued with ${count} unresolved metadata entries. Later billable resolutions require an updated quote.`,
-      holdingHeading: "Being measured — price follows metadata fill-in",
+      holdingHeading: "Folder scan complete — resolving file metadata",
       holdingDetail: (count: number, holdBound: string | null) =>
-        `${count} ${count === 1 ? "entry" : "entries"} still resolving metadata` +
-        (holdBound ? ` · hold bound ${holdBound}` : ""),
+        `${count} ${count === 1 ? "entry" : "entries"} still missing dimensions/duration — quote waits until all files resolve` +
+        (holdBound ? ` · unresolved videos move to review after ${holdBound}` : ""),
+      awaitingReviewHeading: "Admin review required before quoting",
+      awaitingReviewDetail: (count: number) =>
+        `Resolve or exclude ${count} ${count === 1 ? "entry" : "entries"} below — the complete quote issues automatically once cleared.`,
       awaitingUpdatedQuote:
         "Ledger changed — updated price to follow. No payment is accepted until it arrives.",
       feeLabel: "Fee",
@@ -525,6 +645,8 @@ export const en = {
       recordPayment: "Record payment",
       emptyCancelled: "Cancelled — automatic inspection and quotation are stopped.",
       emptySettled: "Paid and current — nothing due.",
+      emptyAwaitingReview:
+        "Folder inspected — resolve the items under review below to issue the complete quote.",
       emptyAwaitingQuote:
         "Billable media measured — awaiting an automatic quote. Cron retries completed sources; complete inspection if a pass is still running.",
       emptyNothingToBill: "Nothing to bill — no billable media in this source.",
@@ -534,6 +656,17 @@ export const en = {
       quotationUnavailable:
         "Automatic quotation status is unavailable from this worker. Recorded quotes and payments remain available.",
       billingUnsettledWarning: "Billing unsettled — a new quote/payment is required.",
+      unappliedPaymentWarning:
+        "An online payment completed after its quote changed or was already settled — review and reconcile.",
+      onlinePayments: "Online payments (SumoPod)",
+      paymentSessionStatuses: {
+        pending: "Pending",
+        completed: "Completed",
+        completed_unapplied: "Unapplied",
+        failed: "Failed",
+        expired: "Expired",
+      },
+      paymentFeeNet: (fee: string, net: string) => `Fee ${fee} · Net ${net}`,
       quoteHistory: "Quote history",
       historyFee: "fee",
       historyItems: "items",
@@ -586,6 +719,63 @@ export const en = {
         videoMinShort: "video/min",
         ceilingShort: "ceiling/GB",
         feeShort: "fee",
+      },
+      separateBackup: {
+        sectionHeading: "Separate backup add-on",
+        statusNotAdded: "Not added yet",
+        statusPaid: "Paid (pending archive)",
+        statusCompleted: "Archived",
+        pricingHalfDefault: "Default half price (50%)",
+        pricingRateCard: (version: number) => `Separate backup rate card v${version}`,
+        recordManualPayment: "Record separate backup payment",
+        markCompleted: "Mark archived",
+        markingCompleted: "Saving…",
+        manualDialogTitle: "Record separate backup payment",
+        manualAmountLabel: "Amount (IDR) — must equal the separate backup price",
+        manualPriceLabel: "Separate backup price:",
+        manualNotePlaceholder: "QRIS transfer reference",
+        onlineSessions: "Separate backup online payments (SumoPod)",
+        unappliedWarning:
+          "A separate backup online payment completed after the order changed or was already paid — review and reconcile.",
+        paidAt: (formatted: string) => `Paid ${formatted}`,
+        completedAt: (formatted: string) => `Archived ${formatted}`,
+        downloadsHeading: "Download requests & limit",
+        quotaSummary: (used: number, max: number, days: number, credits: number) =>
+          `${used}/${max} used (${days}d rolling) · ${credits} extra ${credits === 1 ? "credit" : "credits"}`,
+        quotaNextReset: (formatted: string) => `Next rolling slot: ${formatted}`,
+        grantCreditButton: "Grant +1 download",
+        grantingCredit: "Granting…",
+        downloadStatuses: {
+          requested: "Pending",
+          ready: "Ready",
+          expired: "Expired",
+          cancelled: "Cancelled",
+        },
+        fulfillUrlLabel: "Temporary download URL (https://)",
+        fulfillTtlLabel: "Expires in (days, 1–30)",
+        fulfillNoteLabel: "Operator note (optional)",
+        fulfillNotePlaceholder: "e.g. Archive password or file info",
+        fulfillButton: "Send download link",
+        fulfillingButton: "Saving…",
+        updateLinkButton: "Update link",
+        cancelRequestButton: "Cancel request",
+        revokeLinkButton: "Revoke link",
+        customerNotePrefix: "Customer note:",
+        operatorNotePrefix: "Operator note:",
+        expiresAtLabel: (formatted: string) => `Expires ${formatted}`,
+        downloadCountLabel: (count: number, lastFormatted: string | null) =>
+          `${count} ${count === 1 ? "download" : "downloads"}` +
+          (lastFormatted ? ` · last ${lastFormatted}` : ""),
+        usedBonusCreditBadge: "bonus credit",
+        noDownloadRequests: "No download requests yet.",
+      },
+      separateBackupRateCard: {
+        heading: "Separate backup rate card",
+        description:
+          "Optional dedicated unit prices for the separate backup add-on. When unset, separate backup automatically prices at half (50%) of the album's paid quote.",
+        defaultHalfNotice:
+          "No custom separate backup rate card saved yet — separate backup currently defaults to half (50%) of the album's paid quote. Values below are pre-filled at 50% of the main rate card if you want to customize.",
+        saveNewVersion: "Save separate backup rate card",
       },
     },
   },

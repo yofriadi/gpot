@@ -49,6 +49,12 @@ interface AlbumDto {
   description: string | null;
   createdAt: string;
   status: "preparing_quote" | "backing_up" | "awaiting_payment" | "completed" | "cancelled";
+  quoteProgress: {
+    stage: "queued" | "scanning" | "holding" | "issue_pending" | "nothing_to_bill" | "attention_needed";
+    pendingCount: number;
+    holdBound: string | null;
+  } | null;
+  canPay: boolean;
   shareLinks: { id: number; title: string; url: string }[];
   stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
   breakdown: Record<string, unknown> | null;
@@ -721,9 +727,12 @@ describe("album feed DTO (/api/me/sources)", () => {
     const created = await newAlbum("Bali 2026", { description: "holiday" });
     expect(Object.keys(created).sort()).toEqual([
       "breakdown",
+      "canPay",
       "createdAt",
       "description",
       "id",
+      "quoteProgress",
+      "separateBackup",
       "shareLinks",
       "stats",
       "status",
@@ -733,6 +742,8 @@ describe("album feed DTO (/api/me/sources)", () => {
       title: "Bali 2026",
       description: "holiday",
       status: "preparing_quote",
+      quoteProgress: { stage: "queued", pendingCount: 0, holdBound: null },
+      canPay: false,
       shareLinks: [],
       stats: null,
       breakdown: null,
@@ -874,6 +885,60 @@ describe("album feed DTO (/api/me/sources)", () => {
     // Newest first (created_at DESC, id DESC) so the list anchors at the latest.
     const ids = feed.map((a) => a.id);
     expect(ids).toEqual([...ids].sort((a, b) => b - a));
+  });
+
+  it("surfaces privacy-safe quoteProgress on /api/me/sources and hold context on /api/links", async () => {
+    const held = await newAlbum("Held album");
+    const completedAt = new Date(Date.now() - 60_000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    await env.DB.prepare(
+      "UPDATE links SET last_completed_inspection_at = ? WHERE id = ?",
+    )
+      .bind(completedAt, held.id)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries
+         (source_link_id, drive_file_id, file_name, mime, bytes, drive_modified_time, pending_metadata, metered_at)
+       VALUES (?, 'f-pending', 'secret-raw.nef', 'image/x-nikon-nef', 1000, '2026-01-01T00:00:00Z', 1, '2026-01-01 00:00:00')`,
+    )
+      .bind(held.id)
+      .run();
+
+    const failed = await newAlbum("Failed album");
+    await env.DB.prepare(
+      "UPDATE links SET inspection_state = 'failed', failed_reason = 'Secret admin detail' WHERE id = ?",
+    )
+      .bind(failed.id)
+      .run();
+
+    const feed = await myAlbums(customer.cookie);
+    const heldRow = feed.find((a) => a.id === held.id)!;
+    expect(heldRow.quoteProgress?.stage).toBe("holding");
+    expect(heldRow.quoteProgress?.pendingCount).toBe(1);
+    expect(heldRow.quoteProgress?.holdBound).toBeTruthy();
+    expect(JSON.stringify(heldRow)).not.toContain("secret-raw.nef");
+
+    const failedRow = feed.find((a) => a.id === failed.id)!;
+    expect(failedRow.quoteProgress).toEqual({
+      stage: "attention_needed",
+      pendingCount: 0,
+      holdBound: null,
+    });
+    expect(JSON.stringify(failedRow)).not.toContain("Secret admin detail");
+
+    const adminRes = await SELF.fetch("http://localhost/api/links", {
+      headers: { cookie: admin.cookie },
+    });
+    expect(adminRes.status).toBe(200);
+    const adminBody = (await json(adminRes)) as {
+      links: { id: number; quotationState: string | null; pendingCount: number; holdBound: string | null }[];
+    };
+    const adminHeld = adminBody.links.find((l) => l.id === held.id)!;
+    expect(adminHeld.quotationState).toBe("holding");
+    expect(adminHeld.pendingCount).toBe(1);
+    expect(adminHeld.holdBound).toBe(heldRow.quoteProgress?.holdBound);
   });
 
   it("reads stats and breakdown from the latest non-void issued quote", async () => {

@@ -6,10 +6,20 @@ type QuotePayload = Omit<QuoteRow, "itemBreakdown"> & Partial<Pick<QuoteRow, "it
 
 /** Additive worker fields can be absent during mixed-version deploys/rollback. */
 export type BillingPanelPayload = Omit<BillingPanel,
-  "quotation" | "pinnedRateCards" | "quotes" | "activeQuote" | "latestIssuedQuote"
+  | "quotation"
+  | "pinnedRateCards"
+  | "quotes"
+  | "activeQuote"
+  | "latestIssuedQuote"
+  | "paymentSessions"
+  | "separateBackup"
+  | "separateBackupPaymentSessions"
 > & {
   quotation?: BillingPanel["quotation"];
   pinnedRateCards?: BillingPanel["pinnedRateCards"];
+  paymentSessions?: BillingPanel["paymentSessions"];
+  separateBackup?: Partial<BillingPanel["separateBackup"]>;
+  separateBackupPaymentSessions?: BillingPanel["separateBackupPaymentSessions"];
   quotes: QuotePayload[];
   activeQuote: QuotePayload | null;
   latestIssuedQuote: QuotePayload | null;
@@ -31,6 +41,15 @@ export function normalizeBillingPanel(payload: BillingPanelPayload): BillingPane
     // Null means unavailable, NOT the current worker's state:null (never inspected).
     quotation: payload.quotation ?? null,
     pinnedRateCards: payload.pinnedRateCards ?? [],
+    paymentSessions: payload.paymentSessions ?? [],
+    separateBackup: {
+      activeOrder: payload.separateBackup?.activeOrder ?? null,
+      orders: payload.separateBackup?.orders ?? [],
+      preview: payload.separateBackup?.preview ?? null,
+      downloadQuota: payload.separateBackup?.downloadQuota ?? null,
+      downloadRequests: payload.separateBackup?.downloadRequests ?? [],
+    },
+    separateBackupPaymentSessions: payload.separateBackupPaymentSessions ?? [],
     quotes: payload.quotes.map(quote),
     activeQuote: payload.activeQuote ? quote(payload.activeQuote) : null,
     latestIssuedQuote: payload.latestIssuedQuote ? quote(payload.latestIssuedQuote) : null,

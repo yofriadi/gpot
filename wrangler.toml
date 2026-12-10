@@ -55,3 +55,15 @@ crons = ["*/5 * * * *"]
 # both /api/auth/google endpoints fail closed without a valid value.
 # Register https://gpot.web.id/api/auth/google/callback on the prod Web Client
 # and http://localhost:5173/api/auth/google/callback on a dev Web Client.
+#
+# SumoPod Managed Payment (online QRIS checkout + webhook settlement) — Worker
+# secrets; configure sandbox in `.dev.vars` and live secrets via wrangler:
+#   wrangler secret put SUMOPOD_PAY_API_KEY
+#   wrangler secret put SUMOPOD_WEBHOOK_SECRET     # whsec_... (Svix HMAC-SHA256)
+#   wrangler secret put SUMOPOD_WEBHOOK_TOKEN      # whtok_... (optional extra check)
+# Optional vars:
+#   SUMOPOD_PAY_API_BASE_URL  # defaults to https://api-pay.sumopod.com;
+#                             # set https://api-pay-sandbox.sumopod.com for sandbox
+#   SUMOPOD_PAY_METHOD        # optional payment_method_type_code (e.g. qris, QRIS_INSTANT)
+# Webhook URL to register in SumoPod Managed Payment → Settings:
+#   https://gpot.web.id/api/webhooks/sumopod

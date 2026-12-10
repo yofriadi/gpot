@@ -6,8 +6,29 @@
  */
 
 import { Hono } from "hono";
-import { BillingError, createQuote, createRateCardVersion, issueQuote, recordPayment, resolveLedgerEntry, sourceBillingPanel, voidQuote } from "../billing/quotes";
+import {
+  autoIssueQuote,
+  BillingError,
+  createQuote,
+  createRateCardVersion,
+  issueQuote,
+  recordPayment,
+  resolveLedgerEntry,
+  sourceBillingPanel,
+  voidQuote,
+} from "../billing/quotes";
 import { ledgerSummary } from "../billing/quotes";
+import {
+  cancelSeparateBackupDownloadRequest,
+  completeSeparateBackupOrder,
+  createSeparateBackupRateCardVersion,
+  expireSeparateBackupDownloadRequest,
+  fulfillSeparateBackupDownloadRequest,
+  grantSeparateBackupDownloadCredit,
+  listPendingSeparateBackupDownloads,
+  listSeparateBackupRateCards,
+  recordSeparateBackupManualPayment,
+} from "../billing/separate-backup";
 import { db } from "../db";
 import { rateCards } from "../db/schema";
 import { requireAdmin } from "../middleware/auth";
@@ -69,6 +90,142 @@ billingRoutes.post("/rate-cards", async (c) => {
       actor(c),
     );
     return c.json(row, 201);
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+// ------------------------------------------------ separate backup rate card
+
+/** All separate backup rate-card versions, newest first (empty = half-price default). */
+billingRoutes.get("/separate-backup-rate-cards", async (c) => {
+  const rows = await listSeparateBackupRateCards(c.env.DB);
+  return c.json({ rateCards: rows });
+});
+
+/** Creates a new version of the separate backup rate card (overrides 50% default). */
+billingRoutes.post("/separate-backup-rate-cards", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  try {
+    const row = await createSeparateBackupRateCardVersion(
+      c.env.DB,
+      {
+        photo_bucket_1_idr: body?.photo_bucket_1_idr,
+        photo_bucket_2_idr: body?.photo_bucket_2_idr,
+        photo_bucket_3_idr: body?.photo_bucket_3_idr,
+        photo_bucket_4_idr: body?.photo_bucket_4_idr,
+        video_per_minute_idr: body?.video_per_minute_idr,
+        video_ceiling_per_gb_idr: body?.video_ceiling_per_gb_idr,
+      },
+      actor(c),
+    );
+    return c.json(row, 201);
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Manual payment recording for a source's separate backup add-on. */
+billingRoutes.post("/sources/:id/separate-backup/payments", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "source id");
+  const body = await c.req.json().catch(() => null);
+  try {
+    return c.json(
+      await recordSeparateBackupManualPayment(
+        c.env.DB,
+        id,
+        body?.amount_idr,
+        body?.note,
+        actor(c),
+        Date.now(),
+      ),
+      201,
+    );
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Marks a paid separate backup order as completed (archived to separate storage). */
+billingRoutes.post("/separate-backup/:id/complete", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "separate backup order id");
+  try {
+    return c.json(await completeSeparateBackupOrder(c.env.DB, id, actor(c), Date.now()));
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Lists all pending (`requested`) separate backup download requests globally (FIFO). */
+billingRoutes.get("/separate-backup/downloads", async (c) => {
+  const requests = await listPendingSeparateBackupDownloads(c.env.DB);
+  return c.json({ requests });
+});
+
+/** Fulfills a pending download request (or updates an active ready link) with a temporary HTTPS URL. */
+billingRoutes.post("/separate-backup/downloads/:id/fulfill", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "download request id");
+  const body = await c.req.json().catch(() => null);
+  try {
+    return c.json(
+      await fulfillSeparateBackupDownloadRequest(
+        c.env.DB,
+        id,
+        {
+          downloadUrl: body?.download_url,
+          expiresInDays: body?.expires_in_days,
+          operatorNote: body?.note,
+        },
+        actor(c),
+        Date.now(),
+      ),
+    );
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Revokes/expires an active `ready` separate backup download link early. */
+billingRoutes.post("/separate-backup/downloads/:id/expire", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "download request id");
+  const body = await c.req.json().catch(() => null);
+  try {
+    return c.json(
+      await expireSeparateBackupDownloadRequest(c.env.DB, id, body?.note, actor(c), Date.now()),
+    );
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Cancels a pending `requested` download request (restoring rolling slot or bonus credit). */
+billingRoutes.post("/separate-backup/downloads/:id/cancel", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "download request id");
+  const body = await c.req.json().catch(() => null);
+  try {
+    return c.json(
+      await cancelSeparateBackupDownloadRequest(c.env.DB, id, body?.note, actor(c), Date.now()),
+    );
+  } catch (err) {
+    rethrowBillingError(err);
+  }
+});
+
+/** Grants extra download credit(s) on a separate backup order to bypass cooldown. */
+billingRoutes.post("/separate-backup/:id/download-credits", async (c) => {
+  const id = parseIdParam(c.req.param("id"), "separate backup order id");
+  const body = await c.req.json().catch(() => null);
+  try {
+    return c.json(
+      await grantSeparateBackupDownloadCredit(
+        c.env.DB,
+        id,
+        body?.count,
+        body?.note,
+        actor(c),
+        Date.now(),
+      ),
+    );
   } catch (err) {
     rethrowBillingError(err);
   }
@@ -161,17 +318,30 @@ billingRoutes.post("/quotes/:id/payments", async (c) => {
 billingRoutes.post("/ledger/:id/resolve", async (c) => {
   const id = parseIdParam(c.req.param("id"), "ledger entry id");
   const body = await c.req.json().catch(() => null);
+  const act = actor(c);
+  const nowMs = Date.now();
   try {
-    return c.json(
-      await resolveLedgerEntry(
-        c.env.DB,
-        id,
-        body?.resolution,
-        { width: body?.width, height: body?.height, duration_ms: body?.duration_ms },
-        actor(c),
-        Date.now(),
-      ),
+    const resolved = await resolveLedgerEntry(
+      c.env.DB,
+      id,
+      body?.resolution,
+      { width: body?.width, height: body?.height, duration_ms: body?.duration_ms },
+      act,
+      nowMs,
     );
+    // All-or-nothing: once the last needs_review entry is cleared (and no
+    // pending_metadata rows remain), issue the complete quote immediately.
+    let autoIssue = null;
+    try {
+      autoIssue = await autoIssueQuote(c.env.DB, resolved.sourceLinkId, {
+        nowMs,
+        actor: act,
+        trigger: "review_complete",
+      });
+    } catch (err) {
+      console.error(`[billing] post-review auto-issue for source ${resolved.sourceLinkId}:`, err);
+    }
+    return c.json({ ...resolved, autoIssue });
   } catch (err) {
     rethrowBillingError(err);
   }

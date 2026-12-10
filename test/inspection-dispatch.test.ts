@@ -84,7 +84,7 @@ afterEach(() => {
   resetTokenCacheForTest();
 });
 
-it("production cron dispatches first-pass, held/OAuth recovery, and expired-window reissue without another listing", async () => {
+it("production cron dispatches first-pass, held/OAuth recovery, and all-or-nothing review graduation without another listing", async () => {
   const root = "dispatch-late-metadata";
   drive.setRoot(root, [photo("p", "p.jpg", 100, 100, modified), ...["a", "b", "c"].map((id) => videoPending(id, `${id}.mp4`, modified))]);
   const id = await createSource(await createCustomer(), root);
@@ -94,6 +94,7 @@ it("production cron dispatches first-pass, held/OAuth recovery, and expired-wind
   expect(await firstRow("SELECT inspection_state,last_completed_inspection_at FROM links WHERE id=?", id))
     .toEqual({ inspection_state: "idle", last_completed_inspection_at: stamp(T0) });
 
+  // OAuth failure during pending poll pauses cleanly without losing the pass.
   now = T0 + 23 * HOUR;
   rejectMetadata = true;
   await cronAdvanceOne(configured);
@@ -105,22 +106,40 @@ it("production cron dispatches first-pass, held/OAuth recovery, and expired-wind
   expect(requests).toHaveLength(pausedRequests);
   await env.SESSIONS.delete(PAUSE_KEY);
 
-  now = T0 + 25 * HOUR;
-  await cronAdvanceOne(configured);
-  expect((await quotes(id))[0]).toMatchObject({ status: "issued", video_count: 0 });
-  now = T0 + 144 * HOUR;
+  // Video `a` resolves before 24h; `b` and `c` stay pending until hold expiry.
+  now = T0 + 23.5 * HOUR;
   drive.folders.get(root)![1] = video("a", "a.mp4", 720, 480, 60_000, modified);
   await cronAdvanceOne(configured);
-  expect((await quotes(id)).at(-1)).toMatchObject({ status: "issued", video_count: 1 });
-  now = T0 + 145 * HOUR;
-  drive.folders.get(root)![2] = video("b", "b.mp4", 720, 480, 60_000, modified);
+  expect(await quotes(id)).toEqual([]); // all-or-nothing: still waiting on b and c
+
+  // Past 24h: unresolved videos `b` and `c` graduate to needs_review (NO partial quote).
+  now = T0 + 25 * HOUR;
   await cronAdvanceOne(configured);
-  expect((await quotes(id)).at(-1)!.status).toBe("stale");
+  expect(await quotes(id)).toEqual([]);
+  const afterHold = await allRows<{ drive_file_id: string; pending_metadata: number; needs_review: number }>(
+    "SELECT drive_file_id, pending_metadata, needs_review FROM ledger_entries WHERE source_link_id=? ORDER BY drive_file_id",
+    id,
+  );
+  expect(afterHold).toEqual([
+    { drive_file_id: "a", pending_metadata: 0, needs_review: 0 },
+    { drive_file_id: "b", pending_metadata: 0, needs_review: 1 },
+    { drive_file_id: "c", pending_metadata: 0, needs_review: 1 },
+    { drive_file_id: "p", pending_metadata: 0, needs_review: 0 },
+  ]);
+
+  // Cron stops touching Drive while awaiting admin review.
   const before = requests.length;
-  now = T0 + 168 * HOUR;
+  now = T0 + 26 * HOUR;
   await cronAdvanceOne(configured);
-  expect(requests).toHaveLength(before); // includes zero token mints, not just no files.list
-  expect((await quotes(id)).at(-1)).toMatchObject({ status: "issued", video_count: 2 });
+  expect(requests).toHaveLength(before);
+
+  // Admin resolves `b` and `c` (exclude), then cron issues ONE complete quote with zero Drive calls.
+  await env.DB.prepare("UPDATE ledger_entries SET needs_review=0, excluded=1 WHERE source_link_id=? AND needs_review=1").bind(id).run();
+  now = T0 + 27 * HOUR;
+  await cronAdvanceOne(configured);
+  expect(requests).toHaveLength(before); // zero Drive calls / zero token mints
+  expect(await quotes(id)).toHaveLength(1);
+  expect((await quotes(id))[0]).toMatchObject({ status: "issued", photo_count: 1, video_count: 1 });
   expect(drive.listCalls).toBe(1);
   expect(await firstRow("SELECT last_completed_inspection_at FROM links WHERE id=?", id))
     .toEqual({ last_completed_inspection_at: stamp(T0) });

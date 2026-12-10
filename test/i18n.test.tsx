@@ -217,6 +217,12 @@ describe("English and Indonesian dictionaries", () => {
       expect(dict.admin.billing.toggleReview(true, 2)).toContain("2");
       expect(dict.admin.billing.toggleReview(false, 1)).toContain("1");
       expect(dict.admin.billing.rateCard.nonNegativeIntError("Field")).toContain("Field");
+      expect(dict.portal.submit.fileNotice).toContain(".jpg");
+      expect(dict.portal.submit.fileNotice).toContain(".DS_Store");
+      expect(dict.landing.oneMoreThing.highlights).toHaveLength(3);
+      expect(JSON.stringify(dict.landing.oneMoreThing)).not.toContain("Google");
+      expect(dict.landing.faq.items[1].a).toContain(".jpg");
+      expect(dict.landing.faq.items[1].a).toContain(".DS_Store");
     }
   });
 });

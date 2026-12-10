@@ -1,10 +1,20 @@
 import { Hono } from "hono";
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
-import { ledgerEntries, links, quotes, users, type LinkRow } from "../db/schema";
+import {
+  ledgerEntries,
+  links,
+  quotes,
+  separateBackupDownloadRequests,
+  separateBackupOrders,
+  users,
+  type LinkRow,
+} from "../db/schema";
 import { auditStatement } from "../audit";
 import { stamp } from "../billing/inspection";
 import { deriveQuotationState, type QuotationState } from "../billing/quotation-state";
+import { holdBoundIso } from "../billing/quotes";
+import { effectiveDownloadStatus } from "../billing/separate-backup";
 import { requireAdmin } from "../middleware/auth";
 import { ConflictError, HttpError, NotFoundError, ValidationError } from "../middleware/error";
 import type { Env, LinkType, SessionUser, SourceStatus } from "../types";
@@ -206,13 +216,14 @@ linkRoutes.get("/", async (c) => {
         ))),
     );
   }
-  const ledgerRows: { sourceLinkId: number; pending: number; billable: number }[] = [];
+  const ledgerRows: { sourceLinkId: number; pending: number; needsReview: number; billable: number }[] = [];
   for (const part of chunk(sourceIds)) {
     ledgerRows.push(
       ...(await db(c.env)
         .select({
           sourceLinkId: ledgerEntries.sourceLinkId,
           pending: sql<number>`sum(case when ${ledgerEntries.pendingMetadata} = 1 then 1 else 0 end)`,
+          needsReview: sql<number>`sum(case when ${ledgerEntries.needsReview} = 1 then 1 else 0 end)`,
           billable: sql<number>`sum(case when ${ledgerEntries.pendingMetadata} = 0 and ${ledgerEntries.needsReview} = 0 and ${ledgerEntries.excluded} = 0 then 1 else 0 end)`,
         })
         .from(ledgerEntries)
@@ -229,12 +240,72 @@ linkRoutes.get("/", async (c) => {
     if (!cur || q.id > cur.id)
       latestNonVoidBySource.set(q.sourceLinkId, { id: q.id, status: q.status });
   }
+  const sbOrderRows: { id: number; sourceLinkId: number; baseQuoteId: number; status: string }[] = [];
+  for (const part of chunk(sourceIds)) {
+    sbOrderRows.push(
+      ...(await db(c.env)
+        .select({
+          id: separateBackupOrders.id,
+          sourceLinkId: separateBackupOrders.sourceLinkId,
+          baseQuoteId: separateBackupOrders.baseQuoteId,
+          status: separateBackupOrders.status,
+        })
+        .from(separateBackupOrders)
+        .where(
+          and(
+            inArray(separateBackupOrders.sourceLinkId, part),
+            inArray(separateBackupOrders.status, ["paid", "completed"]),
+          ),
+        )
+        .orderBy(desc(separateBackupOrders.id))),
+    );
+  }
+  const sbOrderBySourceQuote = new Map<string, { id: number; status: "paid" | "completed" }>();
+  for (const o of sbOrderRows) {
+    const key = `${o.sourceLinkId}:${o.baseQuoteId}`;
+    if (!sbOrderBySourceQuote.has(key)) {
+      sbOrderBySourceQuote.set(key, {
+        id: o.id,
+        status: o.status === "completed" ? "completed" : "paid",
+      });
+    }
+  }
+  const activeSbOrderIds = [...new Set([...sbOrderBySourceQuote.values()].map((o) => o.id))];
+  const sbDownloadStatusByOrder = new Map<number, "requested" | "ready">();
+  if (activeSbOrderIds.length > 0) {
+    const nowStamp = stamp(Date.now());
+    for (const part of chunk(activeSbOrderIds)) {
+      const dlRows = await db(c.env)
+        .select({
+          orderRowId: separateBackupDownloadRequests.orderRowId,
+          status: separateBackupDownloadRequests.status,
+          expiresAt: separateBackupDownloadRequests.expiresAt,
+        })
+        .from(separateBackupDownloadRequests)
+        .where(
+          and(
+            inArray(separateBackupDownloadRequests.orderRowId, part),
+            inArray(separateBackupDownloadRequests.status, ["requested", "ready"]),
+          ),
+        );
+      for (const r of dlRows) {
+        const eff = effectiveDownloadStatus(
+          { status: r.status, expiresAt: r.expiresAt },
+          nowStamp,
+        );
+        if (eff === "requested" || eff === "ready") {
+          sbDownloadStatusByOrder.set(r.orderRowId, eff);
+        }
+      }
+    }
+  }
   // Shared display precedence; recovery drafts are internal state.
   const quotationBySource = new Map<number, QuotationState | null>();
   for (const source of sourceRows) {
     const id = source.id;
     const summary = ledgerBySource.get(id);
     const pending = Number(summary?.pending ?? 0);
+    const needsReview = Number(summary?.needsReview ?? 0);
     const billable = Number(summary?.billable ?? 0);
     const latest = latestNonVoidBySource.get(id) ?? null;
     quotationBySource.set(
@@ -247,6 +318,7 @@ linkRoutes.get("/", async (c) => {
         activeIssued: activeIssuedBySource.has(id),
         latestStatus: latest?.status ?? null,
         pending,
+        needsReview,
         billable,
       }),
     );
@@ -278,6 +350,21 @@ linkRoutes.get("/", async (c) => {
     // Derived automatic-quotation state (add-automatic-quotation, task 6.6);
     // null for gp_share rows and never-inspected sources.
     quotationState: row.type === "source" ? (quotationBySource.get(row.id) ?? null) : null,
+    pendingCount: row.type === "source" ? Number(ledgerBySource.get(row.id)?.pending ?? 0) : 0,
+    needsReviewCount: row.type === "source" ? Number(ledgerBySource.get(row.id)?.needsReview ?? 0) : 0,
+    holdBound:
+      row.type === "source" && quotationBySource.get(row.id) === "holding"
+        ? holdBoundIso(row.lastCompletedInspectionAt)
+        : null,
+    separateBackupStatus:
+      row.type === "source" && latestNonVoidBySource.has(row.id)
+        ? (sbOrderBySourceQuote.get(`${row.id}:${latestNonVoidBySource.get(row.id)!.id}`)?.status ?? null)
+        : null,
+    separateBackupDownloadStatus: (() => {
+      if (row.type !== "source" || !latestNonVoidBySource.has(row.id)) return null;
+      const ord = sbOrderBySourceQuote.get(`${row.id}:${latestNonVoidBySource.get(row.id)!.id}`);
+      return ord ? (sbDownloadStatusByOrder.get(ord.id) ?? null) : null;
+    })(),
     // Source rows list the gp_share links that back them up (spec: traceability).
     shareLinks: sharesBySource.get(row.id) ?? [],
     createdAt: row.createdAt,

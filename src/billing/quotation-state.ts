@@ -4,6 +4,7 @@ export type QuotationState =
   | "settled"
   | "issued"
   | "holding"
+  | "awaiting_review"
   | "awaiting_updated_quote"
   | "awaiting_quote"
   | "nothing_to_bill";
@@ -16,6 +17,7 @@ export function deriveQuotationState(input: {
   activeIssued: boolean;
   latestStatus: string | null;
   pending: number;
+  needsReview?: number;
   billable: number;
 }): QuotationState | null {
   if (input.sourceStatus === "cancelled") return "cancelled";
@@ -26,6 +28,7 @@ export function deriveQuotationState(input: {
     return "awaiting_updated_quote";
   }
   if (input.pending > 0) return "holding";
+  if ((input.needsReview ?? 0) > 0) return "awaiting_review";
   if (input.billable > 0) return "awaiting_quote";
   if (!input.hasCompletedInspection && input.latestStatus === null) return null;
   return "nothing_to_bill";

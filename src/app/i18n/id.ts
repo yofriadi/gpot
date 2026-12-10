@@ -230,13 +230,25 @@ export const id: Messages = {
         },
         {
           title: "Salinan sementara dihapus setelah pengiriman",
-          body: "Begitu tautan album dipastikan berfungsi, salinan kerja yang dipakai selama proses transfer langsung dihapus. Tidak ada perpustakaan cadangan kedua dari karya klien Anda yang disimpan di mana pun.",
+          body: "Begitu tautan album dipastikan berfungsi, salinan kerja sementara yang dipakai selama proses transfer langsung dihapus. Jika Anda menambahkan opsi cadangan terpisah, hanya arsip terkompresi di penyimpanan terpisah yang tetap disimpan.",
         },
         {
           title: "Proyek diperlakukan secara rahasia",
           body: "Liputan pernikahan, potret, dan acara bersifat pribadi secara bawaan. Tidak ada materi proyek yang tampil di portofolio, contoh album, atau unggahan media sosial tanpa izin tertulis Anda — dan contoh album hanya dibuat dari proyek yang memang memintanya.",
         },
       ],
+    },
+    oneMoreThing: {
+      eyebrow: "Nilai tambah",
+      title: "Tambah cadangan terpisah terkompresi — cukup setengah harga.",
+      body: "Selain galeri foto bersama Anda, Anda bisa menambahkan arsip terkompresi terpisah untuk setiap foto dan video yang didukung di penyimpanan independen hanya dengan setengah harga — lengkap dengan jaminan keamanan seumur hidup.",
+      highlights: [
+        "Tambah cadangan terpisah setengah harga",
+        "Arsip terkompresi di penyimpanan terpisah",
+        "Jaminan keamanan seumur hidup*",
+      ],
+      footnote:
+        "*Apabila terjadi force majeure (terutama dari penyedia infrastruktur pihak ketiga yang kami gunakan), kami akan memberikan penjelasan lengkap mengenai penyebabnya. Jika kehilangan terjadi karena kesalahan kami di luar force majeure, kami akan mengembalikan dana Anda.",
     },
     faq: {
       eyebrow: "Sebelum Anda bertanya",
@@ -248,7 +260,7 @@ export const id: Messages = {
         },
         {
           q: "File apa saja yang dapat diterima?",
-          a: "JPEG, HEIC, PNG, DNG, dan format RAW kamera umum (ARW, CR3, NEF, RAF) hingga 200 MB atau 200 MP, serta MP4 dan MOV hingga 4K dan 10 GB per file video. Album bersama menampung hingga 20.000 item. Foto dihitung berdasarkan megapiksel dan video berdasarkan menit tertagih, sehingga klip 4K dikenakan tarif 4K, bukan berdasarkan ukuran file.",
+          a: "Foto (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) dan format RAW kamera (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) hingga 200 MB atau 200 MP, serta video (.mp4, .mov) hingga 4K dan 10 GB per file video. File sistem dan non-media di dalam folder Drive Anda (seperti .DS_Store, Thumbs.db, dokumen, pintasan, atau arsip ZIP) akan diabaikan secara otomatis dan tidak ditagihkan. Album bersama menampung hingga 20.000 item. Foto dihitung berdasarkan megapiksel dan video berdasarkan menit tertagih, sehingga klip 4K dikenakan tarif 4K, bukan berdasarkan ukuran file.",
         },
         {
           q: "Berapa lama proses pengerjaan satu proyek?",
@@ -306,6 +318,13 @@ export const id: Messages = {
       completed: "Tercadangkan",
       cancelled: "Dibatalkan",
     },
+    listStage: {
+      scanning: "Memindai folder…",
+      holding: "Memeriksa metadata file…",
+      awaiting_review: "Menunggu tinjauan",
+      issue_pending: "Menyelesaikan penawaran…",
+      attention_needed: "Pemeriksaan folder tertunda",
+    },
     empty: {
       message: "Belum ada album. Cadangkan folder pertama Anda untuk memulai.",
       seeExample: "Lihat contoh",
@@ -322,6 +341,8 @@ export const id: Messages = {
       heading: "Cadangkan folder",
       description:
         "Bagikan tautan folder Google Drive dan kami akan mengunggah foto serta videonya — ini tidak memakan kuota penyimpanan Google Anda.",
+      fileNotice:
+        "Format yang didukung: foto (.jpg, .jpeg, .png, .heic, .webp, .gif, .tiff, .dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) dan video (.mp4, .mov). File sistem dan non-media (seperti .DS_Store, dokumen, atau arsip) akan diabaikan secara otomatis.",
       driveLinkLabel: "Tautan folder Google Drive",
       albumTitleLabel: "Judul album",
       descriptionLabel: "Deskripsi",
@@ -331,8 +352,10 @@ export const id: Messages = {
     },
     detail: {
       priceBreakdown: "Rincian harga",
-      notQuotedYet:
-        "Belum ada penawaran — harga Anda akan muncul di sini setelah cadangan selesai diperiksa.",
+      notQuotedNothingToBill:
+        "Pemindaian folder selesai — belum ada foto atau video yang dapat ditagihkan.",
+      notQuotedAttentionNeeded:
+        "Kami tidak dapat menyelesaikan pemeriksaan folder ini. Pastikan folder Google Drive dibagikan dengan akses lihat, atau hubungi dukungan.",
       bytesPerBracket: (brackets: string) => `Byte per tingkatan: ${brackets}`,
       perItemNotRecorded: "Biaya per item tidak tercatat untuk penawaran ini.",
       legacyPhotosLine: (p0: number, p1: number, p2: number) =>
@@ -348,9 +371,86 @@ export const id: Messages = {
         `Video: ${v0} ≤720p (${m0} mnt) · ${v1} 721–2159px (${m1} mnt) · ${v2} ≥2160px (${m2} mnt)`,
       actionOpen: "Buka di Google Photos",
       actionPay: "Bayar",
+      actionPaying: "Membuka pembayaran…",
+      actionConfirmingPayment: "Mengonfirmasi pembayaran…",
+      actionUpdatingQuote: "Memperbarui penawaran…",
       actionCancelled: "Dibatalkan",
       actionPreparingQuote: "Memeriksa & menyiapkan penawaran…",
+      actionScanning: "Memindai folder…",
+      actionWaitingMetadata: "Memeriksa metadata file…",
+      actionAwaitingReview: "Sedang ditinjau…",
+      actionFinalizingQuote: "Menyelesaikan penawaran…",
+      actionNothingToBill: "Tidak ada media tertagih",
+      actionAttentionNeeded: "Perlu akses folder",
       actionBackingUp: "Sedang dicadangkan…",
+      paymentStartError: "Gagal memulai pembayaran — silakan coba lagi",
+      paymentCancelledNote: "Pembayaran dibatalkan. Anda dapat mencoba lagi kapan saja.",
+      separateBackup: {
+        ghostAddHalf: "Tambah cadangan terpisah",
+        ghostAddCustom: "Tambah cadangan terpisah",
+        safetyNote:
+          "Tautan album dan hosting tetap aktif dengan jaminan minimal 6 bulan. Tambahkan cadangan terpisah untuk keamanan ekstra.",
+        ghostConfirming: "Mengonfirmasi pembayaran cadangan terpisah…",
+        ghostPaid: "Cadangan terpisah ditambahkan · Menunggu diproses",
+        actionActive: "Minta cadangan terpisah",
+        actionDownloadRequested: "Unduhan diminta",
+        actionDownloadReady: "Cadangan siap diunduh",
+        downloadExpiredNotice:
+          "Tautan unduhan cadangan terpisah Anda telah kedaluwarsa. Buka cadangan terpisah untuk melihat ketersediaan.",
+        cancelledNote:
+          "Pembayaran cadangan terpisah dibatalkan. Anda dapat mencoba lagi kapan saja.",
+        modalTitle: "Tambah cadangan terpisah",
+        modalTitleAdded: "Cadangan terpisah",
+        modalTitleCompleted: "Minta cadangan terpisah",
+        badgePaid: "Lunas · Sedang diarsipkan",
+        subtitle:
+          "Simpan salinan cadangan tambahan untuk setiap foto dan video di penyimpanan independen, terpisah dari album bersama Anda.",
+        loadingBreakdown: "Menghitung rincian cadangan terpisah…",
+        loadError: "Gagal memuat detail cadangan terpisah",
+        priceBreakdownLabel: "Rincian cadangan terpisah",
+        fixedFeeRow: "Biaya tetap",
+        bytesRow: "Biaya penyimpanan",
+        totalLabel: "Total cadangan terpisah",
+        guaranteeTitle: "Jaminan keamanan cadangan seumur hidup*",
+        guaranteeBody:
+          "Cadangan terpisah Anda dijaga keamanannya seumur hidup di penyimpanan independen.",
+        guaranteeDisclaimer:
+          "*Apabila terjadi force majeure — terutama yang berasal dari penyedia infrastruktur pihak ketiga yang saya gunakan — saya akan memberikan penjelasan yang jelas mengenai mengapa force majeure terjadi. Jika kehilangan terjadi di luar force majeure dan merupakan kesalahan saya, saya akan mengembalikan dana Anda sepenuhnya.",
+        payButton: (amount: string) => `Bayar ${amount}`,
+        payingButton: "Membuka pembayaran…",
+        payStartError: "Gagal memulai pembayaran cadangan terpisah — silakan coba lagi",
+        paidOn: (formatted: string) => `Lunas ${formatted}`,
+        downloadSectionHeading: "Unduh dari cadangan terpisah",
+        downloadArchivingWait:
+          "Arsip Anda sedang disiapkan di penyimpanan terpisah. Permintaan unduhan akan terbuka setelah pengarsipan selesai.",
+        downloadReadyTitle: "Arsip siap diunduh",
+        downloadReadyButton: "Unduh arsip",
+        downloadExpiresAt: (formatted: string) => `Tautan berlaku hingga ${formatted}`,
+        downloadOperatorNoteLabel: "Catatan operator:",
+        downloadPendingTitle: "Unduhan diminta",
+        downloadPendingBody:
+          "Permintaan Anda telah diterima dan kami sedang menyiapkan tautan unduhan arsip sementara Anda. Periksa kembali nanti.",
+        downloadRequestedOn: (formatted: string) => `Diminta ${formatted}`,
+        downloadLimitSummary: (max: number, days: number) =>
+          `Terbatas ${max} permintaan per ${days} hari`,
+        downloadExtraCreditNotice: (count: number) =>
+          `${count} kredit unduhan tambahan tersedia dari dukungan.`,
+        downloadRequestButton: "Minta unduhan",
+        downloadRequestingButton: "Meminta…",
+        downloadRequestError: "Gagal meminta unduhan cadangan terpisah — silakan coba lagi",
+        downloadRateLimitedTitle: "Batas unduhan tercapai",
+        downloadRateLimitedBody: (max: number, days: number, nextDate: string | null) =>
+          nextDate
+            ? `Anda telah menggunakan jatah ${max} unduhan per ${days} hari. Permintaan berikutnya tersedia setelah ${nextDate}.`
+            : `Anda telah menggunakan jatah ${max} unduhan per ${days} hari.`,
+        downloadHistoryHeading: "Riwayat permintaan unduhan",
+        downloadStatuses: {
+          requested: "Menunggu",
+          ready: "Siap",
+          expired: "Kedaluwarsa",
+          cancelled: "Dibatalkan",
+        },
+      },
     },
   },
   admin: {
@@ -367,7 +467,8 @@ export const id: Messages = {
       cancelled: "Dibatalkan",
     },
     quotationStates: {
-      holding: "tertahan",
+      holding: "memeriksa metadata",
+      awaiting_review: "perlu tinjauan",
       issued: "penawaran terbit",
       awaiting_updated_quote: "perlu hitung ulang",
       awaiting_quote: "menunggu penawaran",
@@ -398,6 +499,19 @@ export const id: Messages = {
       colShareLinks: "Tautan berbagi Google Photos",
       unsettledBadge: "belum lunas",
       gateBadge: "terkunci",
+      separateBackupPaidBadge: "cadangan terpisah lunas",
+      separateBackupCompletedBadge: "cadangan terpisah selesai",
+      separateBackupDownloadRequestedBadge: "unduhan diminta",
+      separateBackupDownloadReadyBadge: "unduhan siap",
+      pendingDownloadsHeading: (count: number) =>
+        `${count} permintaan unduhan cadangan terpisah menunggu`,
+      pendingDownloadsManage: "Proses",
+      pendingDownloadsBonusTag: "kredit tambahan",
+      holdingDetail: (count: number, holdBound: string | null) =>
+        `Melengkapi metadata file (${count})` +
+        (holdBound ? ` · pindah ke tinjauan ${holdBound}` : ""),
+      awaitingReviewDetail: (count: number) =>
+        `Perlu tinjauan untuk ${count} entri sebelum penawaran terbit`,
       addGpShareLink: "+ Tambah tautan GP",
       billing: "Penagihan",
       empty: "Tidak ada tautan yang cocok dengan filter saat ini.",
@@ -478,6 +592,9 @@ export const id: Messages = {
       inspectionFailed: "Pemeriksaan gagal",
       inspecting: "Memeriksa…",
       inspected: "Diperiksa",
+      backgroundCheckInProgress: "Pemeriksaan latar belakang sedang berjalan…",
+      holdingInlineNote: (count: number) =>
+        `Penelusuran folder selesai — menunggu metadata Drive untuk ${count} entri sebelum penawaran otomatis terbit.`,
       meteredStats: (
         metered: number,
         pending: number,
@@ -514,10 +631,13 @@ export const id: Messages = {
         `${count} entri menunggu metadata.${hasQuotation ? " Pemindaian otomatis berlanjut dalam jendela pemantauan." : ""}`,
       unresolvedAtIssueWarning: (count: number) =>
         `Penawaran ini diterbitkan dengan ${count} entri metadata yang belum selesai. Penyelesaian tertagih berikutnya memerlukan penawaran baru.`,
-      holdingHeading: "Sedang diukur — harga mengikuti kelengkapan metadata",
+      holdingHeading: "Pemindaian folder selesai — melengkapi metadata file",
       holdingDetail: (count: number, holdBound: string | null) =>
-        `${count} entri masih menyelesaikan metadata` +
-        (holdBound ? ` · batas tahan ${holdBound}` : ""),
+        `${count} entri masih belum memiliki dimensi/durasi — penawaran menunggu hingga semua file lengkap` +
+        (holdBound ? ` · video yang belum lengkap pindah ke tinjauan setelah ${holdBound}` : ""),
+      awaitingReviewHeading: "Perlu tinjauan admin sebelum penawaran terbit",
+      awaitingReviewDetail: (count: number) =>
+        `Tinjau atau kecualikan ${count} entri di bawah — penawaran lengkap terbit otomatis setelah selesai.`,
       awaitingUpdatedQuote:
         "Catatan berubah — harga terbaru akan menyusul. Pembayaran tidak diterima hingga harga baru terbit.",
       feeLabel: "Biaya",
@@ -528,6 +648,8 @@ export const id: Messages = {
       recordPayment: "Catat pembayaran",
       emptyCancelled: "Dibatalkan — pemeriksaan dan penawaran otomatis dihentikan.",
       emptySettled: "Lunas dan mutakhir — tidak ada tagihan.",
+      emptyAwaitingReview:
+        "Folder selesai diperiksa — selesaikan entri yang perlu ditinjau di bawah untuk menerbitkan penawaran lengkap.",
       emptyAwaitingQuote:
         "Media tertagih telah diukur — menunggu penawaran otomatis. Cron akan mencoba ulang sumber selesai; selesaikan pemeriksaan jika masih berjalan.",
       emptyNothingToBill: "Tidak ada yang ditagihkan — tidak ada media tertagih di sumber ini.",
@@ -537,6 +659,17 @@ export const id: Messages = {
       quotationUnavailable:
         "Status penawaran otomatis tidak tersedia dari worker ini. Penawaran dan pembayaran yang tercatat tetap tersedia.",
       billingUnsettledWarning: "Penagihan belum lunas — diperlukan penawaran/pembayaran baru.",
+      unappliedPaymentWarning:
+        "Pembayaran daring selesai setelah penawaran berubah atau sudah lunas — tinjau dan rekonsiliasi.",
+      onlinePayments: "Pembayaran daring (SumoPod)",
+      paymentSessionStatuses: {
+        pending: "Menunggu",
+        completed: "Selesai",
+        completed_unapplied: "Perlu rekonsiliasi",
+        failed: "Gagal",
+        expired: "Kedaluwarsa",
+      },
+      paymentFeeNet: (fee: string, net: string) => `Biaya ${fee} · Bersih ${net}`,
       quoteHistory: "Riwayat penawaran",
       historyFee: "biaya",
       historyItems: "item",
@@ -589,6 +722,62 @@ export const id: Messages = {
         videoMinShort: "video/mnt",
         ceilingShort: "batas/GB",
         feeShort: "biaya",
+      },
+      separateBackup: {
+        sectionHeading: "Tambahan cadangan terpisah",
+        statusNotAdded: "Belum ditambahkan",
+        statusPaid: "Lunas (menunggu arsip)",
+        statusCompleted: "Diarsipkan",
+        pricingHalfDefault: "Bawaan setengah harga (50%)",
+        pricingRateCard: (version: number) => `Daftar tarif cadangan terpisah v${version}`,
+        recordManualPayment: "Catat pembayaran cadangan terpisah",
+        markCompleted: "Tandai sudah diarsipkan",
+        markingCompleted: "Menyimpan…",
+        manualDialogTitle: "Catat pembayaran cadangan terpisah",
+        manualAmountLabel: "Jumlah (IDR) — harus sama dengan harga cadangan terpisah",
+        manualPriceLabel: "Harga cadangan terpisah:",
+        manualNotePlaceholder: "Referensi transfer QRIS",
+        onlineSessions: "Pembayaran daring cadangan terpisah (SumoPod)",
+        unappliedWarning:
+          "Pembayaran daring cadangan terpisah selesai setelah pesanan berubah atau sudah lunas — tinjau dan rekonsiliasi.",
+        paidAt: (formatted: string) => `Lunas ${formatted}`,
+        completedAt: (formatted: string) => `Diarsipkan ${formatted}`,
+        downloadsHeading: "Permintaan unduhan & batas",
+        quotaSummary: (used: number, max: number, days: number, credits: number) =>
+          `${used}/${max} terpakai (${days}h bergulir) · ${credits} kredit tambahan`,
+        quotaNextReset: (formatted: string) => `Slot bergulir berikutnya: ${formatted}`,
+        grantCreditButton: "Beri +1 unduhan",
+        grantingCredit: "Memberikan…",
+        downloadStatuses: {
+          requested: "Menunggu",
+          ready: "Siap",
+          expired: "Kedaluwarsa",
+          cancelled: "Dibatalkan",
+        },
+        fulfillUrlLabel: "URL unduhan sementara (https://)",
+        fulfillTtlLabel: "Berlaku selama (hari, 1–30)",
+        fulfillNoteLabel: "Catatan operator (opsional)",
+        fulfillNotePlaceholder: "mis. Kata sandi arsip atau info file",
+        fulfillButton: "Kirim tautan unduhan",
+        fulfillingButton: "Menyimpan…",
+        updateLinkButton: "Perbarui tautan",
+        cancelRequestButton: "Batalkan permintaan",
+        revokeLinkButton: "Cabut tautan",
+        customerNotePrefix: "Catatan pelanggan:",
+        operatorNotePrefix: "Catatan operator:",
+        expiresAtLabel: (formatted: string) => `Kedaluwarsa ${formatted}`,
+        downloadCountLabel: (count: number, lastFormatted: string | null) =>
+          `${count} kali diunduh` + (lastFormatted ? ` · terakhir ${lastFormatted}` : ""),
+        usedBonusCreditBadge: "kredit bonus",
+        noDownloadRequests: "Belum ada permintaan unduhan.",
+      },
+      separateBackupRateCard: {
+        heading: "Daftar tarif cadangan terpisah",
+        description:
+          "Harga satuan khusus opsional untuk tambahan cadangan terpisah. Jika belum diatur, cadangan terpisah otomatis dihitung setengah harga (50%) dari penawaran album yang telah dibayar.",
+        defaultHalfNotice:
+          "Belum ada daftar tarif cadangan terpisah khusus — saat ini otomatis menggunakan setengah harga (50%) dari penawaran album yang dibayar. Nilai di bawah diisi otomatis 50% dari daftar tarif utama jika ingin Anda sesuaikan.",
+        saveNewVersion: "Simpan daftar tarif cadangan terpisah",
       },
     },
   },

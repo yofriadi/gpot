@@ -54,6 +54,7 @@ describe("album revalidation bounding policy (task 6.4 / design D5)", () => {
       description: null,
       createdAt: "2026-01-01 00:00:00",
       status,
+      canPay: status === "awaiting_payment",
       shareLinks: [],
       stats: null,
       breakdown: null,

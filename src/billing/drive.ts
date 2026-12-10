@@ -12,9 +12,12 @@
  *    → billable video
  *  - image/* / video/* with missing or incomplete metadata → pending_metadata
  *    (Drive populates video metadata lazily; re-polled on later passes)
+ *  - image/* / video/* with missing required fields (name, modifiedTime, size)
+ *    → needs_review
  *  - application/vnd.google-apps.folder → subfolder, enqueued, never ledgered
- *  - application/vnd.google-apps.* (incl. shortcuts), unknown mimes, and
- *    files missing required non-media fields → needs_review
+ *  - OS junk files (.DS_Store, Thumbs.db, desktop.ini, ._*) and all non-media
+ *    files (Google Docs, shortcuts, archives, unknown/non-media mimes, etc.)
+ *    → ignored, never ledgered
  */
 
 export interface DriveFileMeta {
@@ -23,6 +26,7 @@ export interface DriveFileMeta {
   mimeType?: string;
   size?: string;
   modifiedTime?: string;
+  trashed?: boolean;
   imageMediaMetadata?: { width?: number; height?: number };
   videoMediaMetadata?: { durationMillis?: string; width?: number; height?: number };
 }
@@ -50,14 +54,32 @@ export interface DriveClient {
   getMimeType(fileId: string): Promise<string>;
   /** Full metadata for one file — used to re-poll pending_metadata rows. */
   getFileMeta(fileId: string): Promise<DriveFileMeta>;
+  /**
+   * Optional bounded byte-range fetch (`Range: bytes=start-(start+maxBytes-1)`)
+   * used to parse image/RAW dimensions directly when Drive omits `imageMediaMetadata`.
+   */
+  getFileHeaderRange?(fileId: string, maxBytes: number, startByte?: number): Promise<Uint8Array | null>;
 }
 
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const GOOGLE_APPS_PREFIX = "application/vnd.google-apps.";
 
+const IGNORED_SYSTEM_FILE_NAMES = new Set([".ds_store", "thumbs.db", "desktop.ini"]);
+
+/**
+ * OS-generated metadata/junk files that should never enter the metering ledger
+ * or trigger admin review (distinct from real `application/octet-stream` files).
+ */
+export function isIgnoredSystemFile(name: string): boolean {
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("._")) return true;
+  return IGNORED_SYSTEM_FILE_NAMES.has(trimmed.toLowerCase());
+}
+
 const DRIVE_BASE = "https://www.googleapis.com/drive/v3";
 export const FILE_FIELDS =
-  "id,name,mimeType,size,modifiedTime," +
+  "id,name,mimeType,size,modifiedTime,trashed," +
   "imageMediaMetadata(width,height),videoMediaMetadata(durationMillis,width,height)";
 export const LIST_FIELDS = `files(${FILE_FIELDS}),nextPageToken`;
 
@@ -113,12 +135,19 @@ export function classifyFile(file: DriveFileMeta): Classified | null {
   const bytes = parseSize(file.size);
 
   if (mime === FOLDER_MIME) return { kind: "folder", folderId: file.id };
-  if (!name || !mime || !modifiedTime ||
-      ((mime.startsWith("image/") || mime.startsWith("video/")) && bytes === null)) {
+  if (isIgnoredSystemFile(name)) return null;
+
+  const isImage = mime.startsWith("image/");
+  const isVideo = mime.startsWith("video/");
+  // Non-media files (Google-native docs/shortcuts, archives, unknown mimes,
+  // etc.) are ignored and never enter the ledger or trigger manual review.
+  if (!isImage && !isVideo) return null;
+
+  if (!name || !modifiedTime || bytes === null) {
     return { kind: "needs_review", mime, name, bytes, modifiedTime };
   }
 
-  if (mime.startsWith("image/")) {
+  if (isImage) {
     const w = file.imageMediaMetadata?.width;
     const h = file.imageMediaMetadata?.height;
     if (isPositiveInt(w) && isPositiveInt(h)) {
@@ -154,9 +183,8 @@ export function classifyFile(file: DriveFileMeta): Classified | null {
     };
   }
 
-  // Google-native types (shortcuts, docs, …), unknown mimes, and files
-  // missing required non-media fields all need human review.
-  return { kind: "needs_review", mime, name, bytes, modifiedTime };
+  // Only reachable if video/* above didn't return (kept exhaustive).
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -273,5 +301,28 @@ export class HttpDriveClient implements DriveClient {
     url.searchParams.set("fields", FILE_FIELDS);
     url.searchParams.set("supportsAllDrives", "true");
     return (await this.fetchJson(url.toString())) as DriveFileMeta;
+  }
+
+  async getFileHeaderRange(fileId: string, maxBytes: number, startByte = 0): Promise<Uint8Array | null> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || !Number.isSafeInteger(startByte) || startByte < 0) {
+      return null;
+    }
+    const url = new URL(`${DRIVE_BASE}/files/${encodeURIComponent(fileId)}`);
+    url.searchParams.set("alt", "media");
+    url.searchParams.set("supportsAllDrives", "true");
+    const token = await this.accessToken(() => {
+      this.subrequests += 1;
+    });
+    this.subrequests += 1;
+    const res = await fetch(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Range: `bytes=${startByte}-${startByte + maxBytes - 1}`,
+      },
+    });
+    if (res.status === 416) return null; // empty file or invalid range
+    if (!res.ok) await throwDriveError(res);
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.length > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
   }
 }

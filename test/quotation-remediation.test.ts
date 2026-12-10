@@ -35,39 +35,39 @@ async function source(files = [photo("p", "p.jpg", 100, 100, modified)], inspect
   return { id, root };
 }
 
-it.each(["stale", "paid-unsettled"])("finishes a pending %s replacement at the exact polling cutoff without Drive", async (kind) => {
-  const { id, root } = await source([
-    photo("p", "p.jpg", 100, 100, modified),
-    ...["a", "b", "c"].map((id) => videoPending(id, `${id}.mp4`, modified)),
-  ]);
-  await advanceInspection(await makeDeps(drive, T0 + DAY), id, "poll");
-  drive.folders.get(root)![1] = video("a", "a.mp4", 720, 480, 60_000, modified);
-  await advanceInspection(await makeDeps(drive, T0 + 144 * HOUR), id, "poll");
-  const latest = (await quotes(id)).at(-1)!;
-  if (kind === "paid-unsettled") await recordPayment(env.DB, latest.id, latest.amount_idr, null, actor, T0 + 144 * HOUR);
-  drive.folders.get(root)![2] = video("b", "b.mp4", 720, 480, 60_000, modified);
-  await advanceInspection(await makeDeps(drive, T0 + 145 * HOUR), id, "poll");
-  expect(await pickCronCandidate(env.DB, T0 + 168 * HOUR - 1000)).toEqual({ id, reason: "held" });
-  expect(await pickCronCandidate(env.DB, T0 + 168 * HOUR)).toEqual({ id, reason: "needs_new_price" });
+it.each(["stale", "paid-unsettled"])("finishes a %s replacement once all pending and review entries are cleared, without Drive", async (kind) => {
+  const { id, root } = await source([photo("p", "p.jpg", 100, 100, modified)]);
+  const latest = (await quotes(id))[0];
+  if (kind === "paid-unsettled") await recordPayment(env.DB, latest.id, latest.amount_idr, null, actor, T0);
+  // Growth with a pending video invalidates the old quote and holds until resolved.
+  drive.folders.get(root)!.push(videoPending("a", "a.mp4", iso(T0 + HOUR)));
+  await advanceInspection(await makeDeps(drive, T0 + 2 * HOUR), id, "inspect");
+  expect(await pickCronCandidate(env.DB, T0 + 3 * HOUR)).toEqual({ id, reason: "held" });
+  drive.folders.get(root)![1] = video("a", "a.mp4", 720, 480, 60_000, iso(T0 + HOUR));
+  await advanceInspection(await makeDeps(drive, T0 + 3 * HOUR), id, "poll");
+  // Inside 24h cooldown from T0 → waits until exact cooldown boundary, then reissues with zero Drive calls.
+  expect(await pickCronCandidate(env.DB, T0 + DAY - 1000)).toBeNull();
+  expect(await pickCronCandidate(env.DB, T0 + DAY)).toEqual({ id, reason: "needs_new_price" });
   const calls = [drive.listCalls, drive.getCalls];
-  const result = await advanceInspection(await makeDeps(drive, T0 + 168 * HOUR), id, "reissue");
+  const result = await advanceInspection(await makeDeps(drive, T0 + DAY), id, "reissue");
   expect(result.outcome).toBe("completed");
   expect([drive.listCalls, drive.getCalls]).toEqual(calls);
-  expect((await quotes(id)).at(-1)).toMatchObject({ status: "issued", video_count: 2 });
+  expect((await quotes(id)).at(-1)).toMatchObject({ status: "issued", video_count: 1 });
   expect((await quotes(id)).find((q) => q.id === latest.id)).toMatchObject({
     status: kind === "stale" ? "void" : "paid", amount_idr: latest.amount_idr,
   });
-  expect(await pickCronCandidate(env.DB, T0 + 169 * HOUR)).toBeNull();
+  expect(await pickCronCandidate(env.DB, T0 + DAY + HOUR)).toBeNull();
 });
 
-it("prices a missing first quote after polling expires, without polling unresolved rows", async () => {
+it("graduates an unresolved video past hold expiry to needs_review without issuing a partial quote", async () => {
   const { id } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
   expect(await quotes(id)).toEqual([]);
-  expect(await pickCronCandidate(env.DB, T0 + 8 * DAY)).toEqual({ id, reason: "needs_new_price" });
-  const calls = [drive.listCalls, drive.getCalls];
-  await advanceInspection(await makeDeps(drive, T0 + 8 * DAY), id, "reissue");
-  expect((await quotes(id))[0].status).toBe("issued");
-  expect([drive.listCalls, drive.getCalls]).toEqual(calls);
+  expect(await pickCronCandidate(env.DB, T0 + 8 * DAY)).toEqual({ id, reason: "held" });
+  await advanceInspection(await makeDeps(drive, T0 + 8 * DAY), id, "poll");
+  expect(await quotes(id)).toEqual([]);
+  expect(await firstRow("SELECT pending_metadata, needs_review FROM ledger_entries WHERE source_link_id=? AND drive_file_id='v'", id))
+    .toEqual({ pending_metadata: 0, needs_review: 1 });
+  expect(await pickCronCandidate(env.DB, T0 + 9 * DAY)).toBeNull();
 });
 
 it.each(["error", "non-folder", "oauth", "folder"])("a late same-URL resolution %s cannot overwrite a completed lease winner", async (response) => {
@@ -93,7 +93,7 @@ it.each(["error", "non-folder", "oauth", "folder"])("a late same-URL resolution 
 });
 
 it.each(["oauth", "token"])("an %s-failed metadata poll resumes after pause-clear without another tree or hold", async (kind) => {
-  const { id } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
+  const { id, root } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
   const before = (await sourceRow(id))!;
   const listCalls = drive.listCalls;
   const get = drive.getFileMeta.bind(drive);
@@ -104,24 +104,26 @@ it.each(["oauth", "token"])("an %s-failed metadata poll resumes after pause-clea
   expect(await env.SESSIONS.get(PAUSE_KEY)).not.toBeNull();
   await env.SESSIONS.delete(PAUSE_KEY);
   drive.getFileMeta = get;
+  drive.folders.get(root)![1] = video("v", "v.mp4", 720, 480, 60_000, modified);
   expect(await pickCronCandidate(env.DB, T0 + 25 * HOUR)).toEqual({ id, reason: "held" });
   await advanceInspection(await makeDeps(drive, T0 + 25 * HOUR), id, "poll");
   const after = (await sourceRow(id))!;
   for (const key of ["last_completed_inspection_at", "pass_started_at", "next_page_token", "folder_queue", "folders_walked"] as const) expect(after[key]).toEqual(before[key]);
   expect(drive.listCalls).toBe(listCalls);
-  expect((await quotes(id))[0].status).toBe("issued");
+  expect((await quotes(id))[0]).toMatchObject({ status: "issued", video_count: 1 });
 });
 
 it("Retry of a legacy failed metadata-only invocation does not invent a tree pass", async () => {
-  const { id } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
+  const { id, root } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
   await env.DB.prepare("UPDATE links SET inspection_state='failed',failed_reason='old OAuth poll failure' WHERE id=?").bind(id).run();
   await env.DB.prepare(`INSERT INTO audit_log (actor_user_id,action,entity_type,entity_id,detail)
     VALUES (?,'inspection.fail','inspection',?,'{"metadataOnly":true}')`).bind(actor.id, String(id)).run();
   const listCalls = drive.listCalls;
+  drive.folders.get(root)![1] = video("v", "v.mp4", 720, 480, 60_000, modified);
   expect((await advanceInspection(await makeDeps(drive, T0 + 25 * HOUR), id, "retry")).outcome).toBe("completed");
   expect(drive.listCalls).toBe(listCalls);
   expect((await sourceRow(id))!.last_completed_inspection_at).toBe(stamp(T0));
-  expect((await quotes(id))[0].status).toBe("issued");
+  expect((await quotes(id))[0]).toMatchObject({ status: "issued", video_count: 1 });
 });
 
 it("review-to-pending classification clears review and keeps the row non-billable", async () => {

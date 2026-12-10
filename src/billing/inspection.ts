@@ -20,6 +20,7 @@ import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
 import { ledgerEntries, links } from "../db/schema";
 import { DriveApiError, classifyFile, type DriveClient } from "./drive";
+import { probeImageDimensions } from "./image-header";
 import { OAuthTokenRejected } from "./oauth";
 import { DriveUrlError, parseDriveFolderUrl } from "./drive-url";
 import { stamp, stampHoursBefore } from "./time";
@@ -29,7 +30,7 @@ import {
   planAutoIssue,
   ledgerInvalidationBatch,
   MAX_PRICING_ATTEMPTS,
-  QUOTATION_POLL_WINDOW_HOURS,
+  QUOTATION_HOLD_HOURS,
   QUOTE_REISSUE_COOLDOWN_HOURS,
 } from "./quotes";
 
@@ -298,8 +299,9 @@ export async function advanceInspection(
     && row.failedMetadataOnly === 1 && row.lastCompletedInspectionAt !== null
     && row.passStartedAt === null && row.folderQueue === null && row.nextPageToken === null;
   const metadataMode = mode === "poll" || mode === "reissue" ? mode
-    : retryMetadata ? row.lastCompletedInspectionAt! > stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS)
-      ? "poll" : "reissue" : null;
+    : retryMetadata ? "poll" : null;
+  const holdExpired = row.lastCompletedInspectionAt !== null
+    && row.lastCompletedInspectionAt <= stampHoursBefore(nowMs, QUOTATION_HOLD_HOURS);
   if (metadataMode !== null) {
     const leaseOwner = crypto.randomUUID();
     const leaseExpires = stamp(nowMs + LEASE_TTL_MS);
@@ -334,21 +336,21 @@ export async function advanceInspection(
       try {
         updated = await repollPendingRows(
           deps, d, budget, row.id, nowIso, leaseOwner,
-          PENDING_POLLS_PER_INVOCATION_POLL_ONLY, RESERVE_METADATA_PASS,
+          PENDING_POLLS_PER_INVOCATION_POLL_ONLY, RESERVE_METADATA_PASS, holdExpired,
         );
       } catch (err) {
         return failSource(deps, d, budget, row.id, leaseOwner, err, { metadataOnly: true });
       }
     }
     // Ledger writes already invalidate quotes/paid coverage in their own
-    // transaction. Always attempt pricing too, including when no row resolved:
-    // this is how hold expiry becomes reachable without a new inspection pass.
+    // transaction. Attempt automatic pricing after polling: all-or-nothing
+    // issues once pending_metadata = 0 AND needs_review = 0.
     let auto;
     try {
       auto = await autoIssueQuote(deps.d1, row.id, {
         nowMs,
         actor: { id: deps.actorId, email: deps.actorEmail },
-        trigger: metadataMode === "poll" ? "hold_expiry" : "cooldown_release",
+        trigger: metadataMode === "poll" ? "pending_drain" : "cooldown_release",
         leaseOwner,
         onSubrequests: (count) => budget.spend(count),
       });
@@ -527,6 +529,7 @@ export async function advanceInspection(
   try {
     updated += await repollPendingRows(
       deps, d, budget, row.id, nowIso, leaseOwner, PENDING_POLLS_PER_INVOCATION, RESERVE_FINISH,
+      holdExpired,
     );
   } catch (err) {
     return failTree(err);
@@ -687,12 +690,22 @@ export async function advanceInspection(
 // ---------------------------------------------------------------------------
 
 /**
- * The shared pending_metadata re-poll (task 4.2): used by the in-pass path
- * (limit PENDING_POLLS_PER_INVOCATION, protecting the tree walk's budget)
- * and by poll-only mode (limit PENDING_POLLS_PER_INVOCATION_POLL_ONLY).
- * Both transitions are preserved verbatim: pending→needs_review NEVER
- * refreshes metered_at; pending→billable does. `reserve` is the budget each
- * per-row `files.get` must leave intact for the caller's subsequent writes.
+ * The shared pending_metadata re-poll: used by the in-pass path (limit
+ * PENDING_POLLS_PER_INVOCATION, protecting the tree walk's budget) and by
+ * poll-only mode (limit PENDING_POLLS_PER_INVOCATION_POLL_ONLY).
+ *
+ * Resolution rules (all-or-nothing metadata pipeline):
+ *  - `trashed: true` or reclassified to ignored/folder → `excluded = 1`
+ *    (never refreshes `metered_at`).
+ *  - Drive `404` on `files.get` → promoted to `needs_review = 1` so deleted or
+ *    unshared files stop polling and surface to admin without silent data loss.
+ *  - `image/*` still missing `imageMediaMetadata` → bounded 128 KiB HTTP Range
+ *    header probe (`parseImageDimensions`); parsed dimensions become `billable`
+ *    (refreshing `metered_at`), unreadable/corrupt headers promote to
+ *    `needs_review` (retaining `metered_at`).
+ *  - `video/*` still missing `videoMediaMetadata` → keeps polling within
+ *    `QUOTATION_HOLD_HOURS`; once `holdExpired` is true, promotes to
+ *    `needs_review` instead of issuing a partial quote or polling indefinitely.
  */
 async function repollPendingRows(
   deps: InspectionDeps,
@@ -703,6 +716,7 @@ async function repollPendingRows(
   leaseOwner: string,
   limit: number,
   reserve: number,
+  holdExpired: boolean,
 ): Promise<number> {
   const pendingRows = await d.select().from(ledgerEntries)
     .where(sql`${ledgerEntries.sourceLinkId} = ${sourceId} AND ${ledgerEntries.pendingMetadata} = 1
@@ -714,34 +728,155 @@ async function repollPendingRows(
   const guard = leaseGuard(sourceId, leaseOwner);
   let authError: unknown;
   for (const entry of pendingRows) {
-    // Up to one token mint plus the get; real clients report actual HTTP cost.
-    if (!budget.canSpend(2, reserve)) break;
+    // Up to token mint + files.get (+ head Range + up to 2 SubIFD follow-ups for images).
+    const maxCallCost = entry.mime.startsWith("image/") && deps.drive.getFileHeaderRange ? 5 : 2;
+    if (!budget.canSpend(maxCallCost, reserve)) break;
     const rowGuard = `id=${entry.id} AND revision=${entry.revision}
       AND pending_metadata=1 AND needs_review=0 AND excluded=0 AND (${guard})`;
     const attempt = () => writes.push(d.run(sql.raw(`UPDATE ledger_entries
       SET metadata_polled_at='${nowIso}' WHERE ${rowGuard}`)) as unknown as BatchItem<"sqlite">);
+    const excludeRow = (detail: Record<string, unknown>) => {
+      changedIndexes.push(writes.length);
+      writes.push(
+        d.all<{ id: number }>(sql.raw(`UPDATE ledger_entries SET
+          pending_metadata=0, needs_review=0, excluded=1, metadata_polled_at='${nowIso}'
+          WHERE ${rowGuard} RETURNING id`)) as unknown as BatchItem<"sqlite">,
+        auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
+          driveFileId: entry.driveFileId, pendingToExcluded: true, meteredAtRefreshed: false, ...detail,
+        }, true),
+      );
+    };
+    const promoteToReview = (
+      fields: { name: string; mime: string; bytes: number | null; modifiedTime: string },
+      detail: Record<string, unknown>,
+    ) => {
+      changedIndexes.push(writes.length);
+      writes.push(
+        d.all<{ id: number }>(sql.raw(`UPDATE ledger_entries SET
+          file_name='${esc(fields.name)}', mime='${esc(fields.mime)}', bytes=${fields.bytes ?? "NULL"},
+          width=NULL, height=NULL, duration_ms=NULL,
+          drive_modified_time='${esc(fields.modifiedTime)}', pending_metadata=0, needs_review=1,
+          metadata_polled_at='${nowIso}', metered_at='${esc(entry.meteredAt)}'
+          WHERE ${rowGuard} RETURNING id`)) as unknown as BatchItem<"sqlite">,
+        auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
+          driveFileId: entry.driveFileId, pendingToNeedsReview: true,
+          becameBillable: false, meteredAtRefreshed: false, ...detail,
+        }, true),
+      );
+    };
+
     let meta;
     try {
       meta = await budget.drive(deps.drive, () => deps.drive.getFileMeta(entry.driveFileId));
     } catch (err) {
-      attempt(); // Failed and unresolved rows rotate too; content revision is unchanged.
       if (err instanceof OAuthTokenRejected || (err instanceof DriveApiError && err.kind === "token")) {
+        attempt(); // Failed and unresolved rows rotate too; content revision is unchanged.
         authError = err;
         break;
       }
-      if (!(err instanceof DriveApiError) || err.kind === "transient") break;
-      continue;
-    }
-    const cls = classifyFile(meta);
-    if (!cls || cls.kind === "folder") {
+      if (!(err instanceof DriveApiError) || err.kind === "transient") {
+        attempt();
+        break;
+      }
+      if (err.status === 404) {
+        promoteToReview(
+          { name: entry.fileName, mime: entry.mime, bytes: entry.bytes, modifiedTime: entry.driveModifiedTime },
+          { missingInDrive: true },
+        );
+        continue;
+      }
       attempt();
       continue;
     }
+
+    if (meta.trashed === true) {
+      excludeRow({ trashed: true });
+      continue;
+    }
+
+    let cls = classifyFile(meta);
+    if (!cls || cls.kind === "folder") {
+      excludeRow({ ignored: true });
+      continue;
+    }
+
+    let resolvedViaHeaderProbe = false;
+    let headerProbeFailed = false;
+    let promotedOnHoldExpiry = false;
+
+    if (cls.kind === "pending_metadata" && cls.mime.startsWith("image/")) {
+      if (deps.drive.getFileHeaderRange) {
+        let dims = null;
+        let probeError = false;
+        try {
+          dims = await probeImageDimensions((start, length) =>
+            budget.drive(deps.drive, () =>
+              deps.drive.getFileHeaderRange!(entry.driveFileId, length, start),
+            ),
+          );
+        } catch (err) {
+          if (err instanceof OAuthTokenRejected || (err instanceof DriveApiError && err.kind === "token")) {
+            attempt();
+            authError = err;
+            break;
+          }
+          if (!(err instanceof DriveApiError) || err.kind === "transient") {
+            attempt();
+            break;
+          }
+          probeError = true;
+        }
+        if (!probeError && dims) {
+          cls = {
+            kind: "billable",
+            mime: cls.mime,
+            name: cls.name,
+            bytes: cls.bytes,
+            width: dims.width,
+            height: dims.height,
+            durationMs: null,
+            modifiedTime: cls.modifiedTime,
+          };
+          resolvedViaHeaderProbe = true;
+        } else {
+          cls = {
+            kind: "needs_review",
+            mime: cls.mime,
+            name: cls.name,
+            bytes: cls.bytes,
+            modifiedTime: cls.modifiedTime,
+          };
+          headerProbeFailed = true;
+        }
+      } else if (holdExpired) {
+        cls = {
+          kind: "needs_review",
+          mime: cls.mime,
+          name: cls.name,
+          bytes: cls.bytes,
+          modifiedTime: cls.modifiedTime,
+        };
+        promotedOnHoldExpiry = true;
+      }
+    } else if (cls.kind === "pending_metadata" && cls.mime.startsWith("video/") && holdExpired) {
+      cls = {
+        kind: "needs_review",
+        mime: cls.mime,
+        name: cls.name,
+        bytes: cls.bytes,
+        modifiedTime: cls.modifiedTime,
+      };
+      promotedOnHoldExpiry = true;
+    }
+
     const nowBillable = cls.kind === "billable";
     const review = cls.kind === "needs_review";
+    const widthVal = cls.kind === "needs_review" ? null : cls.width;
+    const heightVal = cls.kind === "needs_review" ? null : cls.height;
+    const durationVal = cls.kind === "needs_review" ? null : cls.durationMs;
     const changed = review || nowBillable || cls.modifiedTime !== entry.driveModifiedTime ||
       cls.mime !== entry.mime || cls.name !== entry.fileName || cls.bytes !== entry.bytes ||
-      cls.width !== entry.width || cls.height !== entry.height || cls.durationMs !== entry.durationMs;
+      widthVal !== entry.width || heightVal !== entry.height || durationVal !== entry.durationMs;
     if (!changed) {
       attempt();
       continue;
@@ -750,8 +885,8 @@ async function repollPendingRows(
     writes.push(
       d.all<{ id: number }>(sql.raw(`UPDATE ledger_entries SET
         file_name='${esc(cls.name)}', mime='${esc(cls.mime)}', bytes=${cls.bytes ?? "NULL"},
-        width=${review ? "NULL" : cls.width ?? "NULL"}, height=${review ? "NULL" : cls.height ?? "NULL"},
-        duration_ms=${review ? "NULL" : cls.durationMs ?? "NULL"},
+        width=${widthVal ?? "NULL"}, height=${heightVal ?? "NULL"},
+        duration_ms=${durationVal ?? "NULL"},
         drive_modified_time='${esc(cls.modifiedTime)}', pending_metadata=${!review && !nowBillable ? 1 : 0},
         needs_review=${review ? 1 : 0}, metadata_polled_at='${nowIso}',
         metered_at='${nowBillable ? nowIso : esc(entry.meteredAt)}'
@@ -759,6 +894,9 @@ async function repollPendingRows(
       auditInsert(d, deps.actorId, "ledger.change", "ledger_entry", entry.id, {
         driveFileId: entry.driveFileId, pendingToNeedsReview: review,
         becameBillable: nowBillable, meteredAtRefreshed: nowBillable,
+        ...(resolvedViaHeaderProbe ? { resolvedViaHeaderProbe: true } : {}),
+        ...(headerProbeFailed ? { headerProbeFailed: true } : {}),
+        ...(promotedOnHoldExpiry ? { holdExpired: true } : {}),
       }, true),
     );
   }
@@ -1087,18 +1225,13 @@ export interface CronCandidate {
  * Priority order (design D5), ties broken oldest-first (updated_at ASC):
  *   1. expired_lease — running work with an expired OR released lease;
  *   2. first_pass — an idle source that never completed a pass: walk it;
- *   3. held — idle, pending > 0, completed pass within the 7-day poll
- *      window: poll metadata. Deliberately NOT conditioned on quote state,
- *      so a source already priced at hold expiry keeps resolving its late
- *      rows (the follow-on-bill hole);
- *   4. needs_new_price — idle, billable > 0, no ACTIVE quote (draft or issued),
- *      and either no pending rows OR the polling window has ended. Latest non-void
+ *   3. held — idle, completed pass, and pending_metadata > 0: poll metadata
+ *      (resolving images via Range header probe and promoting expired videos
+ *      to needs_review, guaranteeing finite termination without partial quotes);
+ *   4. needs_new_price — idle, billable > 0, no pending_metadata, no
+ *      needs_review, no ACTIVE quote (draft or issued). Latest non-void
  *      quote is stale, paid-and-unsettled, or absent, and any issue is at/older
- *      than the 24h cooldown. Finish outstanding pricing with zero Drive calls;
- *      the polling cutoff stops Drive, not a suppressed replacement.
- * The cooldown comparison is `<=`: at the exact boundary the claim must
- * win — `>=` would make the boundary tick claimable-but-suppressed (a
- * wasted no-op), since reason 4 already selected the source.
+ *      than the 24h cooldown. Finish outstanding pricing with zero Drive calls.
  */
 export async function pickCronCandidate(
   d1: D1Database,
@@ -1122,7 +1255,7 @@ export async function pickCronCandidate(
          FROM links l
          WHERE l.type = 'source' AND l.url LIKE 'https://drive.google.com/%'
            AND (l.status IS NULL OR l.status != 'cancelled')
-           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at > ?
+           AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NOT NULL
            AND EXISTS (SELECT 1 FROM ledger_entries le
                        WHERE le.source_link_id = l.id AND le.pending_metadata = 1)
          UNION ALL
@@ -1132,8 +1265,8 @@ export async function pickCronCandidate(
            AND (l.status IS NULL OR l.status != 'cancelled')
            AND l.inspection_state = 'idle' AND l.last_completed_inspection_at IS NOT NULL
            AND l.billing_ok = 0
-           AND (l.last_completed_inspection_at <= ? OR NOT EXISTS (SELECT 1 FROM ledger_entries le
-                           WHERE le.source_link_id = l.id AND le.pending_metadata = 1))
+           AND NOT EXISTS (SELECT 1 FROM ledger_entries le
+                           WHERE le.source_link_id = l.id AND (le.pending_metadata = 1 OR le.needs_review = 1))
            AND EXISTS (SELECT 1 FROM ledger_entries le
                        WHERE le.source_link_id = l.id AND le.pending_metadata = 0
                          AND le.needs_review = 0 AND le.excluded = 0)
@@ -1153,8 +1286,6 @@ export async function pickCronCandidate(
     )
     .bind(
       nowIso,
-      stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS),
-      stampHoursBefore(nowMs, QUOTATION_POLL_WINDOW_HOURS),
       stampHoursBefore(nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
     )
     .first<{ id: number; reason: CronClaimReason }>();

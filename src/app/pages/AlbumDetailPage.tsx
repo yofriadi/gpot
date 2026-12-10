@@ -1,14 +1,18 @@
 import { ILLUSTRATION_BACKGROUNDS, ILLUSTRATION_SHAPES, seededRandom } from "../lib/illustration";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import type { Album } from "../api";
-import { api } from "../api";
+import { IconChevronDown, IconClock, IconDownload, IconShieldCheck } from "@tabler/icons-react";
+import type { Album, SeparateBackupPreview } from "../api";
+import { ApiError, api } from "../api";
+import type { AlbumDownloadNotice, AlbumPaymentReturn } from "../routes/albums.$id";
 import { readAlbums, writeAlbums } from "../albums-cache";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
 import { useI18n } from "../i18n";
 import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
-import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Dialog, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import { ErrorState, LoadingState } from "@/components/ui/state-view";
 import { fullDateLabel } from "@/components/ui/sticky-month-header";
@@ -27,7 +31,15 @@ import { fullDateLabel } from "@/components/ui/sticky-month-header";
  * what would animate. The album is selected by numeric id: a non-numeric,
  * unknown, or foreign-owned id renders not-found without revealing existence.
  */
-export function AlbumDetailPage({ id }: { id: string }) {
+export function AlbumDetailPage({
+  id,
+  paymentReturn,
+  downloadNotice,
+}: {
+  id: string;
+  paymentReturn?: AlbumPaymentReturn;
+  downloadNotice?: AlbumDownloadNotice;
+}) {
   const { t } = useI18n();
   // See `albums-cache.ts`: the cache is navigation continuity, not a source of
   // truth, and the fetch below still runs as a background revalidation.
@@ -87,9 +99,23 @@ export function AlbumDetailPage({ id }: { id: string }) {
     void load();
   }, [load]);
 
-  // The submission kick can quote a folder seconds after the POST; without
-  // this the new price waits for a reload. See `use-album-revalidation.ts`.
-  useAlbumRevalidation(albums, silentReload);
+  // Strict decimal ids only — Number("1e3")/Number(" 12 ") would otherwise
+  // pass; any non-conforming id is rejected without waiting for data.
+  const numericId = /^\d+$/.test(id) ? Number(id) : NaN;
+
+  // Keep polling while returning from a completed SumoPod checkout and the
+  // webhook has not flipped the album out of `awaiting_payment` yet.
+  const currentAlbum = Number.isInteger(numericId) && numericId > 0
+    ? albums?.find((a) => a.id === numericId)
+    : undefined;
+  const awaitingPaymentConfirmation =
+    (paymentReturn === "success" && currentAlbum?.status === "awaiting_payment") ||
+    (paymentReturn === "separate_backup_success" &&
+      currentAlbum?.separateBackup?.status === "available");
+
+  // The submission kick can quote a folder seconds after the POST, and a
+  // SumoPod webhook can land seconds after return; see `use-album-revalidation.ts`.
+  useAlbumRevalidation(albums, silentReload, awaitingPaymentConfirmation);
 
   // The single place the cache is written: an effect, so it runs only after
   // commit and only on the client. Never inside a state updater, which can run
@@ -98,9 +124,6 @@ export function AlbumDetailPage({ id }: { id: string }) {
     if (albums !== null) writeAlbums(albums);
   }, [albums]);
 
-  // Strict decimal ids only — Number("1e3")/Number(" 12 ") would otherwise
-  // pass; any non-conforming id is rejected without waiting for data.
-  const numericId = /^\d+$/.test(id) ? Number(id) : NaN;
   if (!Number.isInteger(numericId) || numericId <= 0) return <NotFoundView />;
 
   const retry = () => void load();
@@ -150,7 +173,14 @@ export function AlbumDetailPage({ id }: { id: string }) {
     return <NotFoundView />;
   }
 
-  return <AlbumDetailView album={album} />;
+  return (
+    <AlbumDetailView
+      album={album}
+      paymentReturn={paymentReturn}
+      downloadNotice={downloadNotice}
+      onChanged={silentReload}
+    />
+  );
 }
 
 /**
@@ -260,21 +290,48 @@ function BreakdownRow({ label, charge }: { label: string; charge?: number }) {
   );
 }
 
+function PriceBreakdownSkeleton() {
+  const rows = [
+    { label: "w-36", charge: "w-20" },
+    { label: "w-44", charge: "w-16" },
+    { label: "w-28", charge: "w-20" },
+  ];
+  return (
+    <div aria-hidden="true" className="divide-y divide-border/40">
+      {rows.map((row, i) => (
+        <div key={i} className="flex items-center justify-between gap-4 py-2">
+          <span className={cn("animate-pulse h-4 rounded-md bg-muted", row.label)} />
+          <span className={cn("animate-pulse h-4 rounded-md bg-muted", row.charge)} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
 /**
  * Price breakdown from the latest issued quote's frozen item breakdown (the
  * same data the admin panel shows), in the independently scrollable region.
  * States: v2 → per-tier counts + charges; v1 → tier counts with a honesty
  * caption; no breakdown → quote-total counts with the same caption; no issued
- * quote → the not-quoted-yet state only. The flat fixed-fee/items/bytes
- * component split is never shown.
+ * quote → actionable notices for `attention_needed` / `nothing_to_bill`, or a
+ * skeleton while inspection/quoting is in progress (status lives on the action button).
  */
 function PriceBreakdown({ album }: { album: Album }) {
   const { t } = useI18n();
 
   if (!album.stats) {
-    return (
-      <p className="text-sm text-muted-foreground">{t.portal.detail.notQuotedYet}</p>
-    );
+    const progress = album.quoteProgress;
+    if (progress?.stage === "nothing_to_bill") {
+      return (
+        <p className="text-sm text-muted-foreground">{t.portal.detail.notQuotedNothingToBill}</p>
+      );
+    }
+    if (progress?.stage === "attention_needed") {
+      return (
+        <p className="text-sm text-destructive">{t.portal.detail.notQuotedAttentionNeeded}</p>
+      );
+    }
+    return <PriceBreakdownSkeleton />;
   }
 
   const detail = album.breakdown;
@@ -357,7 +414,7 @@ function PriceBreakdown({ album }: { album: Album }) {
 
 type AlbumAction =
   | { kind: "open"; url: string }
-  | { kind: "pay" }
+  | { kind: "pay"; payable: boolean }
   | { kind: "cancelled" }
   | { kind: "progress"; status: "preparing_quote" | "backing_up" };
 
@@ -365,7 +422,8 @@ type AlbumAction =
  * The action button encodes the album status (no separate status text).
  * Keys off share presence, billing settlement, and cancellation:
  *  - cancelled → disabled (cancelled albums expose no share URLs)
- *  - payment due → "Pay" — regardless of share delivery
+ *  - payment due → "Pay" (initiates SumoPod checkout when `canPay` is true,
+ *    or disabled "Updating quote…" while a stale quote awaits re-pricing)
  *  - share delivered (completed, or delivered-but-not-quoted) → open Google
  *    Photos at the primary (latest) share URL
  *  - preparing_quote → non-link "Checking & preparing quote…" progress state
@@ -373,7 +431,7 @@ type AlbumAction =
  */
 function albumAction(album: Album): AlbumAction {
   if (album.status === "cancelled") return { kind: "cancelled" };
-  if (album.status === "awaiting_payment") return { kind: "pay" };
+  if (album.status === "awaiting_payment") return { kind: "pay", payable: album.canPay };
   if (album.shareLinks.length > 0) return { kind: "open", url: album.shareLinks[0].url };
   return {
     kind: "progress",
@@ -384,9 +442,32 @@ function albumAction(album: Album): AlbumAction {
 const PILL =
   "inline-flex h-14 items-center justify-center rounded-full px-8 font-heading text-base font-medium";
 
-function AlbumActionButton({ album }: { album: Album }) {
+function AlbumActionButton({
+  album,
+  paymentReturn,
+  onPayError,
+}: {
+  album: Album;
+  paymentReturn?: AlbumPaymentReturn;
+  onPayError: (message: string | null) => void;
+}) {
   const { t } = useI18n();
+  const [paying, setPaying] = useState(false);
   const action = albumAction(album);
+
+  async function startPayment() {
+    if (paying) return;
+    setPaying(true);
+    onPayError(null);
+    try {
+      const res = await api.createPayment(album.id);
+      window.location.assign(res.paymentUrl);
+    } catch (err) {
+      onPayError(err instanceof ApiError ? err.message : t.portal.detail.paymentStartError);
+      setPaying(false);
+    }
+  }
+
   switch (action.kind) {
     case "open":
       return (
@@ -416,14 +497,35 @@ function AlbumActionButton({ album }: { album: Album }) {
         </a>
       );
     case "pay":
-      // Open Question #1, resolved for v1 (task 5.6): the Pay button renders
-      // the owed state but performs no action — there is no customer payment
-      // flow (payments are admin-recorded; the customer settles with the
-      // admin directly). A destination (contact link, instructions sheet, …)
-      // is backlog.
+      if (!action.payable) {
+        return (
+          <Button
+            disabled
+            aria-live="polite"
+            className={cn(PILL, "bg-tertiary-container text-on-tertiary-container")}
+          >
+            <span className="animate-pulse">{t.portal.detail.actionUpdatingQuote}</span>
+          </Button>
+        );
+      }
+      if (paymentReturn === "success") {
+        return (
+          <Button
+            disabled
+            aria-live="polite"
+            className={cn(PILL, "bg-tertiary-container text-on-tertiary-container")}
+          >
+            <span className="animate-pulse">{t.portal.detail.actionConfirmingPayment}</span>
+          </Button>
+        );
+      }
       return (
-        <Button className={cn(PILL, "bg-primary text-primary-foreground shadow-lg")}>
-          {t.portal.detail.actionPay}
+        <Button
+          disabled={paying}
+          onClick={() => void startPayment()}
+          className={cn(PILL, "bg-primary text-primary-foreground shadow-lg")}
+        >
+          {paying ? t.portal.detail.actionPaying : t.portal.detail.actionPay}
         </Button>
       );
     case "cancelled":
@@ -433,6 +535,26 @@ function AlbumActionButton({ album }: { album: Album }) {
         </Button>
       );
     case "progress":
+      if (
+        action.status === "preparing_quote" &&
+        album.quoteProgress?.stage === "attention_needed"
+      ) {
+        return (
+          <Button disabled className={cn(PILL, "bg-muted text-muted-foreground")}>
+            {t.portal.detail.actionAttentionNeeded}
+          </Button>
+        );
+      }
+      if (
+        action.status === "preparing_quote" &&
+        album.quoteProgress?.stage === "nothing_to_bill"
+      ) {
+        return (
+          <Button disabled className={cn(PILL, "bg-muted text-muted-foreground")}>
+            {t.portal.detail.actionNothingToBill}
+          </Button>
+        );
+      }
       return (
         <Button
           disabled
@@ -448,7 +570,15 @@ function AlbumActionButton({ album }: { album: Album }) {
               the muted container color still convey the state. */}
           <span className="animate-pulse">
             {action.status === "preparing_quote"
-              ? t.portal.detail.actionPreparingQuote
+              ? album.quoteProgress?.stage === "scanning"
+                ? t.portal.detail.actionScanning
+                : album.quoteProgress?.stage === "holding"
+                  ? t.portal.detail.actionWaitingMetadata
+                  : album.quoteProgress?.stage === "awaiting_review"
+                    ? t.portal.detail.actionAwaitingReview
+                    : album.quoteProgress?.stage === "issue_pending"
+                      ? t.portal.detail.actionFinalizingQuote
+                      : t.portal.detail.actionPreparingQuote
               : t.portal.detail.actionBackingUp}
           </span>
         </Button>
@@ -457,11 +587,358 @@ function AlbumActionButton({ album }: { album: Album }) {
 }
 
 // ---------------------------------------------------------------------------
+// Separate backup add-on modal & ghost trigger
+// ---------------------------------------------------------------------------
+
+function formatUtcStamp(value: string | null | undefined, localeTag: string): string | null {
+  if (!value) return null;
+  const iso = /^\d{4}-\d{2}-\d{2} /.test(value) ? `${value.replace(" ", "T")}Z` : value;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? value : d.toLocaleString(localeTag);
+}
+
+function SeparateBackupModal({
+  albumId,
+  initialStatus,
+  onClose,
+  onChanged,
+}: {
+  albumId: number;
+  initialStatus?: "available" | "paid" | "completed";
+  onClose: () => void;
+  onChanged?: () => void;
+}) {
+  const { t, localeTag } = useI18n();
+  const sb = t.portal.detail.separateBackup;
+  const [preview, setPreview] = useState<SeparateBackupPreview | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [payError, setPayError] = useState<string | null>(null);
+  const [requestingDownload, setRequestingDownload] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [guaranteeOpen, setGuaranteeOpen] = useState(false);
+
+  const loadPreview = useCallback(() => {
+    setLoading(true);
+    setLoadError(null);
+    api
+      .separateBackupPreview(albumId)
+      .then((res) => {
+        setPreview(res);
+      })
+      .catch((err) => {
+        setLoadError(err instanceof ApiError ? err.message : sb.loadError);
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [albumId, sb.loadError]);
+
+  useEffect(() => {
+    loadPreview();
+  }, [loadPreview]);
+
+  async function startSeparateBackupPayment() {
+    if (paying || !preview || !preview.canPay) return;
+    setPaying(true);
+    setPayError(null);
+    try {
+      const res = await api.createSeparateBackupPayment(albumId, preview.amountIdr);
+      window.location.assign(res.paymentUrl);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        loadPreview();
+      }
+      setPayError(err instanceof ApiError ? err.message : sb.payStartError);
+      setPaying(false);
+    }
+  }
+
+  async function submitDownloadRequest() {
+    if (requestingDownload) return;
+    setRequestingDownload(true);
+    setDownloadError(null);
+    try {
+      await api.requestSeparateBackupDownload(albumId);
+      loadPreview();
+      onChanged?.();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 429)) {
+        loadPreview();
+        onChanged?.();
+      }
+      setDownloadError(err instanceof ApiError ? err.message : sb.downloadRequestError);
+    } finally {
+      setRequestingDownload(false);
+    }
+  }
+
+  const currentStatus = preview?.status ?? initialStatus ?? "available";
+  const isAdded = currentStatus === "paid" || currentStatus === "completed";
+  const modalTitle =
+    currentStatus === "completed"
+      ? sb.modalTitleCompleted
+      : currentStatus === "paid"
+        ? sb.modalTitleAdded
+        : sb.modalTitle;
+
+  const formattedPaidAt = formatUtcStamp(preview?.paidAt, localeTag);
+  const downloads = preview?.downloads ?? null;
+  const activeDownload = downloads?.activeRequest ?? null;
+  const downloadQuota = downloads?.quota ?? null;
+  const pastDownloads = (downloads?.recentRequests ?? [])
+    .filter((r) => r.id !== activeDownload?.id)
+    .slice(0, 3);
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()} className="sm:max-w-md">
+      <DialogHeader>
+        <div className="flex flex-wrap items-center gap-2 pr-8">
+          <DialogTitle>{modalTitle}</DialogTitle>
+          {preview?.status === "paid" && <Badge variant="secondary">{sb.badgePaid}</Badge>}
+        </div>
+        <DialogDescription>{sb.subtitle}</DialogDescription>
+      </DialogHeader>
+
+      {loading && (
+        <div className="space-y-2" aria-busy="true">
+          <p className="text-xs text-muted-foreground">{sb.loadingBreakdown}</p>
+          <PriceBreakdownSkeleton />
+        </div>
+      )}
+
+      {!loading && loadError && (
+        <div className="space-y-3">
+          <p role="alert" className="text-sm text-destructive">
+            {loadError}
+          </p>
+          <Button variant="outline" size="sm" onClick={loadPreview}>
+            {t.common.retry}
+          </Button>
+        </div>
+      )}
+
+      {!loading && preview && (
+        <div className="space-y-4">
+          <div className="flex items-baseline justify-between gap-4">
+            <span className="text-sm font-medium text-foreground">{sb.totalLabel}</span>
+            <span className="font-heading text-base font-semibold text-foreground">
+              {formatIdr(preview.amountIdr)}
+            </span>
+          </div>
+
+          {preview.status === "paid" && (
+            <div className="rounded-2xl border border-border/70 bg-muted/30 p-3.5 text-xs text-muted-foreground">
+              {sb.downloadArchivingWait}
+            </div>
+          )}
+
+          {preview.status === "completed" && downloadQuota && (
+            <div className="space-y-3 rounded-2xl border border-border/80 bg-card p-3.5">
+              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                {sb.downloadSectionHeading}
+              </p>
+
+              {activeDownload?.status === "ready" && activeDownload.openPath ? (
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2 text-foreground">
+                    <IconDownload className="size-4 shrink-0 text-primary" />
+                    <p className="text-xs font-semibold">{sb.downloadReadyTitle}</p>
+                  </div>
+                  {activeDownload.expiresAt && (
+                    <p className="text-xs text-muted-foreground">
+                      {sb.downloadExpiresAt(
+                        formatUtcStamp(activeDownload.expiresAt, localeTag) ??
+                          activeDownload.expiresAt,
+                      )}
+                    </p>
+                  )}
+                  {activeDownload.operatorNote && (
+                    <p className="rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs text-foreground/85">
+                      <span className="font-medium">{sb.downloadOperatorNoteLabel}</span>{" "}
+                      {activeDownload.operatorNote}
+                    </p>
+                  )}
+                  <div className="flex flex-col items-center gap-2 pt-1">
+                    <a
+                      href={activeDownload.openPath}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-slot="separate-backup-download-link"
+                      className={cn(
+                        buttonVariants({ size: "lg" }),
+                        "h-11 rounded-full px-7 text-sm font-medium",
+                      )}
+                    >
+                      {sb.downloadReadyButton}
+                    </a>
+                    <p className="text-center text-xs text-muted-foreground">
+                      {sb.downloadLimitSummary(downloadQuota.maxPerWindow, downloadQuota.windowDays)}
+                    </p>
+                  </div>
+                </div>
+              ) : activeDownload?.status === "requested" ? (
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-foreground">
+                    <IconClock className="size-4 shrink-0 text-amber-600 dark:text-amber-500" />
+                    <p className="text-xs font-semibold">{sb.downloadPendingTitle}</p>
+                  </div>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {sb.downloadPendingBody}
+                  </p>
+                  <p className="text-[11px] text-muted-foreground/80">
+                    {sb.downloadRequestedOn(
+                      formatUtcStamp(activeDownload.createdAt, localeTag) ??
+                        activeDownload.createdAt,
+                    )}
+                  </p>
+                </div>
+              ) : downloadQuota.canRequest ? (
+                <div className="space-y-2.5">
+                  {downloadQuota.extraDownloadCredits > 0 && (
+                    <p className="text-center text-xs font-medium text-primary">
+                      {sb.downloadExtraCreditNotice(downloadQuota.extraDownloadCredits)}
+                    </p>
+                  )}
+                  {downloadError && (
+                    <p role="alert" className="text-center text-xs text-destructive">
+                      {downloadError}
+                    </p>
+                  )}
+                  <div className="flex flex-col items-center gap-2">
+                    <Button
+                      type="button"
+                      size="lg"
+                      disabled={requestingDownload}
+                      onClick={() => void submitDownloadRequest()}
+                      className="h-11 rounded-full px-7 text-sm font-medium"
+                    >
+                      {requestingDownload ? sb.downloadRequestingButton : sb.downloadRequestButton}
+                    </Button>
+                    <p className="text-center text-xs text-muted-foreground">
+                      {sb.downloadLimitSummary(downloadQuota.maxPerWindow, downloadQuota.windowDays)}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-foreground">
+                    {sb.downloadRateLimitedTitle}
+                  </p>
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {sb.downloadRateLimitedBody(
+                      downloadQuota.maxPerWindow,
+                      downloadQuota.windowDays,
+                      formatUtcStamp(downloadQuota.nextAvailableAt, localeTag),
+                    )}
+                  </p>
+                </div>
+              )}
+
+              {pastDownloads.length > 0 && (
+                <div className="border-t border-border/60 pt-2">
+                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">
+                    {sb.downloadHistoryHeading}
+                  </p>
+                  <ul className="space-y-1">
+                    {pastDownloads.map((item) => (
+                      <li
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
+                      >
+                        <span>{formatUtcStamp(item.createdAt, localeTag) ?? item.createdAt}</span>
+                        <Badge variant="outline" className="text-[10px]">
+                          {sb.downloadStatuses[item.status] ?? item.status}
+                        </Badge>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-border/70 bg-muted/40 p-3.5">
+            <button
+              type="button"
+              aria-expanded={guaranteeOpen}
+              onClick={() => setGuaranteeOpen((open) => !open)}
+              className="flex w-full items-center justify-between gap-2 text-left text-foreground"
+            >
+              <span className="flex items-center gap-2">
+                <IconShieldCheck className="size-4 shrink-0 text-primary" />
+                <span className="text-xs font-semibold">{sb.guaranteeTitle}</span>
+              </span>
+              <IconChevronDown
+                className={cn(
+                  "size-4 shrink-0 text-muted-foreground transition-transform",
+                  guaranteeOpen && "rotate-180",
+                )}
+              />
+            </button>
+            {guaranteeOpen && (
+              <div className="mt-2 space-y-1.5">
+                <p className="text-xs leading-relaxed text-foreground/85">{sb.guaranteeBody}</p>
+                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  {sb.guaranteeDisclaimer}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {payError && (
+            <p role="alert" className="text-xs text-destructive">
+              {payError}
+            </p>
+          )}
+
+          {formattedPaidAt && (
+            <p className="text-xs text-muted-foreground">{sb.paidOn(formattedPaidAt)}</p>
+          )}
+
+          {!isAdded && (
+            <div className="flex justify-end gap-2 pt-1">
+              <Button type="button" variant="outline" onClick={onClose}>
+                {t.common.cancel}
+              </Button>
+              {preview.canPay && (
+                <Button
+                  type="button"
+                  disabled={paying}
+                  onClick={() => void startSeparateBackupPayment()}
+                >
+                  {paying ? sb.payingButton : sb.payButton(formatIdr(preview.amountIdr))}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // View
 // ---------------------------------------------------------------------------
 
-function AlbumDetailView({ album }: { album: Album }) {
+function AlbumDetailView({
+  album,
+  paymentReturn,
+  downloadNotice,
+  onChanged,
+}: {
+  album: Album;
+  paymentReturn?: AlbumPaymentReturn;
+  downloadNotice?: AlbumDownloadNotice;
+  onChanged: () => void;
+}) {
   const { t, localeTag } = useI18n();
+  const sb = t.portal.detail.separateBackup;
+  const [payError, setPayError] = useState<string | null>(null);
+  const [separateBackupOpen, setSeparateBackupOpen] = useState(false);
+  const separateBackup = album.separateBackup ?? null;
   return (
     <div className="relative flex h-dvh flex-col bg-background">
       <AlbumIllustration id={album.id} />
@@ -500,22 +977,115 @@ function AlbumDetailView({ album }: { album: Album }) {
         tabIndex={0}
         aria-label={t.portal.detail.priceBreakdown}
       >
-        <p className="pb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-          {t.portal.detail.priceBreakdown}
-        </p>
+        {(album.stats ||
+          (album.quoteProgress?.stage !== "attention_needed" &&
+            album.quoteProgress?.stage !== "nothing_to_bill")) && (
+          <p className="pb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+            {t.portal.detail.priceBreakdown}
+          </p>
+        )}
         <PriceBreakdown album={album} />
+        {separateBackup && separateBackup.status !== "completed" && (
+          <div className="mt-8 flex flex-col items-center gap-1 pt-6 text-center">
+            {separateBackup.status === "available" ? (
+              paymentReturn === "separate_backup_success" ? (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="inline-flex animate-pulse items-center justify-center text-xs font-medium text-muted-foreground/75"
+                >
+                  {sb.ghostConfirming}
+                </p>
+              ) : (
+                <>
+                  <p className="max-w-xs text-xs leading-relaxed text-muted-foreground/65">
+                    {sb.safetyNote}
+                  </p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setSeparateBackupOpen(true)}
+                    className="h-auto py-1.5 text-primary hover:text-primary"
+                  >
+                    {separateBackup.pricingMode === "half_default"
+                      ? sb.ghostAddHalf
+                      : sb.ghostAddCustom}
+                  </Button>
+                  {paymentReturn === "separate_backup_cancelled" && (
+                    <p role="status" className="pt-1 text-xs text-muted-foreground/70">
+                      {sb.cancelledNote}
+                    </p>
+                  )}
+                </>
+              )
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setSeparateBackupOpen(true)}
+                className="h-auto py-1.5 text-muted-foreground/75 hover:text-foreground"
+              >
+                {sb.ghostPaid}
+              </Button>
+            )}
+          </div>
+        )}
       </ScrollRegion>
 
       {/* Safe-area bottom padding clears the home indicator now that
           `viewport-fit=cover` is set; `pt-4` keeps the previous top gap. */}
       <div className="flex shrink-0 flex-col gap-3 px-4 pt-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
-        <div className="flex justify-center px-2">
-          <AlbumActionButton album={album} />
+        {payError && (
+          <p role="alert" className="px-2 text-center text-xs text-destructive">
+            {payError}
+          </p>
+        )}
+        {!payError && paymentReturn === "cancelled" && album.status === "awaiting_payment" && (
+          <p role="status" className="px-2 text-center text-xs text-muted-foreground">
+            {t.portal.detail.paymentCancelledNote}
+          </p>
+        )}
+        {downloadNotice === "expired" && separateBackup?.status === "completed" && (
+          <p role="status" className="px-2 text-center text-xs text-muted-foreground">
+            {sb.downloadExpiredNotice}
+          </p>
+        )}
+        <div className="flex flex-col items-center gap-2.5 px-2">
+          {separateBackup?.status === "completed" && (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setSeparateBackupOpen(true)}
+              className="h-11 rounded-full px-6 font-heading text-sm font-medium"
+            >
+              {separateBackup.downloadStatus === "ready"
+                ? sb.actionDownloadReady
+                : separateBackup.downloadStatus === "requested"
+                  ? sb.actionDownloadRequested
+                  : sb.actionActive}
+            </Button>
+          )}
+          <AlbumActionButton
+            album={album}
+            paymentReturn={paymentReturn}
+            onPayError={setPayError}
+          />
         </div>
         <div className="flex justify-start">
           <LanguageSwitcher />
         </div>
       </div>
+
+      {separateBackupOpen && (
+        <SeparateBackupModal
+          albumId={album.id}
+          initialStatus={separateBackup?.status}
+          onClose={() => setSeparateBackupOpen(false)}
+          onChanged={onChanged}
+        />
+      )}
     </div>
   );
 }

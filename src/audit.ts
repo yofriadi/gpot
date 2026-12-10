@@ -26,9 +26,27 @@ export type AuditAction =
   | "quote.void"
   | "quote.stale"
   | "payment.record"
+  | "payment.checkout_create"
+  | "payment.webhook_unapplied"
+  | "payment.session_failed"
+  | "payment.session_expired"
   | "gate.set"
   | "gate.clear"
-  | "source.url_edit_reset";
+  | "source.url_edit_reset"
+  // separate backup add-on:
+  | "separate_backup_rate_card.create"
+  | "separate_backup.checkout_create"
+  | "separate_backup.payment_record"
+  | "separate_backup.webhook_unapplied"
+  | "separate_backup.session_failed"
+  | "separate_backup.session_expired"
+  | "separate_backup.complete"
+  | "separate_backup.download_request"
+  | "separate_backup.download_fulfill"
+  | "separate_backup.download_open"
+  | "separate_backup.download_expire"
+  | "separate_backup.download_cancel"
+  | "separate_backup.download_credit_grant";
 
 export type AuditEntityType =
   | "user"
@@ -37,7 +55,9 @@ export type AuditEntityType =
   | "ledger_entry"
   | "rate_card"
   | "quote"
-  | "payment";
+  | "payment"
+  | "separate_backup_rate_card"
+  | "separate_backup";
 
 export interface AuditSpec {
   action: AuditAction;

@@ -332,3 +332,54 @@ and delete `RESEND_API_KEY` once the rollback window closes.
   against the §7.3 counts and reconcile every difference by hand. Rolling back
   the code without the data (or the reverse) leaves rows whose `google_sub`
   bindings no longer match the deployed code path.
+
+---
+
+## 8. Online Payments (SumoPod Managed Payment)
+
+Customers can pay an active `issued` quote directly from their album detail page (`/albums/:id` → **Pay**), which calls `POST /api/me/sources/:id/pay` to create (or reuse an unexpired) SumoPod hosted QRIS payment link and redirects them to SumoPod. When payment completes, SumoPod posts a signed webhook to `POST /api/webhooks/sumopod`, which atomically settles the quote (`quotes.status = 'paid'`), inserts the `payments` row, and opens `links.billing_ok = 1`. Manual admin **Record payment** (§5) remains available as a fallback.
+
+### 8.1 Sandbox vs. Production configuration
+
+| Variable | Local / Sandbox (`.dev.vars`) | Production (`wrangler secret put`) |
+| --- | --- | --- |
+| `SUMOPOD_PAY_API_BASE_URL` | `https://api-pay-sandbox.sumopod.com` | Omit (defaults to `https://api-pay.sumopod.com`) |
+| `SUMOPOD_PAY_API_KEY` | Sandbox API key from SumoPod Managed Payment | Live API key |
+| `SUMOPOD_WEBHOOK_SECRET` | Sandbox `whsec_...` from Settings tab | Live `whsec_...` |
+| `SUMOPOD_WEBHOOK_TOKEN` | Optional `whtok_...` from Settings tab | Optional live `whtok_...` |
+| `SUMOPOD_PAY_METHOD` | Optional (`qris` or `QRIS_INSTANT`; omit for default) | Optional |
+
+At least one of `SUMOPOD_WEBHOOK_SECRET` or `SUMOPOD_WEBHOOK_TOKEN` must be set — `POST /api/webhooks/sumopod` fails closed (`503`) if neither is configured. When both are set, both are verified on every request.
+
+### 8.2 Webhook setup
+
+In **SumoPod → Managed Payment → Settings**:
+
+1. Set the Webhook URL to `https://gpot.web.id/api/webhooks/sumopod` (or your tunnel URL during sandbox testing).
+2. Copy the Signing Secret (`whsec_...`) into `SUMOPOD_WEBHOOK_SECRET` (and optionally the Webhook Token `whtok_...` into `SUMOPOD_WEBHOOK_TOKEN`).
+3. Click **Send Test Event** (`payment.test`) — the endpoint verifies the signature/token and responds `200 { "ok": true, "outcome": "test" }`.
+
+### 8.3 Unapplied online payments (`completed_unapplied`)
+
+If a customer completes an older payment link after its quote became `stale` (ledger grew) or was already settled manually, the webhook preserves gpot's strict billing invariants: it does **not** open `billing_ok`, marks the `payment_sessions` row `completed_unapplied`, writes a `payment.webhook_unapplied` audit row, and surfaces an amber warning in the admin Billing panel for operator reconciliation.
+
+---
+
+## 9. Separate Backup Downloads & Rate Limits
+
+Once a customer's separate backup order is marked **Archived** (`separate_backup_orders.status = 'completed'`), customers can trigger a download request from the album's Separate Backup modal (`POST /api/me/sources/:id/separate-backup/downloads`).
+
+### 9.1 Trigger limitations (code defaults + per-order override)
+
+- **Single active request**: At most one `requested` or unexpired `ready` download can exist per separate backup order (enforced by SQL guard and the `separate_backup_download_requests_one_active` partial unique index).
+- **Rolling window**: **1 download request per 30 days** (`SEPARATE_BACKUP_DOWNLOAD_WINDOW_DAYS = 30`, `SEPARATE_BACKUP_DOWNLOAD_MAX_PER_WINDOW = 1`).
+- **Cancelled requests**: Requests cancelled by an operator (`cancelled`) do not consume rolling quota (and automatically refund a bonus credit if one was used).
+- **Per-order override credits**: Operators can click **Grant +1 download** in the album's Billing panel (`POST /api/billing/separate-backup/:orderId/download-credits`) to allow an immediate extra request without altering the 30-day rolling reset timer.
+
+### 9.2 Operator fulfillment workflow
+
+1. Pending customer download requests appear globally in an amber queue banner at the top of the Admin **Links** tab (`GET /api/billing/separate-backup/downloads`) and as a `download requested` badge on the album row.
+2. Restore/upload the compressed archive to a temporary HTTPS location (e.g., Google Drive, Backblaze B2, R2, or temporary file share).
+3. Click **Fulfill** → enter the temporary `https://` download URL, choose an expiry (`1–30` days, default `7`), and optionally add a note for the customer (such as archive password or multi-part instructions).
+4. Customers open the link via `GET /api/me/sources/:id/separate-backup/downloads/:requestId/open`, which validates live expiry, records `download_count` and `last_downloaded_at`, writes a `separate_backup.download_open` audit row, and issues a `302` redirect with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+5. Operators can update the link/expiry, revoke an active link early (**Revoke link**), or cancel a pending request (**Cancel request**) from the same panel.

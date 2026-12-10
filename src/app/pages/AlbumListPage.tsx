@@ -109,7 +109,17 @@ function AlbumCard({
       )}
       <div className="mt-auto flex items-end justify-between gap-2 pt-1">
         {/* Unquoted albums show no counts and no price. */}
-        {album.stats && <p className="text-xs opacity-75">{formatStats(album.stats, t)}</p>}
+        {album.stats ? (
+          <p className="text-xs opacity-75">{formatStats(album.stats, t)}</p>
+        ) : album.status === "preparing_quote" &&
+          album.quoteProgress &&
+          album.quoteProgress.stage !== "queued" &&
+          album.quoteProgress.stage !== "nothing_to_bill" &&
+          t.portal.listStage?.[album.quoteProgress.stage] ? (
+          <p className="text-xs opacity-75">
+            {t.portal.listStage[album.quoteProgress.stage]}
+          </p>
+        ) : null}
         <p className="ml-auto text-xs font-medium whitespace-nowrap">
           {t.portal.statuses[album.status]}
         </p>
@@ -270,7 +280,7 @@ export function AlbumListPage() {
  * title, description. The owner is the session customer (server-derived);
  * inline validation errors keep the sheet open.
  */
-function SubmitSheet({
+export function SubmitSheet({
   open,
   onOpenChange,
   onCreated,
@@ -324,6 +334,9 @@ function SubmitSheet({
           {t.portal.submit.heading}
         </h2>
         <p className="text-sm text-muted-foreground">{t.portal.submit.description}</p>
+        <p className="rounded-lg bg-muted/60 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
+          {t.portal.submit.fileNotice}
+        </p>
         <TextField
           label={t.portal.submit.driveLinkLabel}
           id="submit-url"

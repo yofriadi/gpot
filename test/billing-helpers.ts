@@ -11,6 +11,8 @@ import type { InspectionDeps } from "../src/billing/inspection";
 
 export interface FixtureFile extends DriveFileMeta {
   trashed?: boolean;
+  /** Optional raw leading bytes served by `FakeDrive.getFileHeaderRange`. */
+  headerBytes?: Uint8Array;
 }
 
 export const photo = (
@@ -44,6 +46,21 @@ export const video = (
   size: String(bytes),
   modifiedTime,
   videoMediaMetadata: { durationMillis: String(durationMs), width, height },
+});
+
+/** Photo/RAW whose imageMediaMetadata Drive omitted. */
+export const photoPending = (
+  id: string,
+  name: string,
+  modifiedTime: string,
+  opts: { mimeType?: string; bytes?: number; headerBytes?: Uint8Array } = {},
+): FixtureFile => ({
+  id,
+  name,
+  mimeType: opts.mimeType ?? "image/jpeg",
+  size: String(opts.bytes ?? 2_000_000),
+  modifiedTime,
+  headerBytes: opts.headerBytes,
 });
 
 /** Video whose metadata Drive has not populated yet (documented lag). */
@@ -160,6 +177,15 @@ export class FakeDrive implements DriveClient {
     const file = this.lookup(fileId);
     if (!file) throw new DriveApiError("permission", 404, `File not found: ${fileId}`);
     return file;
+  }
+
+  async getFileHeaderRange(fileId: string, maxBytes: number, startByte = 0): Promise<Uint8Array | null> {
+    this.getCalls += 1;
+    this.maybeFail();
+    const file = this.lookup(fileId);
+    if (!file) throw new DriveApiError("permission", 404, `File not found: ${fileId}`);
+    if (!file.headerBytes || startByte >= file.headerBytes.length) return null;
+    return file.headerBytes.subarray(startByte, Math.min(file.headerBytes.length, startByte + maxBytes));
   }
 }
 

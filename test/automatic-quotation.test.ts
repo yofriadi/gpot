@@ -6,7 +6,7 @@ import { bytesChargeIdr, parseItemBreakdown } from "../src/billing/pricing";
 import { DriveApiError, type DriveClient } from "../src/billing/drive";
 import { OAuthTokenRejected } from "../src/billing/oauth";
 import { stamp } from "../src/billing/time";
-import { FakeDrive, T0, DAY, iso, photo, video, videoPending, doc, createCustomer, createSource, makeDeps, adminActor, firstRow, allRows } from "./billing-helpers";
+import { FakeDrive, T0, DAY, iso, photo, photoPending, video, videoPending, doc, createCustomer, createSource, makeDeps, adminActor, firstRow, allRows } from "./billing-helpers";
 
 const HOUR = DAY / 24;
 const modified = "2026-07-01T00:00:00.000Z";
@@ -73,7 +73,9 @@ describe("automatic quotation lifecycle", () => {
       photo("p2", "b.jpg", 10001, 5000, modified, 2_000_000),
       photo("p3", "c.jpg", 2000, 1500, modified, 1_000_000),
       video("v1", "v.mp4", 1080, 2400, 95_000, modified, 3_000_000),
-      doc("doc", "needs review", modified),
+      // OS junk and non-media files are ignored and do not block all-or-nothing auto-issue.
+      { id: "junk", name: ".DS_Store", mimeType: "application/octet-stream", size: "6148", modifiedTime: modified },
+      doc("doc", "notes.gdoc", modified),
     ]);
     const [q] = await quotes(id);
     expect(q).toMatchObject({ status: "issued", photo_count: 3, video_count: 1, bytes: 7_000_000, amount_idr: 121, fixed_fee_idr: 0, items_idr: 79, bytes_idr: 42, rate_card_version: 4, issued_at: stamp(T0) });
@@ -121,17 +123,18 @@ describe("automatic quotation lifecycle", () => {
     expect((await quotes(id))[1].photo_count).toBe(2);
   });
 
-  it("8.3 hold expiry is reached by cron polling and records the unresolved subset warning", async () => {
+  it("8.3 hold expiry promotes unresolved videos to needs_review instead of issuing a partial quote", async () => {
     const { id } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "slow.mp4", modified)]);
     expect(await quotes(id)).toEqual([]);
     expect((await sourceBillingPanel(env.DB, id)).quotation).toMatchObject({ state: "holding", holdBound: iso(T0 + DAY) });
     await tick(id, T0 + DAY, "held");
-    const [q] = await quotes(id);
-    expect(q).toMatchObject({ status: "issued", photo_count: 1, video_count: 0 });
-    expect((await sourceBillingPanel(env.DB, id)).quotation).toMatchObject({ state: "issued", unresolvedAtIssue: 1 });
-    expect(JSON.parse((await audits(id, "quote.issue"))[0].detail).trigger).toBe("hold_expiry");
-    await tick(id, T0 + 2 * DAY, "held");
-    expect(await quotes(id)).toEqual([q]);
+    // All-or-nothing: no partial quote issued; unresolved video moves to admin review.
+    expect(await quotes(id)).toEqual([]);
+    expect((await entries(id)).find((e) => e.drive_file_id === "v")).toMatchObject({
+      pending_metadata: 0, needs_review: 1, metered_at: stamp(T0),
+    });
+    expect((await sourceBillingPanel(env.DB, id)).quotation).toMatchObject({ state: "awaiting_review", holdBound: null });
+    expect(await pickCronCandidate(env.DB, T0 + 2 * DAY)).toBeNull();
   });
 
   it("8.4 two consecutive no-change passes never reprice a payable quote", async () => {
@@ -163,40 +166,30 @@ describe("automatic quotation lifecycle", () => {
     expect((await quotes(id))[0].amount_idr).toBe(old.amount_idr);
   });
 
-  it("8.7 late metadata reprices through polls, then drains into zero-Drive reissue", async () => {
+  it("8.7 pending videos hold until ALL resolve, then issue ONE complete quote in 1 go", async () => {
     const { id, root } = await source([photo("p", "p.jpg", 100, 100, modified), ...["a", "b", "c"].map((v) => videoPending(v, `${v}.mp4`, modified))]);
-    await tick(id, T0 + DAY, "held");
-    const [original] = await quotes(id);
     const resolve = (name: string) => {
       const files = drive.folders.get(root)!;
       files[files.findIndex((f) => f.id === name)] = video(name, `${name}.mp4`, 720, 480, 60_000, modified);
     };
     resolve("a");
-    await tick(id, T0 + DAY + HOUR, "held");
-    expect((await quotes(id))[0].status).toBe("stale");
-    expect(await quotes(id)).toHaveLength(1);
-    await tick(id, T0 + 2 * DAY, "held"); // still pending, follow-on issue via poll
-    expect((await quotes(id))[1]).toMatchObject({ status: "issued", video_count: 1 });
+    await tick(id, T0 + HOUR, "held");
+    expect(await quotes(id)).toEqual([]); // still waiting on b and c
     resolve("b"); resolve("c");
-    await tick(id, T0 + 2 * DAY + HOUR, "held");
+    await tick(id, T0 + 2 * HOUR, "held");
     expect((await entries(id)).every((e) => !e.pending_metadata)).toBe(true);
-    expect((await quotes(id))[1].status).toBe("stale");
-    const calls = [drive.listCalls, drive.getCalls];
-    await tick(id, T0 + 3 * DAY, "needs_new_price");
-    expect([drive.listCalls, drive.getCalls]).toEqual(calls);
-    expect((await quotes(id))[2]).toMatchObject({ status: "issued", video_count: 3 });
-    expect((await quotes(id))[0].amount_idr).toBe(original.amount_idr);
+    expect(await quotes(id)).toHaveLength(1);
+    expect((await quotes(id))[0]).toMatchObject({ status: "issued", photo_count: 1, video_count: 3 });
+    expect(JSON.parse((await audits(id, "quote.issue"))[0].detail).trigger).toBe("pending_drain");
+    expect(await pickCronCandidate(env.DB, T0 + 3 * HOUR)).toBeNull();
   });
 
-  it.each(["inspect", "poll"] as const)("8.16 %s invalidates and replaces an old issued amount in one invocation", async (mode) => {
-    const { id, root } = await source(mode === "poll" ? [photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)] : undefined);
-    if (mode === "poll") await tick(id, T0 + DAY, "held");
+  it("8.16 inspect invalidates and replaces an old issued amount in one invocation", async () => {
+    const { id, root } = await source();
     const [old] = await quotes(id);
     const now = T0 + 3 * DAY;
-    if (mode === "poll") drive.folders.get(root)![1] = video("v", "v.mp4", 720, 480, 60_000, modified);
-    else drive.folders.get(root)!.push(photo("new", "new.jpg", 100, 100, iso(now)));
-    if (mode === "poll") await tick(id, now, "held");
-    else expect((await advanceInspection(await makeDeps(drive, now), id, mode)).outcome).toBe("completed");
+    drive.folders.get(root)!.push(photo("new", "new.jpg", 100, 100, iso(now)));
+    expect((await advanceInspection(await makeDeps(drive, now), id, "inspect")).outcome).toBe("completed");
     // Superseding voids the stale row, but its same-invocation stale audit remains.
     expect((await quotes(id)).map((q) => q.status)).toEqual(["void", "issued"]);
     expect(await audits(id, "quote.stale")).toHaveLength(1);
@@ -215,8 +208,14 @@ describe("automatic quotation lifecycle", () => {
 
 describe("review invalidation and pinned rendering", () => {
   it.each(["backfill", "exclude", "no_quote"])("3.5 review %s has exactly the expected quote side effects", async (mode) => {
-    const review = { id: "review", name: "review.jpg", mimeType: "image/jpeg", size: "1000" };
-    const { id } = await source(mode === "no_quote" ? [review] : [photo("p", "p.jpg", 100, 100, modified), review]);
+    const review = { id: "review", name: "review.jpg", mimeType: "image/jpeg", modifiedTime: iso(T0 + 1000) };
+    // For backfill/exclude on an already-quoted source, start with a clean quoted
+    // source and then add the needs_review row (new passes with needs_review hold).
+    const { id, root } = await source(mode === "no_quote" ? [review] : [photo("p", "p.jpg", 100, 100, modified)]);
+    if (mode !== "no_quote") {
+      drive.folders.get(root)!.push(review);
+      await advanceInspection(await makeDeps(drive, T0 + 1000), id, "inspect");
+    }
     const entry = (await entries(id)).find((e) => e.drive_file_id === "review")!;
     const [old] = await quotes(id);
     // Same second as issue: timestamp comparison alone would miss the backfill.
@@ -383,8 +382,8 @@ describe("poll invariants, fairness, and budget", () => {
     const rows = await entries(id);
     const notAttempted = rows.filter((e) => e.metadata_polled_at === null);
     drive.folders.set(root, files.map((f) => video(f.id, f.name!, 720, 480, 60000, modified)));
-    // One pending→needs_review transition must retain its original metered_at.
-    drive.folders.get(root)![44] = doc("v44", "native", modified);
+    // One pending→needs_review transition (e.g. media losing required size) must retain its original metered_at.
+    drive.folders.get(root)![44] = { ...files[44], size: undefined };
     const result = await tick(id, T0 + 2 * HOUR, "held");
     expect(result.updated).toBeGreaterThan(0);
     const afterRows = await entries(id);
@@ -476,12 +475,12 @@ describe("additional commit-boundary regressions", () => {
     expect((await sourceRow(id))!.last_completed_inspection_at).toBe(stamp(T0));
   });
 
-  it("pending count changes retry before freezing an unresolved warning", async () => {
+  it("concurrent pending resolution to excluded retries and issues cleanly", async () => {
     const { id } = await source([photo("p", "p.jpg", 100, 100, modified), videoPending("v", "v.mp4", modified)]);
     const d1 = interceptBatches(async (phase, call) => {
-      if (phase === "after" && call === 1) await env.DB.prepare("UPDATE ledger_entries SET pending_metadata=0,needs_review=1 WHERE source_link_id=? AND pending_metadata=1").bind(id).run();
+      if (phase === "after" && call === 1) await env.DB.prepare("UPDATE ledger_entries SET pending_metadata=0,excluded=1 WHERE source_link_id=? AND pending_metadata=1").bind(id).run();
     });
-    const result = await autoIssueQuote(d1, id, { nowMs: T0 + DAY, actor, trigger: "hold_expiry" });
+    const result = await autoIssueQuote(d1, id, { nowMs: T0 + DAY, actor, trigger: "pending_drain" });
     expect(result).toMatchObject({ result: "issued", unresolvedCount: 0 });
     expect((await sourceBillingPanel(env.DB, id)).quotation.unresolvedAtIssue).toBe(0);
   });
@@ -602,5 +601,85 @@ describe("additional commit-boundary regressions", () => {
     await tick(id, T0 + 2 * HOUR, "expired_lease");
     expect(requests).toEqual([null, null]);
     expect(await firstRow("SELECT width,height,needs_review FROM ledger_entries WHERE id=?", entry.id)).toEqual({ width: 640, height: 480, needs_review: 0 });
+  });
+});
+
+describe("image header probe, trashed/404 handling, and all-or-nothing quoting", () => {
+  function minimalJpeg(width: number, height: number): Uint8Array {
+    return new Uint8Array([
+      0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08,
+      (height >> 8) & 0xff, height & 0xff,
+      (width >> 8) & 0xff, width & 0xff,
+      0x03, 0x01, 0x11, 0x00, 0xff, 0xd9,
+    ]);
+  }
+
+  it("resolves pending image/RAW dimensions via Range header probe and issues ONE complete quote", async () => {
+    const { id } = await source([
+      photo("p1", "ok.jpg", 4512, 3008, modified, 1_000_000),
+      photoPending("raw1", "DSC_5176.NEF", modified, {
+        mimeType: "image/x-nikon-nef",
+        bytes: 29_000_000,
+        headerBytes: minimalJpeg(6016, 4016),
+      }),
+    ]);
+    // First pass sees missing Drive imageMediaMetadata → holds without issuing partial quote.
+    expect(await quotes(id)).toEqual([]);
+    await tick(id, T0 + HOUR, "held");
+    // Poll probes the header, flips raw1 to billable with exact dimensions, and auto-issues 1 complete quote.
+    const row = await firstRow<{ width: number; height: number; pending_metadata: number; needs_review: number }>(
+      "SELECT width, height, pending_metadata, needs_review FROM ledger_entries WHERE source_link_id=? AND drive_file_id='raw1'",
+      id,
+    );
+    expect(row).toEqual({ width: 6016, height: 4016, pending_metadata: 0, needs_review: 0 });
+    expect(await quotes(id)).toHaveLength(1);
+    expect((await quotes(id))[0]).toMatchObject({ status: "issued", photo_count: 2 });
+    expect(await pickCronCandidate(env.DB, T0 + 2 * HOUR)).toBeNull();
+  });
+
+  it("promotes unreadable/corrupt pending images and missing (404) files to needs_review; excludes trashed files", async () => {
+    const { id, root } = await source([
+      photo("ok", "ok.jpg", 4512, 3008, modified),
+      photoPending("corrupt", "RON_5258.JPG", modified, { headerBytes: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) }),
+      photoPending("gone", "deleted.jpg", modified),
+      photoPending("trashed", "trashed.jpg", modified),
+    ]);
+    expect(await quotes(id)).toEqual([]);
+    // Simulate: `gone` removed from Drive (404), `trashed` marked trashed=true.
+    drive.folders.set(
+      root,
+      drive.folders.get(root)!
+        .filter((f) => f.id !== "gone")
+        .map((f) => (f.id === "trashed" ? { ...f, trashed: true } : f)),
+    );
+    await tick(id, T0 + HOUR, "held");
+    expect(await quotes(id)).toEqual([]); // blocked on needs_review (corrupt + gone)
+    const rows = await allRows<{ drive_file_id: string; pending_metadata: number; needs_review: number; excluded: number }>(
+      "SELECT drive_file_id, pending_metadata, needs_review, excluded FROM ledger_entries WHERE source_link_id=? ORDER BY drive_file_id",
+      id,
+    );
+    expect(rows).toEqual([
+      { drive_file_id: "corrupt", pending_metadata: 0, needs_review: 1, excluded: 0 },
+      { drive_file_id: "gone", pending_metadata: 0, needs_review: 1, excluded: 0 },
+      { drive_file_id: "ok", pending_metadata: 0, needs_review: 0, excluded: 0 },
+      { drive_file_id: "trashed", pending_metadata: 0, needs_review: 0, excluded: 1 },
+    ]);
+    expect((await sourceBillingPanel(env.DB, id)).quotation).toMatchObject({ state: "awaiting_review", holdBound: null });
+    expect(await pickCronCandidate(env.DB, T0 + 2 * HOUR)).toBeNull();
+  });
+
+  it("blocks automatic quote while needs_review entries exist, then issues once resolved", async () => {
+    const { id } = await source([
+      photo("ok", "ok.jpg", 4512, 3008, modified),
+      { id: "bad", name: "missing-size.jpg", mimeType: "image/jpeg", modifiedTime: modified },
+    ]);
+    expect(await quotes(id)).toEqual([]);
+    expect((await sourceBillingPanel(env.DB, id)).quotation.state).toBe("awaiting_review");
+    expect(await pickCronCandidate(env.DB, T0 + HOUR)).toBeNull();
+    const review = (await entries(id)).find((e) => e.drive_file_id === "bad")!;
+    await resolveLedgerEntry(env.DB, review.id, "exclude", {}, actor, T0 + HOUR);
+    await tick(id, T0 + 2 * HOUR, "needs_new_price");
+    expect(await quotes(id)).toHaveLength(1);
+    expect((await quotes(id))[0]).toMatchObject({ status: "issued", photo_count: 1 });
   });
 });

@@ -141,7 +141,7 @@ describe("Drive inspection", () => {
 
     const rows = await ledgerRows(source);
     const ids = rows.map((r) => r.drive_file_id).sort();
-    expect(ids).toEqual(["p1", "p2", "p3", "s1", "v1"]); // no sub1 folder
+    expect(ids).toEqual(["p1", "p2", "p3", "v1"]); // sub1 folder and shortcut s1 ignored
     const st = await linkState(source);
     expect(st!.inspection_state).toBe("idle");
     expect(st!.last_completed_inspection_at).toBe(stamp(T0)); // cursor = pass START
@@ -149,10 +149,16 @@ describe("Drive inspection", () => {
     expect(st!.folders_walked).toBe(2); // root + sub1
   });
 
-  it("classifies pending vs needs_review correctly", async () => {
+  it("ignores non-media files and classifies pending vs media needs_review correctly", async () => {
     drive.setRoot("rootB", [
       videoPending("vp1", "laggy.mp4", "2026-07-01T00:00:00.000Z"),
       photo("p1", "ok.jpg", 800, 600, "2026-07-01T00:00:00.000Z"),
+      {
+        id: "mr1",
+        name: "missing-size.jpg",
+        mimeType: "image/jpeg",
+        modifiedTime: "2026-07-01T00:00:00.000Z",
+      },
       doc("d1", "notes.gdoc", "2026-07-01T00:00:00.000Z"),
       shortcut("sc1", "link", "2026-07-01T00:00:00.000Z"),
     ]);
@@ -165,8 +171,9 @@ describe("Drive inspection", () => {
     expect(byId.vp1.pending_metadata).toBe(1);
     expect(byId.vp1.needs_review).toBe(0);
     expect(byId.p1.pending_metadata).toBe(0);
-    expect(byId.d1.needs_review).toBe(1);
-    expect(byId.sc1.needs_review).toBe(1);
+    expect(byId.mr1.needs_review).toBe(1);
+    expect(byId.d1).toBeUndefined();
+    expect(byId.sc1).toBeUndefined();
   });
 
   it("checkpoints mid-tree and resumes from the checkpoint", async () => {
@@ -306,7 +313,7 @@ describe("Drive inspection", () => {
     expect(rows[0].metered_at).toBe(stamp(T0 + DAY)); // became billable → refreshed
   });
 
-  it("a pending entry that re-polls as needs_review transitions (never stuck pending)", async () => {
+  it("a pending entry that re-polls as non-media is excluded (never stuck pending)", async () => {
     drive.setRoot("rootH2", [videoPending("vp2", "weird.mp4", "2026-07-01T00:00:00.000Z")]);
     const customer = await createCustomer();
     const source = await createSource(customer, "rootH2");
@@ -314,8 +321,8 @@ describe("Drive inspection", () => {
     let rows = await ledgerRows(source);
     expect(rows[0].pending_metadata).toBe(1);
 
-    // Drive now reports the same id as a non-media object — the entry must
-    // become needs_review (admin-resolvable), NOT stay pending forever.
+    // Drive now reports the same id as a non-media object — the entry is
+    // automatically excluded, NOT stuck pending or requiring manual review.
     drive.setRoot("rootH2", [
       {
         id: "vp2",
@@ -329,7 +336,8 @@ describe("Drive inspection", () => {
     expect(second.outcome).toBe("completed");
     rows = await ledgerRows(source);
     expect(rows[0].pending_metadata).toBe(0);
-    expect(rows[0].needs_review).toBe(1);
+    expect(rows[0].needs_review).toBe(0);
+    expect(rows[0].excluded).toBe(1);
   });
 
   it("changed file: billable-attribute change refreshes metered_at; flag-only does not", async () => {
@@ -564,7 +572,13 @@ describe("Quotes, payments, and the billing gate", () => {
   });
 
   it("computes exact totals from the ledger + seeded v4 rate card, excluding needs_review with warning", async () => {
-    const { source } = await inspectedSource("qC"); // p1 (12MP) + p2 (>50MP) + p3 (3MP) + v1 (2 min, ×1.5); shortcut excluded
+    const { source } = await inspectedSource("qC"); // p1 (12MP) + p2 (>50MP) + p3 (3MP) + v1 (2 min, ×1.5); shortcut ignored
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, bytes, needs_review, drive_modified_time, metered_at)
+       VALUES (?, 'r1', 'broken.jpg', 'image/jpeg', NULL, 1, '2026-07-01T00:00:00.000Z', '2026-07-01 00:00:00')`,
+    )
+      .bind(source)
+      .run();
     const { quote, warnings } = await createQuote(env.DB, source, actor(), undefined);
     expect(quote.photoCount).toBe(3);
     expect(quote.videoCount).toBe(1);
@@ -575,7 +589,7 @@ describe("Quotes, payments, and the billing gate", () => {
     expect(quote.itemsIdr).toBe(79);
     expect(quote.bytesIdr).toBe(42);
     expect(quote.rateCardVersion).toBe(4); // the v4 seed (migration 0009)
-    expect(warnings.needsReviewCount).toBe(1); // the shortcut
+    expect(warnings.needsReviewCount).toBe(1);
     expect(warnings.message).toMatch(/excluded/);
   });
 
@@ -599,8 +613,9 @@ describe("Quotes, payments, and the billing gate", () => {
 
   it("a v1-pinned draft recomputes byte-identically under the new engine", async () => {
     const { source } = await inspectedSource("qC3");
-    // Recovery fixture: free the automatic quote's active slot first.
-    await voidQuote(env.DB, (await quoteRows(source))[0].id, actor());
+    // Recovery fixture: free any automatic quote's active slot first.
+    const existing = (await quoteRows(source))[0];
+    if (existing) await voidQuote(env.DB, existing.id, actor());
     await env.DB.prepare(
       `INSERT INTO quotes (source_link_id, rate_card_version, photo_count, video_count, bytes, amount_idr, fixed_fee_idr, items_idr, bytes_idr, status)
        VALUES (?, 1, 0, 0, 0, 0, 0, 0, 0, 'draft')`,
@@ -734,7 +749,7 @@ describe("Quotes, payments, and the billing gate", () => {
     await advanceInspection(await makeDeps(drive, T0 + 2 * DAY), source, "inspect");
     st = await linkState(source);
     expect(st!.billing_ok).toBe(1); // deletion never clears the gate
-    expect((await ledgerRows(source)).length).toBe(5);
+    expect((await ledgerRows(source)).length).toBe(4);
   });
 
   it("growth while backing_up flags but never reverts status", async () => {
@@ -829,7 +844,9 @@ describe("Quotes, payments, and the billing gate", () => {
 
 describe("needs_review resolutions", () => {
   it("exclude marks non-billable and never refreshes metered_at", async () => {
-    drive.setRoot("rA", [doc("d1", "x.gdoc", "2026-07-01T00:00:00.000Z")]);
+    drive.setRoot("rA", [
+      { id: "m1", name: "missing-size.jpg", mimeType: "image/jpeg", modifiedTime: "2026-07-01T00:00:00.000Z" },
+    ]);
     const customer = await createCustomer();
     const source = await createSource(customer, "rA");
     await runToCompletion(source, T0);
@@ -844,7 +861,6 @@ describe("needs_review resolutions", () => {
 
   it("backfill is media-only and refreshes metered_at", async () => {
     drive.setRoot("rB", [
-      doc("d1", "x.gdoc", "2026-07-01T00:00:00.000Z"),
       {
         id: "wm1",
         name: "weird.jpg",
@@ -856,6 +872,13 @@ describe("needs_review resolutions", () => {
     const customer = await createCustomer();
     const source = await createSource(customer, "rB");
     await runToCompletion(source, T0);
+    // Legacy non-media needs_review row seeded directly to verify API guard.
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, needs_review, drive_modified_time, metered_at)
+       VALUES (?, 'd1', 'x.gdoc', 'application/vnd.google-apps.document', 1, '2026-07-01T00:00:00.000Z', '2026-07-01 00:00:00')`,
+    )
+      .bind(source)
+      .run();
     const rows = await ledgerRows(source);
     const docEntry = rows.find((r) => r.drive_file_id === "d1")!;
     // image/heic without imageMediaMetadata → pending_metadata, not review.
@@ -867,7 +890,7 @@ describe("needs_review resolutions", () => {
       resolveLedgerEntry(env.DB, docEntry.id, "backfill", { width: 10, height: 10 }, actor(), T0),
     ).rejects.toThrow(/only.*exclude|image\/\* or video/);
 
-    // Exclude works on non-media.
+    // Exclude works on legacy non-media rows.
     await resolveLedgerEntry(env.DB, docEntry.id, "exclude", {}, actor(), T0);
     expect((await ledgerRows(source)).find((r) => r.drive_file_id === "d1")!.excluded).toBe(1);
   });

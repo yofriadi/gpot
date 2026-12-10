@@ -151,6 +151,35 @@ function GradientTile({ tone, sun, cloud }: { tone: number; sun?: boolean; cloud
   );
 }
 
+/** 3-row photo collage placeholder shared by the hero and client-side previews. */
+function AlbumMosaicGrid({ className }: { className?: string }) {
+  return (
+    <div className={cn("grid auto-rows-[3.25rem] grid-cols-4 gap-1.5 overflow-hidden", className)}>
+      <div className="col-span-2 row-span-2 overflow-hidden">
+        <GradientTile tone={0} cloud />
+      </div>
+      <div className="col-span-2 overflow-hidden">
+        <GradientTile tone={2} sun cloud />
+      </div>
+      <div className="row-span-2 overflow-hidden">
+        <GradientTile tone={1} cloud />
+      </div>
+      <div className="overflow-hidden">
+        <GradientTile tone={3} cloud />
+      </div>
+      <div className="overflow-hidden">
+        <GradientTile tone={3} cloud />
+      </div>
+      <div className="overflow-hidden">
+        <GradientTile tone={2} cloud />
+      </div>
+      <div className="overflow-hidden">
+        <GradientTile tone={0} cloud />
+      </div>
+    </div>
+  );
+}
+
 /** Section label + heading, repeated eight times below. */
 function SectionHeading({
   eyebrow,
@@ -383,29 +412,7 @@ function LandingPage() {
                   <IconCloudDownload size={19} />
                 </span>
               </div>
-              <div className="grid auto-rows-[3.25rem] grid-cols-4 gap-1.5 overflow-hidden">
-                <div className="col-span-2 row-span-2 overflow-hidden">
-                  <GradientTile tone={0} cloud />
-                </div>
-                <div className="col-span-2 overflow-hidden">
-                  <GradientTile tone={2} sun cloud />
-                </div>
-                <div className="row-span-2 overflow-hidden">
-                  <GradientTile tone={1} cloud />
-                </div>
-                <div className="overflow-hidden">
-                  <GradientTile tone={3} cloud />
-                </div>
-                <div className="overflow-hidden">
-                  <GradientTile tone={3} cloud />
-                </div>
-                <div className="overflow-hidden">
-                  <GradientTile tone={2} cloud />
-                </div>
-                <div className="overflow-hidden">
-                  <GradientTile tone={0} cloud />
-                </div>
-              </div>
+              <AlbumMosaicGrid />
 
               <div className="flex items-center justify-between gap-2 rounded-full bg-accent/60 px-3.5 py-2">
                 <span className="flex min-w-0 items-center gap-2 text-xs font-semibold text-accent-foreground">
@@ -697,6 +704,17 @@ function LandingPage() {
           </div>
         </section>
 
+        {/* ------------------------------------------------------------ Closing */}
+        <section className="animate-reveal space-y-4 rounded-4xl bg-primary p-6 text-center text-primary-foreground">
+          <h2 className="font-heading text-2xl font-extrabold tracking-tight">{l.closing.title}</h2>
+          <p className="mx-auto max-w-md text-sm opacity-90">{l.closing.subtitle}</p>
+          <div className="flex justify-center">
+            <SampleAlbumLink className="h-12 w-fit rounded-full bg-background px-7 font-heading text-base font-bold text-foreground hover:bg-background/90 active:rounded-md">
+              {l.closing.cta}
+            </SampleAlbumLink>
+          </div>
+        </section>
+
         {/* ------------------------------------------------- What the client sees */}
         <section className="space-y-3">
           <SectionHeading eyebrow={l.clientSide.eyebrow} title={l.clientSide.title}>
@@ -704,9 +722,9 @@ function LandingPage() {
           </SectionHeading>
 
           <div className="animate-reveal rounded-4xl bg-muted/50 p-4 sm:p-6 lg:p-8">
-            <div className="grid items-center gap-6 lg:grid-cols-2 lg:gap-8">
+            <div className="grid items-center gap-6 lg:grid-cols-2 lg:items-stretch lg:gap-8">
               {/* A phone screen, so it stays phone-sized on every viewport. */}
-              <div className="mx-auto w-full max-w-md space-y-3 rounded-3xl bg-card p-4 shadow-xs">
+              <div className="mx-auto flex w-full max-w-md flex-col gap-3 rounded-3xl bg-card p-4 shadow-xs lg:h-full">
                 <div className="flex items-center justify-between px-1">
                   <div>
                     <span className="block font-heading text-sm font-bold text-foreground">
@@ -723,13 +741,7 @@ function LandingPage() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 overflow-hidden rounded-2xl">
-                  {[0, 1, 2, 3].map((tone) => (
-                    <div key={tone} className="aspect-4/3 overflow-hidden rounded-xl">
-                      <GradientTile tone={tone} sun={tone === 2} />
-                    </div>
-                  ))}
-                </div>
+                <AlbumMosaicGrid className="lg:flex-1 lg:auto-rows-fr lg:grid-rows-3" />
 
                 <div className="flex items-center justify-between rounded-full bg-muted/70 px-3.5 py-2">
                   <span className="flex items-center gap-2 text-xs font-medium text-foreground">
@@ -742,7 +754,7 @@ function LandingPage() {
                 </div>
               </div>
 
-              <div className="grid gap-2.5 sm:grid-cols-3 lg:grid-cols-1 lg:gap-3">
+              <div className="grid gap-2.5 sm:grid-cols-3 lg:h-full lg:grid-cols-1 lg:gap-3">
                 {l.clientSide.features.map(({ title, body }, idx) => {
                   const Icon = CLIENT_FEATURE_ICONS[idx];
                   return (
@@ -794,6 +806,40 @@ function LandingPage() {
           </div>
         </section>
 
+        {/* -------------------------------------------------------- One more thing */}
+        <section className="animate-reveal relative overflow-hidden rounded-4xl bg-foreground p-6 text-background shadow-sm sm:p-8">
+          <div className="relative space-y-4">
+            <div className="flex items-center gap-3">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
+                <IconFileZip size={20} />
+              </span>
+              <span className="inline-flex items-center rounded-full border border-background/20 bg-background/10 px-3 py-1 font-heading text-xs font-bold tracking-wider uppercase">
+                {l.oneMoreThing.eyebrow}
+              </span>
+            </div>
+            <h2 className="max-w-2xl font-heading text-2xl font-extrabold tracking-tight sm:text-3xl">
+              {l.oneMoreThing.title}
+            </h2>
+            <p className="max-w-2xl text-sm leading-relaxed opacity-85">
+              {l.oneMoreThing.body}
+            </p>
+            <ul className="flex flex-wrap gap-2 pt-1">
+              {l.oneMoreThing.highlights.map((item, idx) => (
+                <li
+                  key={idx}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-background/15 bg-background/10 px-3 py-1 text-xs font-medium"
+                >
+                  <IconCircleCheck size={14} className="shrink-0 opacity-90" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="max-w-2xl text-[11px] leading-relaxed opacity-65">
+              {l.oneMoreThing.footnote}
+            </p>
+          </div>
+        </section>
+
         {/* ----------------------------------------------------------------- FAQ */}
         <section id="faq" className="scroll-mt-20 space-y-3">
           <SectionHeading eyebrow={l.faq.eyebrow} title={l.faq.title} />
@@ -813,17 +859,6 @@ function LandingPage() {
                 <p className="pt-2 text-xs leading-relaxed text-muted-foreground">{item.a}</p>
               </details>
             ))}
-          </div>
-        </section>
-
-        {/* ------------------------------------------------------------ Closing */}
-        <section className="animate-reveal space-y-4 rounded-4xl bg-primary p-6 text-center text-primary-foreground">
-          <h2 className="font-heading text-2xl font-extrabold tracking-tight">{l.closing.title}</h2>
-          <p className="mx-auto max-w-md text-sm opacity-90">{l.closing.subtitle}</p>
-          <div className="flex justify-center">
-            <SampleAlbumLink className="h-12 w-fit rounded-full bg-background px-7 font-heading text-base font-bold text-foreground hover:bg-background/90 active:rounded-md">
-              {l.closing.cta}
-            </SampleAlbumLink>
           </div>
         </section>
       </main>

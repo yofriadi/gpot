@@ -26,4 +26,9 @@ export const oauthUnset: Record<string, string> = {
   GOOGLE_AUTH_CLIENT_SECRET: "",
   APP_ORIGIN: "",
   DEV_MOCK_DRIVE: "",
+  SUMOPOD_PAY_API_KEY: "",
+  SUMOPOD_PAY_API_BASE_URL: "",
+  SUMOPOD_WEBHOOK_SECRET: "",
+  SUMOPOD_WEBHOOK_TOKEN: "",
+  SUMOPOD_PAY_METHOD: "",
 };

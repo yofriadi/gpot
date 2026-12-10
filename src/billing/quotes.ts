@@ -23,6 +23,7 @@ import {
 import { googleCostReference, breakevenMonths, GOOGLE_COST_LABEL } from "./google-cost";
 import { stamp, stampHoursBefore } from "./time";
 import { deriveQuotationState } from "./quotation-state";
+import { sourceSeparateBackupPanel } from "./separate-backup";
 
 export class BillingError extends Error {
   constructor(
@@ -64,6 +65,18 @@ const notFound = (m: string) => new BillingError(404, m);
  * pending row never get billed.
  */
 export const QUOTATION_HOLD_HOURS = 24;
+
+/**
+ * Computes the UTC ISO-8601 instant when the 24-hour metadata hold expires,
+ * given a SQLite UTC stamp (`YYYY-MM-DD HH:MM:SS`).
+ */
+export function holdBoundIso(lastCompletedInspectionAt: string | null): string | null {
+  if (lastCompletedInspectionAt === null) return null;
+  // "YYYY-MM-DD HH:MM:SS" is not ISO 8601 — normalize to an explicit UTC instant.
+  const ms = Date.parse(lastCompletedInspectionAt.replace(" ", "T") + "Z");
+  if (Number.isNaN(ms)) return null;
+  return new Date(ms + QUOTATION_HOLD_HOURS * 3_600_000).toISOString();
+}
 
 /**
  * At most one automatic amount per source per window. A source whose ledger
@@ -470,7 +483,7 @@ function frozenAuditDetail(price: FrozenPrice): Record<string, unknown> {
 }
 
 /** NULL revisions are legacy baseline zero; retain their timestamp safety check. */
-function quoteCoversLedgerSql(quote: string, source: string, timestamp: string): string {
+export function quoteCoversLedgerSql(quote: string, source: string, timestamp: string): string {
   return `COALESCE(${quote}.ledger_revision, 0) = ${source}.ledger_revision
     AND (${quote}.ledger_revision IS NOT NULL OR NOT EXISTS (
       SELECT 1 FROM ledger_entries le WHERE le.source_link_id=${source}.id
@@ -526,7 +539,7 @@ export function ledgerInvalidationBatch(
 // ---------------------------------------------------------------------------
 
 /** What caused an automatic issue attempt (the audit `trigger` detail). */
-export type AutoIssueTrigger = "auto" | "hold_expiry" | "cooldown_release" | "pending_drain";
+export type AutoIssueTrigger = "auto" | "hold_expiry" | "cooldown_release" | "pending_drain" | "review_complete";
 
 /**
  * Discriminated outcome of an automatic issue attempt (task 2.6). Every
@@ -537,6 +550,7 @@ export type AutoIssueTrigger = "auto" | "hold_expiry" | "cooldown_release" | "pe
 export type AutoIssueResult =
   | { result: "issued"; quoteId: number; amountIdr: number; unresolvedCount: number }
   | { result: "held"; pendingCount: number; holdBound: string }
+  | { result: "held_review"; needsReviewCount: number }
   | { result: "suppressed:cooldown" }
   | { result: "noop:empty" }
   | { result: "noop:active_quote" }
@@ -559,9 +573,13 @@ export interface AutoIssueOptions {
   onSubrequests?: (count: number) => void;
 }
 
-/** Eligibility is evaluated after invalidation and cursor advancement, in SQL. */
+/**
+ * Eligibility is evaluated after invalidation and cursor advancement, in SQL.
+ * All-or-nothing rule: automatic quotation NEVER issues a partial quote while
+ * any entry is still `pending_metadata` or `needs_review`.
+ */
 function autoIssueGuardSql(
-  holdBoundIso: string, cooldownBoundIso: string,
+  cooldownBoundIso: string,
   projection: { cursor?: string; projectInvalidation?: boolean } = {},
 ): string {
   const cursor = projection.cursor === undefined ? "l.last_completed_inspection_at" : `'${esc(projection.cursor)}'`;
@@ -571,8 +589,8 @@ function autoIssueGuardSql(
     AND NOT EXISTS (SELECT 1 FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued'
       ${projection.projectInvalidation ? `AND ${quoteCoversLedgerSql("q", "l", "COALESCE(q.issued_at, q.created_at)")}` : ""})
     AND (l.billing_ok=0 ${projection.projectInvalidation ? `OR NOT (${paidCoverageSql("l")})` : ""})
-    AND (NOT EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1)
-      OR ${cursor} <= '${holdBoundIso}')
+    AND NOT EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1)
+    AND NOT EXISTS (SELECT 1 FROM ledger_entries le WHERE le.source_link_id=l.id AND le.needs_review=1)
     AND COALESCE((SELECT MAX(q.issued_at) FROM quotes q
       WHERE q.source_link_id=l.id AND q.status != 'void'), '') <= '${cooldownBoundIso}'`;
 }
@@ -584,12 +602,10 @@ function autoIssueStatements(
   const operationId = crypto.randomUUID();
   const nowIso = stamp(opts.nowMs);
   const eligibility = autoIssueGuardSql(
-    stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS),
     stampHoursBefore(opts.nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
   );
   const guard = `${guardSql} AND EXISTS (SELECT 1 FROM links l WHERE l.id=${sourceId} AND ${eligibility})`;
-  const trigger = pendingCount > 0 ? "hold_expiry"
-    : opts.trigger === "hold_expiry" ? "pending_drain" : opts.trigger;
+  const trigger = opts.trigger === "hold_expiry" ? "pending_drain" : opts.trigger;
   return [
     ...voidPriorQuotes(d, opts.actor.id, sourceId, guard,
       `superseded by automatic issue (${trigger})`, operationId),
@@ -624,7 +640,6 @@ export async function planAutoIssue(
   // A skipped calculation is safe only while the same SQL no-op predicate still
   // holds INSIDE every completion statement; a concurrent void/payment is retried.
   const skipSql = `NOT (${autoIssueGuardSql(
-    stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS),
     stampHoursBefore(opts.nowMs, QUOTE_REISSUE_COOLDOWN_HOURS),
     { cursor: opts.completedCursor, projectInvalidation: true },
   )})`;
@@ -637,7 +652,6 @@ export async function planAutoIssue(
     CASE WHEN ${guardSql} THEN 1 ELSE 0 END AS matched,
     EXISTS (SELECT 1 FROM links WHERE id=${sourceId} AND status='cancelled') AS cancelled`)) as unknown as BatchItem<"sqlite">;
   const items = snapshot ? autoIssueStatements(d, sourceId, opts, snapshot, guardSql) : [];
-  const holdBoundIso = stampHoursBefore(opts.nowMs, QUOTATION_HOLD_HOURS);
   const label = async (insertResult: unknown): Promise<AutoIssueResult> => {
     const inserted = (insertResult as { id: number; amountIdr: number }[] | undefined)?.[0];
     if (inserted) return {
@@ -646,17 +660,18 @@ export async function planAutoIssue(
     };
     let r: {
       status: string | null; billingOk: number; cursor: string | null;
-      billable: number; pending: number; activeIssued: number;
+      billable: number; pending: number; needsReview: number; activeIssued: number;
     } | null;
     try {
       r = await d1.prepare(`SELECT l.status, l.billing_ok AS billingOk,
         l.last_completed_inspection_at AS cursor,
         (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND ${BILLABLE}) AS billable,
         (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.pending_metadata=1) AS pending,
+        (SELECT COUNT(*) FROM ledger_entries le WHERE le.source_link_id=l.id AND le.needs_review=1) AS needsReview,
         (SELECT COUNT(*) FROM quotes q WHERE q.source_link_id=l.id AND q.status='issued') AS activeIssued
         FROM links l WHERE l.id=?`).bind(sourceId).first<{
           status: string | null; billingOk: number; cursor: string | null;
-          billable: number; pending: number; activeIssued: number;
+          billable: number; pending: number; needsReview: number; activeIssued: number;
         }>();
     } catch {
       // Diagnostic-only read AFTER the issue/invalidation batch committed;
@@ -676,9 +691,12 @@ export async function planAutoIssue(
     if (r.activeIssued > 0) return { result: "noop:active_quote" };
     if (r.billingOk === 1) return { result: "noop:billing_ok" };
     if (r.cursor === null) return { result: "noop:not_inspected" };
-    if (r.pending > 0 && r.cursor > holdBoundIso) return {
+    if (r.pending > 0) return {
       result: "held", pendingCount: r.pending,
-      holdBound: new Date(Date.parse(r.cursor.replace(" ", "T") + "Z") + QUOTATION_HOLD_HOURS * 3_600_000).toISOString(),
+      holdBound: holdBoundIso(r.cursor) ?? "",
+    };
+    if (r.needsReview > 0) return {
+      result: "held_review", needsReviewCount: r.needsReview,
     };
     return { result: "suppressed:cooldown" };
   };
@@ -1173,7 +1191,9 @@ export async function createRateCardVersion(
     auditInsert(d, actor.id, "rate_card.create", "rate_card", null, parsed),
   ]);
   const rows = results[0] as (typeof rateCards.$inferSelect)[] | undefined;
-  return rows?.[0];
+  const created = rows?.[0];
+  if (!created) throw new BillingError(500, "Failed to create rate card version");
+  return created;
 }
 
 // ---------------------------------------------------------------------------
@@ -1218,7 +1238,7 @@ export async function resolveLedgerEntry(
     if ((res[0] as { id: number }[]).length !== 1) {
       throw conflict("Entry was already resolved or modified");
     }
-    return { id: entryId, resolution: "exclude" };
+    return { id: entryId, resolution: "exclude" as const, sourceLinkId: e.source_link_id };
   }
 
   if (resolution === "backfill") {
@@ -1280,7 +1300,7 @@ export async function resolveLedgerEntry(
     if ((res[0] as { id: number }[]).length !== 1) {
       throw conflict("Entry was already resolved or modified");
     }
-    return { id: entryId, resolution: "backfill" };
+    return { id: entryId, resolution: "backfill" as const, sourceLinkId: e.source_link_id };
   }
 
   throw badRequest("resolution must be 'exclude' or 'backfill'");
@@ -1376,6 +1396,31 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       recorded_by: number;
       recorded_at: string;
     }>();
+  const paymentSessionRows = await d1
+    .prepare(
+      `SELECT id, quote_id, provider, provider_payment_id, order_id, amount_idr,
+              fee_idr, net_amount_idr, payment_method, status, expires_at,
+              paid_at, settled_at, created_at
+       FROM payment_sessions
+       WHERE source_link_id = ? ORDER BY id DESC LIMIT 20`,
+    )
+    .bind(sourceId)
+    .all<{
+      id: number;
+      quote_id: number;
+      provider: string;
+      provider_payment_id: string;
+      order_id: string;
+      amount_idr: number;
+      fee_idr: number | null;
+      net_amount_idr: number | null;
+      payment_method: string | null;
+      status: string;
+      expires_at: string;
+      paid_at: string | null;
+      settled_at: string | null;
+      created_at: string;
+    }>();
   // Unresolved-entry count frozen into the reference quote's `quote.issue`
   // audit detail (the automatic path records it; recovery issues do not, so
   // null there). Diagnosis only — never a write predicate.
@@ -1397,18 +1442,8 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       }
     }
   }
-  // Hold bound: the completed-pass cursor + QUOTATION_HOLD_HOURS — the
-  // deadline after which an advance prices the billable subset as-is.
-  const holdBound =
-    source.last_completed_inspection_at !== null
-      ? new Date(
-          // "YYYY-MM-DD HH:MM:SS" is not ISO 8601 — Date.parse would treat
-          // it as LOCAL time (correct only because Workers always run UTC).
-          // Normalize to an explicit UTC instant instead.
-          Date.parse(source.last_completed_inspection_at.replace(" ", "T") + "Z") +
-            QUOTATION_HOLD_HOURS * 3_600_000,
-        ).toISOString()
-      : null;
+  // Hold bound: the completed-pass cursor + QUOTATION_HOLD_HOURS — when
+  // remaining unresolved videos graduate to admin review instead of partial-quoting.
   const quotationState = deriveQuotationState({
     sourceStatus: source.status,
     billingOk: source.billing_ok === 1,
@@ -1417,8 +1452,22 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     activeIssued: active?.status === "issued",
     latestStatus: latestNonVoid?.status ?? null,
     pending: summary.pending,
+    needsReview: summary.needs_review,
     billable: summary.billable,
   });
+  const holdBound = quotationState === "holding" ? holdBoundIso(source.last_completed_inspection_at) : null;
+  // Separate backup orders can only exist for a source with at least one paid
+  // base quote; skip the extra D1 reads entirely for never-paid sources.
+  const separateBackup = all.some((q) => q.status === "paid")
+    ? await sourceSeparateBackupPanel(d1, sourceId)
+    : {
+        activeOrder: null,
+        orders: [],
+        preview: null,
+        downloadQuota: null,
+        downloadRequests: [],
+        paymentSessions: [],
+      };
   return {
     source: {
       id: source.id,
@@ -1480,6 +1529,30 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       recordedBy: p.recorded_by,
       recordedAt: p.recorded_at,
     })),
+    paymentSessions: paymentSessionRows.results.map((s) => ({
+      id: s.id,
+      quoteId: s.quote_id,
+      provider: s.provider,
+      providerPaymentId: s.provider_payment_id,
+      orderId: s.order_id,
+      amountIdr: s.amount_idr,
+      feeIdr: s.fee_idr,
+      netAmountIdr: s.net_amount_idr,
+      paymentMethod: s.payment_method,
+      status: s.status as "pending" | "completed" | "completed_unapplied" | "failed" | "expired",
+      expiresAt: s.expires_at,
+      paidAt: s.paid_at,
+      settledAt: s.settled_at,
+      createdAt: s.created_at,
+    })),
+    separateBackup: {
+      activeOrder: separateBackup.activeOrder,
+      orders: separateBackup.orders,
+      preview: separateBackup.preview,
+      downloadQuota: separateBackup.downloadQuota,
+      downloadRequests: separateBackup.downloadRequests,
+    },
+    separateBackupPaymentSessions: separateBackup.paymentSessions,
     warnings: {
       needsReview: summary.needs_review,
       excluded: summary.excluded,

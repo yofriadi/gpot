@@ -28,6 +28,18 @@ export interface Env {
   GOOGLE_AUTH_CLIENT_ID?: string;
   /** Sign-in Web Client secret (Worker secret; never in wrangler.toml or D1). */
   GOOGLE_AUTH_CLIENT_SECRET?: string;
+  // --- SumoPod Managed Payment (Worker secrets / vars; never stored in D1) -
+  /** SumoPod API key (`X-Api-Key`). Required to create payment links. */
+  SUMOPOD_PAY_API_KEY?: string;
+  /** SumoPod API base URL. Defaults to `https://api-pay.sumopod.com`; set to
+   *  `https://api-pay-sandbox.sumopod.com` for sandbox testing. */
+  SUMOPOD_PAY_API_BASE_URL?: string;
+  /** Svix signing secret (`whsec_...`) from SumoPod Managed Payment Settings. */
+  SUMOPOD_WEBHOOK_SECRET?: string;
+  /** Optional webhook token (`whtok_...`) from SumoPod Managed Payment Settings. */
+  SUMOPOD_WEBHOOK_TOKEN?: string;
+  /** Optional default `payment_method_type_code` (e.g. `qris` or `QRIS_INSTANT`). */
+  SUMOPOD_PAY_METHOD?: string;
   /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */

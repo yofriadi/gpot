@@ -8,6 +8,7 @@ import meRoutes from "./routes/me";
 import auditRoutes from "./routes/audit";
 import billingRoutes from "./routes/billing";
 import inspectionRoutes, { cronAdvanceOne } from "./routes/inspection";
+import webhookRoutes from "./routes/webhooks";
 import { errorHandler, notFoundHandler } from "./middleware/error";
 import { sessionMiddleware } from "./middleware/session";
 import { originValidation } from "./middleware/origin";
@@ -24,6 +25,11 @@ app.use("*", sessionMiddleware());
 // verified Google login (customer self-signup). Unmounted paths under /api
 // simply 404 via `notFoundHandler`; cross-site mutations are rejected at 403 by
 // `originValidation()` below.
+
+// Server-to-server payment webhooks (SumoPod Managed Payment): authenticated
+// cryptographically via Svix HMAC-SHA256 signature and/or X-Webhook-Token
+// rather than browser CSRF origin headers. Mounted before originValidation().
+app.route("/api/webhooks", webhookRoutes);
 
 // Layer 1 against CSRF: every mutating /api request must be same-origin
 // (SameSite=Lax cookies are layer 2).

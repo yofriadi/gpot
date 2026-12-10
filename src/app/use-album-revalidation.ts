@@ -86,8 +86,9 @@ export function hasInFlightAlbums(albums: Album[] | null): boolean {
 export function useAlbumRevalidation(
   albums: Album[] | null,
   revalidate: () => Promise<boolean>,
+  extraInFlight = false,
 ): void {
-  const inFlight = hasInFlightAlbums(albums);
+  const inFlight = hasInFlightAlbums(albums) || extraInFlight;
   const [visible, setVisible] = useState(true);
   const revalidateRef = useRef(revalidate);
   const visibleRef = useRef(true);

@@ -309,7 +309,287 @@ export const payments = sqliteTable("payments", {
   index("payments_quote").on(t.quoteId, t.id),
 ]);
 
+export const PAYMENT_SESSION_STATUSES = [
+  "pending",
+  "completed",
+  "completed_unapplied",
+  "failed",
+  "expired",
+] as const;
+export type PaymentSessionStatus = (typeof PAYMENT_SESSION_STATUSES)[number];
+
+/**
+ * Online payment checkout sessions (SumoPod Managed Payment).
+ * Each row tracks one hosted payment link created for a specific issued quote.
+ * Unexpired pending sessions are reused on repeat Pay clicks; webhooks settle
+ * the quote atomically and transition the session to `completed` (or
+ * `completed_unapplied` if the quote became unpayable before settlement).
+ */
+export const paymentSessions = sqliteTable(
+  "payment_sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    quoteId: integer("quote_id")
+      .notNull()
+      .references(() => quotes.id),
+    sourceLinkId: integer("source_link_id")
+      .notNull()
+      .references(() => links.id),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => users.id),
+    provider: text("provider").notNull().default("sumopod"),
+    providerPaymentId: text("provider_payment_id").notNull(),
+    orderId: text("order_id").notNull(),
+    amountIdr: integer("amount_idr").notNull(),
+    feeIdr: integer("fee_idr"),
+    netAmountIdr: integer("net_amount_idr"),
+    paymentMethod: text("payment_method"),
+    paymentLinkUrl: text("payment_link_url").notNull(),
+    status: text("status", { enum: PAYMENT_SESSION_STATUSES }).notNull().default("pending"),
+    expiresAt: text("expires_at").notNull(),
+    paidAt: text("paid_at"),
+    settledAt: text("settled_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    check(
+      "payment_sessions_status_check",
+      sql`${t.status} IN ('pending', 'completed', 'completed_unapplied', 'failed', 'expired')`,
+    ),
+    check("payment_sessions_url_https_check", sql`${t.paymentLinkUrl} LIKE 'https://%'`),
+    uniqueIndex("payment_sessions_provider_payment_unique").on(t.provider, t.providerPaymentId),
+    uniqueIndex("payment_sessions_order_id_unique").on(t.orderId),
+    index("payment_sessions_quote_status").on(t.quoteId, t.status, t.expiresAt),
+    index("payment_sessions_source").on(t.sourceLinkId, t.id),
+  ],
+);
+
+export const SEPARATE_BACKUP_ORDER_STATUSES = [
+  "pending",
+  "paid",
+  "completed",
+  "cancelled",
+] as const;
+export type SeparateBackupOrderStatus = (typeof SEPARATE_BACKUP_ORDER_STATUSES)[number];
+
+export const SEPARATE_BACKUP_PRICING_MODES = ["half_default", "rate_card"] as const;
+export type SeparateBackupPricingMode = (typeof SEPARATE_BACKUP_PRICING_MODES)[number];
+
+/**
+ * Versioned separate backup rate card (IDR integer unit prices, 4-tier photo
+ * model + video per minute & ceiling). Append-only: when no rows exist,
+ * separate backup pricing defaults to half (50%) of the album's paid quote.
+ * Once admin saves a version, new separate backup quotes use the latest version.
+ */
+export const separateBackupRateCards = sqliteTable("separate_backup_rate_cards", {
+  version: integer("version").primaryKey({ autoIncrement: true }),
+  photoBucket1Idr: integer("photo_bucket_1_idr").notNull(),
+  photoBucket2Idr: integer("photo_bucket_2_idr").notNull(),
+  photoBucket3Idr: integer("photo_bucket_3_idr").notNull(),
+  photoBucket4Idr: integer("photo_bucket_4_idr").notNull(),
+  videoPerMinuteIdr: integer("video_per_minute_idr").notNull(),
+  videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),
+  createdBy: integer("created_by").references(() => users.id),
+  createdAt: text("created_at")
+    .notNull()
+    .default(sql`(datetime('now'))`),
+});
+
+/**
+ * Separate backup add-on orders tied to a source's paid base quote.
+ * At most one paid/completed separate backup order per (source_link_id, base_quote_id).
+ */
+export const separateBackupOrders = sqliteTable(
+  "separate_backup_orders",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    sourceLinkId: integer("source_link_id")
+      .notNull()
+      .references(() => links.id),
+    baseQuoteId: integer("base_quote_id")
+      .notNull()
+      .references(() => quotes.id),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => users.id),
+    rateCardVersion: integer("rate_card_version").references(
+      () => separateBackupRateCards.version,
+    ),
+    pricingMode: text("pricing_mode", { enum: SEPARATE_BACKUP_PRICING_MODES }).notNull(),
+    amountIdr: integer("amount_idr").notNull(),
+    originalAmountIdr: integer("original_amount_idr").notNull(),
+    breakdownJson: text("breakdown_json").notNull(),
+    status: text("status", { enum: SEPARATE_BACKUP_ORDER_STATUSES }).notNull().default("pending"),
+    paidAt: text("paid_at"),
+    completedAt: text("completed_at"),
+    paymentNote: text("payment_note"),
+    recordedBy: integer("recorded_by").references(() => users.id),
+    extraDownloadCredits: integer("extra_download_credits").notNull().default(0),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    check(
+      "separate_backup_orders_pricing_mode_check",
+      sql`${t.pricingMode} IN ('half_default', 'rate_card')`,
+    ),
+    check(
+      "separate_backup_orders_status_check",
+      sql`${t.status} IN ('pending', 'paid', 'completed', 'cancelled')`,
+    ),
+    check(
+      "separate_backup_orders_extra_credits_check",
+      sql`${t.extraDownloadCredits} >= 0`,
+    ),
+    uniqueIndex("separate_backup_orders_one_paid_per_quote")
+      .on(t.sourceLinkId, t.baseQuoteId)
+      .where(sql`status IN ('paid', 'completed')`),
+    index("separate_backup_orders_source_status").on(t.sourceLinkId, t.status, t.id),
+  ],
+);
+
+/**
+ * Online payment checkout sessions (SumoPod Managed Payment) for separate
+ * backup add-on orders. Mirrors `payment_sessions` without touching base quote
+ * payment invariants.
+ */
+export const separateBackupPaymentSessions = sqliteTable(
+  "separate_backup_payment_sessions",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderRowId: integer("order_row_id")
+      .notNull()
+      .references(() => separateBackupOrders.id),
+    sourceLinkId: integer("source_link_id")
+      .notNull()
+      .references(() => links.id),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => users.id),
+    provider: text("provider").notNull().default("sumopod"),
+    providerPaymentId: text("provider_payment_id").notNull(),
+    orderId: text("order_id").notNull(),
+    amountIdr: integer("amount_idr").notNull(),
+    feeIdr: integer("fee_idr"),
+    netAmountIdr: integer("net_amount_idr"),
+    paymentMethod: text("payment_method"),
+    paymentLinkUrl: text("payment_link_url").notNull(),
+    status: text("status", { enum: PAYMENT_SESSION_STATUSES }).notNull().default("pending"),
+    expiresAt: text("expires_at").notNull(),
+    paidAt: text("paid_at"),
+    settledAt: text("settled_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    check(
+      "separate_backup_payment_sessions_status_check",
+      sql`${t.status} IN ('pending', 'completed', 'completed_unapplied', 'failed', 'expired')`,
+    ),
+    check(
+      "separate_backup_payment_sessions_url_https_check",
+      sql`${t.paymentLinkUrl} LIKE 'https://%'`,
+    ),
+    uniqueIndex("separate_backup_payment_sessions_provider_payment_unique").on(
+      t.provider,
+      t.providerPaymentId,
+    ),
+    uniqueIndex("separate_backup_payment_sessions_order_id_unique").on(t.orderId),
+    index("separate_backup_payment_sessions_order_status").on(t.orderRowId, t.status, t.expiresAt),
+    index("separate_backup_payment_sessions_source").on(t.sourceLinkId, t.id),
+  ],
+);
+
+export const SEPARATE_BACKUP_DOWNLOAD_STATUSES = [
+  "requested",
+  "ready",
+  "expired",
+  "cancelled",
+] as const;
+export type SeparateBackupDownloadStatus = (typeof SEPARATE_BACKUP_DOWNLOAD_STATUSES)[number];
+
+/**
+ * Operator-fulfilled download requests for a completed separate backup order.
+ * Enforces at most one active (`requested` or `ready`) row per order via the
+ * partial unique index; rolling-window rate limits and bonus credits are
+ * evaluated atomically alongside it.
+ */
+export const separateBackupDownloadRequests = sqliteTable(
+  "separate_backup_download_requests",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    orderRowId: integer("order_row_id")
+      .notNull()
+      .references(() => separateBackupOrders.id),
+    sourceLinkId: integer("source_link_id")
+      .notNull()
+      .references(() => links.id),
+    customerId: integer("customer_id")
+      .notNull()
+      .references(() => users.id),
+    status: text("status", { enum: SEPARATE_BACKUP_DOWNLOAD_STATUSES })
+      .notNull()
+      .default("requested"),
+    customerNote: text("customer_note"),
+    operatorNote: text("operator_note"),
+    downloadUrl: text("download_url"),
+    expiresAt: text("expires_at"),
+    usedBonusCredit: integer("used_bonus_credit").notNull().default(0),
+    fulfilledBy: integer("fulfilled_by").references(() => users.id),
+    fulfilledAt: text("fulfilled_at"),
+    downloadCount: integer("download_count").notNull().default(0),
+    lastDownloadedAt: text("last_downloaded_at"),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+    updatedAt: text("updated_at")
+      .notNull()
+      .default(sql`(datetime('now'))`),
+  },
+  (t) => [
+    check(
+      "sb_dl_req_status_check",
+      sql`${t.status} IN ('requested', 'ready', 'expired', 'cancelled')`,
+    ),
+    check(
+      "sb_dl_req_url_https_check",
+      sql`${t.downloadUrl} IS NULL OR ${t.downloadUrl} LIKE 'https://%'`,
+    ),
+    check(
+      "sb_dl_req_ready_fields_check",
+      sql`${t.status} != 'ready' OR (${t.downloadUrl} IS NOT NULL AND ${t.expiresAt} IS NOT NULL)`,
+    ),
+    check("sb_dl_req_bonus_bool_check", sql`${t.usedBonusCredit} IN (0, 1)`),
+    check("sb_dl_req_download_count_check", sql`${t.downloadCount} >= 0`),
+    uniqueIndex("separate_backup_download_requests_one_active")
+      .on(t.orderRowId)
+      .where(sql`status IN ('requested', 'ready')`),
+    index("separate_backup_download_requests_order_created").on(t.orderRowId, t.createdAt, t.id),
+    index("separate_backup_download_requests_status_created").on(t.status, t.createdAt, t.id),
+    index("separate_backup_download_requests_source").on(t.sourceLinkId, t.id),
+  ],
+);
+
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
 export type RateCardRow = typeof rateCards.$inferSelect;
 export type QuoteRow = typeof quotes.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
+export type PaymentSessionRow = typeof paymentSessions.$inferSelect;
+export type SeparateBackupRateCardRow = typeof separateBackupRateCards.$inferSelect;
+export type SeparateBackupOrderRow = typeof separateBackupOrders.$inferSelect;
+export type SeparateBackupPaymentSessionRow = typeof separateBackupPaymentSessions.$inferSelect;
+export type SeparateBackupDownloadRequestRow = typeof separateBackupDownloadRequests.$inferSelect;

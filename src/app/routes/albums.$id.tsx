@@ -10,7 +10,38 @@ import { resolveRouteMe } from "../route-auth";
  * URL, no session cookie server-side; `loader:` appears nowhere in src/app).
  * The component fetches client-side and selects the album by id.
  */
+export type AlbumPaymentReturn =
+  | "success"
+  | "cancelled"
+  | "separate_backup_success"
+  | "separate_backup_cancelled";
+
+export type AlbumDownloadNotice = "expired";
+
+export interface AlbumSearch {
+  payment?: AlbumPaymentReturn;
+  download?: AlbumDownloadNotice;
+}
+
+function normalizeAlbumSearch(search: Record<string, unknown>): AlbumSearch {
+  const out: AlbumSearch = {};
+  const raw = search.payment;
+  if (
+    raw === "success" ||
+    raw === "cancelled" ||
+    raw === "separate_backup_success" ||
+    raw === "separate_backup_cancelled"
+  ) {
+    out.payment = raw;
+  }
+  if (search.download === "expired") {
+    out.download = "expired";
+  }
+  return out;
+}
+
 export const Route = createFileRoute("/albums/$id")({
+  validateSearch: (search: Record<string, unknown>) => normalizeAlbumSearch(search),
   beforeLoad: async (options) => {
     const me = await resolveRouteMe(
       options as Parameters<typeof resolveRouteMe>[0] & { serverContext?: { me?: null } },
@@ -35,5 +66,6 @@ export const Route = createFileRoute("/albums/$id")({
 
 function AlbumRoute() {
   const { id } = Route.useParams();
-  return <AlbumDetailPage id={id} />;
+  const { payment, download } = Route.useSearch();
+  return <AlbumDetailPage id={id} paymentReturn={payment} downloadNotice={download} />;
 }

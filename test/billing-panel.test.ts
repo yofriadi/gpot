@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { env } from "cloudflare:test";
 import { billingPanelView, formatBytesGb, normalizeBillingPanel } from "../src/app/billing-panel";
+import { parseRateCardPayload } from "../src/app/components/billing";
+import { getMessages } from "../src/app/i18n";
 import { currentRateCard, sourceBillingPanel } from "../src/billing/quotes";
 import { createCustomer, createSource } from "./billing-helpers";
-import { api, type BillingPanel, type QuoteRow } from "../src/app/api";
+import { api, ApiError, type BillingPanel, type QuoteRow } from "../src/app/api";
 
 const quote = (version: number): QuoteRow => ({
   id: 1, sourceLinkId: 1, rateCardVersion: version, photoCount: 1, videoCount: 0,
@@ -73,4 +75,55 @@ it.each([
   [100_007_000_000, "100.007 GB"], [Number.MAX_SAFE_INTEGER, "9007199.254740991 GB"],
 ])("frozen %s-byte quantities display precisely as %s", (bytes, display) => {
   expect(formatBytesGb(bytes as number)).toBe(display);
+});
+
+it("surfaces message from 400 inspection rejections instead of generic Request failed (400)", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(
+      Response.json(
+        { outcome: "rejected", message: "Nothing to continue — use Inspect to start a pass" },
+        { status: 400 },
+      ),
+    ),
+  );
+  try {
+    await expect(api.continueInspection(25)).rejects.toThrowError(
+      new ApiError(400, "Nothing to continue — use Inspect to start a pass"),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("parseRateCardPayload returns specific field validation errors instead of throwing generic Error", () => {
+  const rc = getMessages("en").admin.billing.rateCard;
+  expect(
+    parseRateCardPayload(
+      { b1: "12", b2: "25", b3: "50", b4: "100", vmin: "20", ceiling: "1500" },
+      rc,
+    ),
+  ).toEqual({
+    ok: true,
+    payload: {
+      photo_bucket_1_idr: 12,
+      photo_bucket_2_idr: 25,
+      photo_bucket_3_idr: 50,
+      photo_bucket_4_idr: 100,
+      video_per_minute_idr: 20,
+      video_ceiling_per_gb_idr: 1500,
+    },
+  });
+
+  for (const bad of ["", "   ", "1.500", "1,500", "12.5", "-1", "abc"]) {
+    expect(
+      parseRateCardPayload(
+        { b1: bad, b2: "25", b3: "50", b4: "100", vmin: "20", ceiling: "1500" },
+        rc,
+      ),
+    ).toEqual({
+      ok: false,
+      error: rc.nonNegativeIntError(rc.fieldBucket1Name),
+    });
+  }
 });

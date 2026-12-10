@@ -85,7 +85,7 @@ Card surface color SHALL signal album status using M3 tonal roles: neutral surfa
 
 ### Requirement: FAB and bottom-sheet submission
 
-The album list page SHALL present an M3 floating action button (72dp, squircle shape, plus icon) docked at the bottom-right. Activating it SHALL open a modal M3 bottom sheet (rounded top corners, drag handle, dimmed scrim) containing exactly three labeled outlined fields — "Google Drive folder link", "Album title", "Description" — and one submit button. Submitting SHALL create the submission with the session customer as owner (never from the request body), close the sheet on success, and surface validation errors inline on failure.
+The album list page SHALL present an M3 floating action button (72dp, squircle shape, plus icon) docked at the bottom-right. Activating it SHALL open a modal M3 bottom sheet (rounded top corners, drag handle, dimmed scrim) containing a concise supported-file notice (listing supported image/RAW and video extensions and noting that system/non-media files are ignored), exactly three labeled outlined fields — "Google Drive folder link", "Album title", "Description" — and one submit button. Submitting SHALL create the submission with the session customer as owner (never from the request body), close the sheet on success, and surface validation errors inline on failure.
 
 #### Scenario: Open sheet and submit
 

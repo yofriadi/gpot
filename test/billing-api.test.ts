@@ -446,6 +446,22 @@ describe("8.11 admin-only recovery quotation", () => {
     expect(await firstRow("SELECT id FROM audit_log WHERE action='source.url_edit_reset' AND entity_id=?", String(sourceId))).toBeNull();
   });
 
+  it("resolving the final needs_review entry via API auto-issues the complete quote immediately", async () => {
+    const sourceId = await createSource(await createCustomer(), crypto.randomUUID());
+    await env.DB.prepare("UPDATE links SET last_completed_inspection_at='2026-08-01 00:00:00' WHERE id=?").bind(sourceId).run();
+    await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,width,height,pending_metadata,needs_review,drive_modified_time,metered_at)
+      VALUES (?, 'photo','p.jpg','image/jpeg',1000000,4512,3008,0,0,'2026-08-01','2026-08-01'),
+             (?, 'rev','mystery.bin','application/octet-stream',4096,NULL,NULL,0,1,'2026-08-01','2026-08-01')`).bind(sourceId, sourceId).run();
+    const rev = await firstRow<{ id: number }>("SELECT id FROM ledger_entries WHERE source_link_id=? AND needs_review=1", sourceId);
+    const res = await post(`/ledger/${rev!.id}/resolve`, { resolution: "exclude" });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { resolution: string; autoIssue: { result: string; quoteId?: number } };
+    expect(body.resolution).toBe("exclude");
+    expect(body.autoIssue.result).toBe("issued");
+    const quote = await firstRow<{ status: string; photo_count: number }>("SELECT status, photo_count FROM quotes WHERE source_link_id=?", sourceId);
+    expect(quote).toEqual({ status: "issued", photo_count: 1 });
+  });
+
   it("cancelled → backed_up → backing_up cannot bypass the post-cancellation payment gate", async () => {
     const sourceId = await createSource(await createCustomer(), crypto.randomUUID(), "cancelled");
     await env.DB.prepare("UPDATE links SET billing_ok=1,cancelled_at='2026-08-01' WHERE id=?").bind(sourceId).run();

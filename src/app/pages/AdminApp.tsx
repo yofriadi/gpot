@@ -1,5 +1,12 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import type { AuditEntry, LinkRow, Me, SourceStatus, UserRow } from "../api";
+import type {
+  AuditEntry,
+  LinkRow,
+  Me,
+  PendingSeparateBackupDownloadDTO,
+  SourceStatus,
+  UserRow,
+} from "../api";
 import { api, ApiError } from "../api";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -14,6 +21,7 @@ import {
   InspectionControls,
   InspectionPauseBanner,
   RateCardEditor,
+  SeparateBackupRateCardEditor,
 } from "../components/billing";
 import { useI18n } from "../i18n";
 
@@ -76,7 +84,13 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
         </div>
         {tab === "links" && <LinksTab urlSearch={search} onUrlSearchChange={onSearchChange} />}
         {tab === "users" && <UsersTab />}
-        {tab === "ratecard" && <RateCardEditor />}
+        {tab === "ratecard" && (
+          <div className="space-y-10">
+            <RateCardEditor />
+            <hr className="border-border" />
+            <SeparateBackupRateCardEditor />
+          </div>
+        )}
         {tab === "audit" && <AuditTab />}
       </main>
       <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40">
@@ -330,7 +344,7 @@ function LinksTab({
   urlSearch?: AdminSearchParams;
   onUrlSearchChange?: (next: AdminSearchParams) => void;
 }) {
-  const { t } = useI18n();
+  const { t, localeTag } = useI18n();
   const [links, setLinks] = useState<LinkRow[] | null>(null);
   const [nextLinksCursor, setNextLinksCursor] = useState<string | null>(null);
   const [loadingMoreLinks, setLoadingMoreLinks] = useState(false);
@@ -355,7 +369,8 @@ function LinksTab({
   // Parent source for the "Add GP share link" action (id injected, no picker).
   const [addingShareFor, setAddingShareFor] = useState<LinkRow | null>(null);
   // Source whose billing panel (quote/payment/review) is open.
-  const [billingSource, setBillingSource] = useState<LinkRow | null>(null);
+  const [billingSource, setBillingSource] = useState<{ id: number; title: string } | null>(null);
+  const [pendingDownloads, setPendingDownloads] = useState<PendingSeparateBackupDownloadDTO[]>([]);
 
   // Request-generation guard: a slow response for stale filters must never
   // overwrite the newest result. Filters live in a ref so that ANY caller —
@@ -391,6 +406,13 @@ function LinksTab({
       });
   };
 
+  const loadPendingDownloads = () => {
+    api
+      .pendingSeparateBackupDownloads()
+      .then((r) => setPendingDownloads(r.requests))
+      .catch(() => {});
+  };
+
   useEffect(() => {
     // A silent failure here would leave the customer picker and the
     // customer picker empty with no explanation — surface it instead.
@@ -400,6 +422,7 @@ function LinksTab({
       .catch((e) =>
         setError(failedLoadCustomersRef.current(msg(e, fallbackErrorRef.current))),
       );
+    loadPendingDownloads();
   }, []);
 
   useEffect(() => {
@@ -416,6 +439,52 @@ function LinksTab({
         <h2 className="text-base font-semibold text-foreground">{t.admin.links.heading}</h2>
         <Button onClick={() => setAddingLink(true)}>{t.admin.links.addLink}</Button>
       </div>
+
+      {pendingDownloads.length > 0 && (
+        <div
+          className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4"
+          role="region"
+          aria-label={t.admin.links.pendingDownloadsHeading(pendingDownloads.length)}
+        >
+          <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+            {t.admin.links.pendingDownloadsHeading(pendingDownloads.length)}
+          </p>
+          <ul className="space-y-1.5">
+            {pendingDownloads.map((req) => (
+              <li
+                key={req.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <p className="font-medium text-foreground">
+                    {req.sourceTitle}{" "}
+                    <span className="font-normal text-muted-foreground">
+                      · {req.customerName ?? req.customerEmail ?? `#${req.customerId}`}
+                    </span>
+                    {req.usedBonusCredit && (
+                      <Badge variant="outline" className="ml-1.5 text-[10px]">
+                        {t.admin.links.pendingDownloadsBonusTag}
+                      </Badge>
+                    )}
+                  </p>
+                  {req.customerNote && (
+                    <p className="text-muted-foreground">{req.customerNote}</p>
+                  )}
+                </div>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  onClick={() =>
+                    setBillingSource({ id: req.sourceLinkId, title: req.sourceTitle })
+                  }
+                >
+                  {t.admin.links.pendingDownloadsManage}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
         <Field>
@@ -506,7 +575,7 @@ function LinksTab({
                       <Badge
                         variant="outline"
                         className={
-                          link.quotationState === "holding"
+                          link.quotationState === "holding" || link.quotationState === "awaiting_review"
                             ? "ml-1 border-amber-500/40 text-amber-600"
                             : link.quotationState === "awaiting_updated_quote" ||
                                 link.quotationState === "awaiting_quote"
@@ -515,6 +584,51 @@ function LinksTab({
                         }
                       >
                         {t.admin.quotationStates[link.quotationState]}
+                      </Badge>
+                    )}
+                    {link.type === "source" &&
+                      link.quotationState === "holding" &&
+                      (link.pendingCount ?? 0) > 0 && (
+                        <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+                          {t.admin.links.holdingDetail(
+                            link.pendingCount!,
+                            link.holdBound ? new Date(link.holdBound).toLocaleString(localeTag) : null,
+                          )}
+                        </p>
+                      )}
+                    {link.type === "source" &&
+                      link.quotationState === "awaiting_review" &&
+                      (link.needsReviewCount ?? 0) > 0 && (
+                        <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+                          {t.admin.links.awaitingReviewDetail(link.needsReviewCount!)}
+                        </p>
+                      )}
+                    {link.type === "source" && link.separateBackupStatus && (
+                      <Badge
+                        variant={link.separateBackupStatus === "completed" ? "default" : "secondary"}
+                        className="ml-1"
+                      >
+                        {link.separateBackupStatus === "completed"
+                          ? t.admin.links.separateBackupCompletedBadge
+                          : t.admin.links.separateBackupPaidBadge}
+                      </Badge>
+                    )}
+                    {link.type === "source" && link.separateBackupDownloadStatus && (
+                      <Badge
+                        variant={
+                          link.separateBackupDownloadStatus === "requested"
+                            ? "outline"
+                            : "secondary"
+                        }
+                        className={
+                          link.separateBackupDownloadStatus === "requested"
+                            ? "ml-1 border-amber-500/40 text-amber-600"
+                            : "ml-1"
+                        }
+                      >
+                        {link.separateBackupDownloadStatus === "requested"
+                          ? t.admin.links.separateBackupDownloadRequestedBadge
+                          : t.admin.links.separateBackupDownloadReadyBadge}
                       </Badge>
                     )}
                     {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
@@ -657,6 +771,10 @@ function LinksTab({
           sourceId={billingSource.id}
           title={billingSource.title}
           onClose={() => setBillingSource(null)}
+          onChanged={() => {
+            load();
+            loadPendingDownloads();
+          }}
         />
       )}
     </section>
