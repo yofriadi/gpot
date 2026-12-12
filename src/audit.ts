@@ -33,20 +33,11 @@ export type AuditAction =
   | "gate.set"
   | "gate.clear"
   | "source.url_edit_reset"
-  // separate backup add-on:
-  | "separate_backup_rate_card.create"
-  | "separate_backup.checkout_create"
-  | "separate_backup.payment_record"
-  | "separate_backup.webhook_unapplied"
-  | "separate_backup.session_failed"
-  | "separate_backup.session_expired"
-  | "separate_backup.complete"
-  | "separate_backup.download_request"
-  | "separate_backup.download_fulfill"
-  | "separate_backup.download_open"
-  | "separate_backup.download_expire"
-  | "separate_backup.download_cancel"
-  | "separate_backup.download_credit_grant";
+  // unified separate-backup archive & broken-link recovery:
+  | "link.archive_mark"
+  | "link.archive_unmark"
+  | "link.broken_report"
+  | "link.broken_report_resolve";
 
 export type AuditEntityType =
   | "user"
@@ -55,9 +46,7 @@ export type AuditEntityType =
   | "ledger_entry"
   | "rate_card"
   | "quote"
-  | "payment"
-  | "separate_backup_rate_card"
-  | "separate_backup";
+  | "payment";
 
 export interface AuditSpec {
   action: AuditAction;

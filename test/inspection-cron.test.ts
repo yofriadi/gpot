@@ -38,7 +38,7 @@ async function seed(c: Case): Promise<number> {
       VALUES (?, 'review', 'mystery.bin', 'application/octet-stream', 1000, 1, '2026-07-01', '2026-07-01 00:00:00')`).bind(id).run();
   }
   if (c.quote) await env.DB.prepare(`INSERT INTO quotes (source_link_id,rate_card_version,photo_count,video_count,bytes,amount_idr,status,issued_at)
-    VALUES (?,4,1,0,1000,13,?,?)`).bind(id, c.quote, c.quote === "draft" ? null : stamp(T0 - (c.issuedHours ?? 25) * 3600000)).run();
+    VALUES (?,1,1,0,1000,13,?,?)`).bind(id, c.quote, c.quote === "draft" ? null : stamp(T0 - (c.issuedHours ?? 25) * 3600000)).run();
   return id;
 }
 

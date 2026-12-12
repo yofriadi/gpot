@@ -19,7 +19,7 @@ it.each(["quote", "lease"])("URL reset cannot delete the ledger when a concurren
           mutated = true;
           if (race === "quote") {
             await env.DB.prepare(`INSERT INTO quotes (source_link_id,rate_card_version,photo_count,video_count,bytes,amount_idr,status)
-              VALUES (?,4,0,0,0,0,'draft')`).bind(id).run();
+              VALUES (?,1,0,0,0,0,'draft')`).bind(id).run();
           } else {
             await env.DB.prepare("UPDATE links SET inspection_state='running',lease_owner='concurrent',lease_expires_at='2099-01-01' WHERE id=?").bind(id).run();
           }
