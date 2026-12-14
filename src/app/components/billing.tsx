@@ -16,10 +16,15 @@ import {
   type QuoteRow,
   type RateCard,
   type ReviewEntry,
-  type SeparateBackupBreakdown,
-  type SeparateBackupRateCardDTO,
 } from "../api";
 import { isDriveFolderUrl } from "../../billing/drive-url";
+import { effectivePaymentAmountIdr } from "../../billing/pricing";
+import {
+  diffPublishedRateCard,
+  formatPublishedCardSnippet,
+  type RateCardDiffEntry,
+  type RateCardFieldKey,
+} from "../../billing/published-card";
 import { billingPanelView, formatBytesGb } from "../billing-panel";
 import { useI18n } from "../i18n";
 import { Badge } from "@/components/ui/badge";
@@ -74,9 +79,6 @@ function msg(err: unknown, fallback: string): string {
   return err instanceof ApiError ? err.message : fallback;
 }
 
-/** Spec constants rendered read-only in the editor (never editable knobs). */
-const RESOLUTION_MULTIPLIERS = "×1 (≤720) / ×1.5 (721–2159) / ×2 (≥2160)";
-
 const QUOTE_BADGE_VARIANT: Record<string, "default" | "secondary" | "outline" | "ghost"> = {
   issued: "secondary",
   paid: "default",
@@ -89,49 +91,17 @@ function PinnedRateCard({ card, version, current = false }: {
 }) {
   const { t } = useI18n();
   const b = t.admin.billing;
-  const is4 = typeof card.photoBucket4Idr === "number";
   return (
     <div className="space-y-0.5 text-xs text-muted-foreground">
       <p className="font-medium">
         {current ? b.currentRateCard : b.pinnedRateCard} {b.rateCardVersion(version)}
         {current && b.forwardLookingBasis}
       </p>
-      {is4 ? (
-        <p>
-          {b.photosLine4(
-            [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr, card.photoBucket4Idr!]
-              .map(formatIdr)
-              .join(" / "),
-          )}
-        </p>
-      ) : (
-        <>
-          <p>
-            {b.photosLine3(
-              [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr]
-                .map(formatIdr)
-                .join(" / "),
-            )}
-          </p>
-          <p>
-            {b.bytesLine(
-              card.bytesFreeGb ?? 0,
-              card.bytesBracket1Gb ?? 30,
-              card.bytesBracket2Gb ?? 100,
-              card.bytesBracket3Gb ?? 400,
-              [card.bytesRate1Idr, card.bytesRate2Idr, card.bytesRate3Idr, card.bytesRate4Idr]
-                .map((r) => formatIdr(r ?? 0))
-                .join(" / "),
-            )}
-          </p>
-          <p>{b.fixedFeeLine(formatIdr(card.fixedJobFeeIdr ?? 0))}</p>
-        </>
-      )}
-      <p>{b.videoLine(formatIdr(card.videoPerMinuteIdr), RESOLUTION_MULTIPLIERS)}</p>
+      <p>{b.perGbRateLine(formatIdr(card.perGbIdr))}</p>
       <p>
-        {card.videoCeilingPerGbIdr === 0
-          ? b.videoCeilingDisabled
-          : b.videoCeilingValue(formatIdr(card.videoCeilingPerGbIdr))}
+        {card.minOrderIdr === 0
+          ? b.minOrderDisabled
+          : b.minOrderValue(formatIdr(card.minOrderIdr))}
       </p>
     </div>
   );
@@ -141,41 +111,23 @@ function FrozenQuoteDetail({ quote, pinnedCard }: { quote: QuoteRow; pinnedCard?
   const { t } = useI18n();
   const b = t.admin.billing;
   const detail = quote.itemBreakdown;
-  const card = detail?.v === 2
+  const card = detail?.v === 4
     ? detail.rateCard
     : pinnedCard?.version === quote.rateCardVersion ? pinnedCard : null;
   if (!detail && !card) return null;
-  const p = detail?.photos ?? [];
   return (
     <div className="mt-1 space-y-1 text-xs text-muted-foreground">
       {detail && (
         <>
+          <p>{b.frozenPhotos(detail.photoCount, formatBytesGb(detail.photoBytes))}</p>
+          <p>{b.frozenVideos(detail.videoCount, formatBytesGb(detail.videoBytes))}</p>
           <p>
-            {p.length === 4
-              ? b.frozenPhotos4(p[0] ?? 0, p[1] ?? 0, p[2] ?? 0, p[3] ?? 0)
-              : b.frozenPhotos3(p[0] ?? 0, p[1] ?? 0, p[2] ?? 0)}
-          </p>
-          <p>
-            {b.frozenVideos(
-              detail.videos[0],
-              detail.videoMinutes[0],
-              detail.videos[1],
-              detail.videoMinutes[1],
-              detail.videos[2],
-              detail.videoMinutes[2],
+            {b.frozenStorageTotal(
+              formatBytesGb(detail.totalBytes),
+              formatIdr(detail.rateCard.perGbIdr),
+              formatIdr(detail.bytesIdr),
             )}
           </p>
-          {detail.videoCeilingBound > 0 && <p>{b.videoCeilingBound(detail.videoCeilingBound)}</p>}
-          {detail.bytesBrackets && detail.bytesBrackets.some((br) => br > 0) && (
-            <p>{b.bytesPerBracket(detail.bytesBrackets.map(formatBytesGb).join(" / "))}</p>
-          )}
-          {detail.v === 1 && <p>{b.legacyBreakdownNote}</p>}
-          {detail.v === 2 && (
-            <>
-              <p>{b.roundedVideoCharges(detail.videoDurationIdr.map(formatIdr).join(" / "))}</p>
-              <p>{b.afterCeilingVideoCharges(detail.videoChargedIdr.map(formatIdr).join(" / "))}</p>
-            </>
-          )}
         </>
       )}
       {card && <PinnedRateCard card={card} version={quote.rateCardVersion} />}
@@ -363,7 +315,7 @@ export function InspectionPauseBanner() {
   if (!paused.paused) return null;
   return (
     <div
-      className="flex items-start justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4"
+      className="flex flex-col gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-4 sm:flex-row sm:items-start sm:justify-between"
       role="alert"
     >
       <div className="flex items-start gap-2">
@@ -415,7 +367,6 @@ export function BillingPanelDialog({
   const [panel, setPanel] = useState<BillingPanel | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
-  const [payingSeparateBackup, setPayingSeparateBackup] = useState(false);
   const [review, setReview] = useState<ReviewEntry[] | null>(null);
   const [showReview, setShowReview] = useState(false);
   const fallbackErrorRef = useRef(t.common.somethingWentWrong);
@@ -618,146 +569,6 @@ export function BillingPanelDialog({
               <IconAlertTriangle className="size-3.5" /> {b.unappliedPaymentWarning}
             </p>
           )}
-          {panel.separateBackupPaymentSessions.some((s) => s.status === "completed_unapplied") && (
-            <p className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-500">
-              <IconAlertTriangle className="size-3.5" /> {b.separateBackup.unappliedWarning}
-            </p>
-          )}
-
-          {/* Separate backup add-on */}
-          {(panel.separateBackup.activeOrder ||
-            panel.separateBackup.preview ||
-            panel.separateBackupPaymentSessions.length > 0) && (
-            <div className="space-y-2 rounded-lg border border-border p-3">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                  {b.separateBackup.sectionHeading}
-                </p>
-                <Badge
-                  variant={
-                    panel.separateBackup.activeOrder?.status === "completed"
-                      ? "default"
-                      : panel.separateBackup.activeOrder?.status === "paid"
-                        ? "secondary"
-                        : "outline"
-                  }
-                >
-                  {panel.separateBackup.activeOrder?.status === "completed"
-                    ? b.separateBackup.statusCompleted
-                    : panel.separateBackup.activeOrder?.status === "paid"
-                      ? b.separateBackup.statusPaid
-                      : b.separateBackup.statusNotAdded}
-                </Badge>
-              </div>
-              {panel.separateBackup.activeOrder ? (
-                <div className="space-y-1 text-xs">
-                  <p className="text-sm font-medium text-foreground">
-                    {formatIdr(panel.separateBackup.activeOrder.amountIdr)}
-                  </p>
-                  <p className="text-muted-foreground">
-                    {panel.separateBackup.activeOrder.pricingMode === "rate_card" &&
-                    panel.separateBackup.activeOrder.rateCardVersion !== null
-                      ? b.separateBackup.pricingRateCard(
-                          panel.separateBackup.activeOrder.rateCardVersion,
-                        )
-                      : b.separateBackup.pricingHalfDefault}
-                  </p>
-                  {panel.separateBackup.activeOrder.paidAt && (
-                    <p className="text-muted-foreground">
-                      {b.separateBackup.paidAt(
-                        new Date(
-                          /^\d{4}-\d{2}-\d{2} /.test(panel.separateBackup.activeOrder.paidAt)
-                            ? `${panel.separateBackup.activeOrder.paidAt.replace(" ", "T")}Z`
-                            : panel.separateBackup.activeOrder.paidAt,
-                        ).toLocaleString(localeTag),
-                      )}
-                      {panel.separateBackup.activeOrder.paymentNote
-                        ? ` · ${panel.separateBackup.activeOrder.paymentNote}`
-                        : ""}
-                    </p>
-                  )}
-                  {panel.separateBackup.activeOrder.completedAt && (
-                    <p className="text-muted-foreground">
-                      {b.separateBackup.completedAt(
-                        new Date(
-                          /^\d{4}-\d{2}-\d{2} /.test(panel.separateBackup.activeOrder.completedAt)
-                            ? `${panel.separateBackup.activeOrder.completedAt.replace(" ", "T")}Z`
-                            : panel.separateBackup.activeOrder.completedAt,
-                        ).toLocaleString(localeTag),
-                      )}
-                    </p>
-                  )}
-                </div>
-              ) : panel.separateBackup.preview ? (
-                <div className="space-y-1 text-xs">
-                  <p className="text-sm font-medium text-foreground">
-                    {formatIdr(panel.separateBackup.preview.amountIdr)}
-                  </p>
-                  <p className="text-muted-foreground">
-                    {panel.separateBackup.preview.pricingMode === "rate_card" &&
-                    panel.separateBackup.preview.rateCardVersion !== null
-                      ? b.separateBackup.pricingRateCard(
-                          panel.separateBackup.preview.rateCardVersion,
-                        )
-                      : b.separateBackup.pricingHalfDefault}
-                  </p>
-                  {panel.separateBackup.preview.amountIdr > 0 && (
-                    <div className="pt-1">
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        onClick={() => setPayingSeparateBackup(true)}
-                      >
-                        {b.separateBackup.recordManualPayment}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-
-              {panel.separateBackupPaymentSessions.length > 0 && (
-                <div className="pt-1">
-                  <p className="mb-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-                    {b.separateBackup.onlineSessions}
-                  </p>
-                  <ul className="space-y-1">
-                    {panel.separateBackupPaymentSessions.map((s) => (
-                      <li key={s.id} className="rounded border border-border/60 px-2 py-1 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-foreground">
-                            {formatIdr(s.amountIdr)}{" "}
-                            <span className="text-muted-foreground">
-                              {s.orderId}
-                              {s.paymentMethod ? ` · ${s.paymentMethod}` : ""}
-                            </span>
-                          </span>
-                          <Badge
-                            variant={
-                              s.status === "completed"
-                                ? "default"
-                                : s.status === "pending"
-                                  ? "secondary"
-                                  : "outline"
-                            }
-                          >
-                            {b.paymentSessionStatuses[s.status] ?? s.status}
-                          </Badge>
-                        </div>
-                        {(s.feeIdr !== null || s.netAmountIdr !== null) && (
-                          <p className="text-muted-foreground">
-                            {b.paymentFeeNet(
-                              s.feeIdr !== null ? formatIdr(s.feeIdr) : "—",
-                              s.netAmountIdr !== null ? formatIdr(s.netAmountIdr) : "—",
-                            )}
-                          </p>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
 
           {/* Online payment sessions (SumoPod) */}
           {panel.paymentSessions.length > 0 && (
@@ -768,8 +579,8 @@ export function BillingPanelDialog({
               <ul className="space-y-1">
                 {panel.paymentSessions.map((s) => (
                   <li key={s.id} className="rounded border border-border/60 px-2 py-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 break-all text-foreground">
                         {formatIdr(s.amountIdr)}{" "}
                         <span className="text-muted-foreground">
                           {s.orderId}
@@ -811,8 +622,8 @@ export function BillingPanelDialog({
               <ul className="space-y-1">
                 {visibleQuotes.map((q) => (
                   <li key={q.id} className="rounded border border-border/60 px-2 py-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="min-w-0 break-words text-foreground">
                         {formatIdr(q.amountIdr)}{" "}
                         {hasBreakdown(q) && (
                           <span className="text-muted-foreground">
@@ -871,20 +682,10 @@ export function BillingPanelDialog({
       {paying && quote && (
         <PaymentDialog
           quote={quote}
+          pinnedCard={pinnedCards.get(quote.rateCardVersion)}
           onClose={() => setPaying(false)}
           onDone={() => {
             setPaying(false);
-            load();
-          }}
-        />
-      )}
-      {payingSeparateBackup && panel?.separateBackup.preview && (
-        <SeparateBackupPaymentDialog
-          sourceId={sourceId}
-          preview={panel.separateBackup.preview}
-          onClose={() => setPayingSeparateBackup(false)}
-          onDone={() => {
-            setPayingSeparateBackup(false);
             load();
             onChanged?.();
           }}
@@ -894,19 +695,24 @@ export function BillingPanelDialog({
   );
 }
 
-/** Payment dialog: amount is validated to equal the quote (shared `Dialog`). */
+/** Payment dialog: amount is validated against the quote (or minimum order). */
 function PaymentDialog({
   quote,
+  pinnedCard,
   onClose,
   onDone,
 }: {
   quote: QuoteRow;
+  pinnedCard?: RateCard;
   onClose: () => void;
   onDone: () => void;
 }) {
   const { t } = useI18n();
   const b = t.admin.billing;
-  const [amount, setAmount] = useState(String(quote.amountIdr));
+  const minOrderIdr =
+    quote.itemBreakdown?.rateCard.minOrderIdr ?? pinnedCard?.minOrderIdr ?? 0;
+  const defaultAmountIdr = effectivePaymentAmountIdr(quote.amountIdr, minOrderIdr);
+  const [amount, setAmount] = useState(String(defaultAmountIdr));
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -985,91 +791,6 @@ function PaymentDialog({
   );
 }
 
-/** Manual payment dialog for the separate backup add-on. */
-function SeparateBackupPaymentDialog({
-  sourceId,
-  preview,
-  onClose,
-  onDone,
-}: {
-  sourceId: number;
-  preview: SeparateBackupBreakdown;
-  onClose: () => void;
-  onDone: () => void;
-}) {
-  const { t } = useI18n();
-  const b = t.admin.billing;
-  const [amount, setAmount] = useState(String(preview.amountIdr));
-  const [note, setNote] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError(null);
-    const amountIdr = Number(amount.replace(/[.,\s]/g, ""));
-    if (!Number.isInteger(amountIdr) || amountIdr <= 0) {
-      setError(b.paymentInvalidAmount);
-      setBusy(false);
-      return;
-    }
-    try {
-      await api.recordSeparateBackupPayment(sourceId, amountIdr, note || undefined);
-      onDone();
-    } catch (err) {
-      setError(msg(err, t.common.somethingWentWrong));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Dialog
-      open
-      onOpenChange={(o) => !o && onClose()}
-      aria-describedby={error ? "sb-pay-error" : undefined}
-    >
-      <DialogHeader>
-        <DialogTitle>{b.separateBackup.manualDialogTitle}</DialogTitle>
-      </DialogHeader>
-      <form onSubmit={submit} className="space-y-4">
-        <Field describedById={error ? "sb-pay-error" : undefined} invalid={Boolean(error)}>
-          <Label htmlFor="sb-pay-amount">{b.separateBackup.manualAmountLabel}</Label>
-          <Input
-            id="sb-pay-amount"
-            required
-            value={amount}
-            onChange={(e) => setAmount(e.target.value)}
-          />
-        </Field>
-        <p className="text-xs text-muted-foreground">
-          {b.separateBackup.manualPriceLabel}{" "}
-          <span className="text-foreground">{formatIdr(preview.amountIdr)}</span>
-        </p>
-        <Field>
-          <Label htmlFor="sb-pay-note">{b.paymentNoteLabel}</Label>
-          <Input
-            id="sb-pay-note"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder={b.separateBackup.manualNotePlaceholder}
-          />
-        </Field>
-        <FieldError id="sb-pay-error">{error}</FieldError>
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" onClick={onClose}>
-            {t.common.cancel}
-          </Button>
-          <Button type="submit" disabled={busy}>
-            {b.recordPayment}
-          </Button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
 /** One needs_review entry with the two enumerated resolutions. */
 function ReviewRow({
   entry,
@@ -1104,8 +825,8 @@ function ReviewRow({
 
   return (
     <li className="space-y-1 rounded border border-border/60 p-2 text-xs">
-      <div className="flex items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="min-w-0 flex-1 break-words text-foreground">
           {entry.file_name} <span className="text-muted-foreground">({entry.mime})</span>
         </span>
         <div className="flex shrink-0 gap-1">
@@ -1174,22 +895,14 @@ function ReviewRow({
 // ---------------------------------------------------------------------------
 
 export interface RateCardFormFields {
-  b1: string;
-  b2: string;
-  b3: string;
-  b4: string;
-  vmin: string;
-  ceiling: string;
+  perGb: string;
+  minOrder: string;
 }
 
 export interface RateCardFormMessages {
   nonNegativeIntError: (name: string) => string;
-  fieldBucket1Name: string;
-  fieldBucket2Name: string;
-  fieldBucket3Name: string;
-  fieldBucket4Name: string;
-  fieldVideoMinName: string;
-  fieldCeilingName: string;
+  fieldPerGbName: string;
+  fieldMinOrderName: string;
 }
 
 /**
@@ -1203,12 +916,8 @@ export function parseRateCardPayload(
   | { ok: true; payload: Parameters<typeof api.createRateCard>[0] }
   | { ok: false; error: string } {
   const specs = [
-    ["photo_bucket_1_idr", fields.b1, rc.fieldBucket1Name],
-    ["photo_bucket_2_idr", fields.b2, rc.fieldBucket2Name],
-    ["photo_bucket_3_idr", fields.b3, rc.fieldBucket3Name],
-    ["photo_bucket_4_idr", fields.b4, rc.fieldBucket4Name],
-    ["video_per_minute_idr", fields.vmin, rc.fieldVideoMinName],
-    ["video_ceiling_per_gb_idr", fields.ceiling, rc.fieldCeilingName],
+    ["per_gb_idr", fields.perGb, rc.fieldPerGbName],
+    ["min_order_idr", fields.minOrder, rc.fieldMinOrderName],
   ] as const;
   const payload = {} as Record<(typeof specs)[number][0], number>;
   for (const [key, raw, name] of specs) {
@@ -1222,30 +931,121 @@ export function parseRateCardPayload(
   return { ok: true, payload };
 }
 
+function rateCardFieldLabel(
+  field: RateCardFieldKey,
+  rc: {
+    fieldPerGbName: string;
+    fieldMinOrderName: string;
+  },
+): string {
+  switch (field) {
+    case "perGbIdr":
+      return rc.fieldPerGbName;
+    case "minOrderIdr":
+      return rc.fieldMinOrderName;
+  }
+}
+
+function LandingSyncBanner({
+  inSync,
+  inSyncMessage,
+  outOfSyncTitle,
+  outOfSyncMessage,
+  diffs,
+  snippet,
+  copyLabel,
+  copiedLabel,
+  diffLine,
+  fieldNames,
+}: {
+  inSync: boolean;
+  inSyncMessage: string;
+  outOfSyncTitle: string;
+  outOfSyncMessage: string;
+  diffs: RateCardDiffEntry[];
+  snippet: string | null;
+  copyLabel: string;
+  copiedLabel: string;
+  diffLine: (label: string, landingVal: string, adminVal: string) => string;
+  fieldNames: {
+    fieldPerGbName: string;
+    fieldMinOrderName: string;
+  };
+}) {
+  const [copied, setCopied] = useState(false);
+
+  if (inSync) {
+    return (
+      <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+        <IconCircleCheck className="size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <span>{inSyncMessage}</span>
+      </div>
+    );
+  }
+
+  function handleCopy() {
+    if (!snippet || !navigator.clipboard) return;
+    navigator.clipboard
+      .writeText(snippet)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
+  }
+
+  return (
+    <div
+      role="status"
+      className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-foreground"
+    >
+      <div className="flex items-start gap-2">
+        <IconAlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="space-y-1">
+          <p className="font-medium">{outOfSyncTitle}</p>
+          <p className="text-muted-foreground">{outOfSyncMessage}</p>
+        </div>
+      </div>
+      {diffs.length > 0 && (
+        <ul className="list-disc space-y-0.5 pl-6 text-muted-foreground">
+          {diffs.map((d) => (
+            <li key={d.field}>
+              {diffLine(
+                rateCardFieldLabel(d.field, fieldNames),
+                formatIdr(d.publishedValue),
+                formatIdr(d.adminValue),
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {snippet && (
+        <div>
+          <Button type="button" size="xs" variant="outline" onClick={handleCopy}>
+            {copied ? copiedLabel : copyLabel}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RateCardEditor() {
   const { t } = useI18n();
   const rc = t.admin.billing.rateCard;
   const [cards, setCards] = useState<RateCard[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [b1, setB1] = useState("");
-  const [b2, setB2] = useState("");
-  const [b3, setB3] = useState("");
-  const [b4, setB4] = useState("");
-  const [vmin, setVmin] = useState("");
-  const [ceiling, setCeiling] = useState("");
+  const [perGb, setPerGb] = useState("");
+  const [minOrder, setMinOrder] = useState("");
   const [selected, setSelected] = useState("");
 
   const fallbackErrorRef = useRef(t.common.somethingWentWrong);
   fallbackErrorRef.current = t.common.somethingWentWrong;
 
   const applyCard = useCallback((c: RateCard) => {
-    setB1(String(c.photoBucket1Idr));
-    setB2(String(c.photoBucket2Idr));
-    setB3(String(c.photoBucket3Idr));
-    setB4(typeof c.photoBucket4Idr === "number" ? String(c.photoBucket4Idr) : "");
-    setVmin(String(c.videoPerMinuteIdr));
-    setCeiling(String(c.videoCeilingPerGbIdr));
+    setPerGb(String(c.perGbIdr));
+    setMinOrder(String(c.minOrderIdr));
   }, []);
 
   const load = useCallback(() => {
@@ -1266,7 +1066,7 @@ export function RateCardEditor() {
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    const parsed = parseRateCardPayload({ b1, b2, b3, b4, vmin, ceiling }, rc);
+    const parsed = parseRateCardPayload({ perGb, minOrder }, rc);
     if (!parsed.ok) {
       setError(parsed.error);
       return;
@@ -1288,6 +1088,24 @@ export function RateCardEditor() {
         <h2 className="text-base font-semibold text-foreground">{rc.heading}</h2>
         <p className="text-xs text-muted-foreground">{rc.description}</p>
       </div>
+      {cards && cards[0] && (() => {
+        const latest = cards[0];
+        const sync = diffPublishedRateCard(latest);
+        return (
+          <LandingSyncBanner
+            inSync={sync.inSync}
+            inSyncMessage={rc.landingSync.inSync(latest.version)}
+            outOfSyncTitle={rc.landingSync.outOfSyncTitle}
+            outOfSyncMessage={rc.landingSync.outOfSyncBody(latest.version)}
+            diffs={sync.diffs}
+            snippet={formatPublishedCardSnippet(latest)}
+            copyLabel={rc.landingSync.copySnippet}
+            copiedLabel={rc.landingSync.copiedSnippet}
+            diffLine={rc.landingSync.diffLine}
+            fieldNames={rc}
+          />
+        );
+      })()}
       {cards && (
         <Field>
           <Label htmlFor="rc-version">{rc.versionToInspect}</Label>
@@ -1308,48 +1126,29 @@ export function RateCardEditor() {
           </NativeSelect>
         </Field>
       )}
-      {(() => {
-        const cur = cards?.find((x) => String(x.version) === selected) ?? cards?.[0];
-        return cur && typeof cur.photoBucket4Idr !== "number" ? (
-          <p className="text-xs text-amber-600 dark:text-amber-500">{rc.legacyCardNote}</p>
-        ) : null;
-      })()}
       <form onSubmit={submit} className="grid gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field>
-            <Label htmlFor="rc-b1">{rc.labelBucket1}</Label>
-            <Input id="rc-b1" inputMode="numeric" required value={b1} onChange={(e) => setB1(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-b2">{rc.labelBucket2}</Label>
-            <Input id="rc-b2" inputMode="numeric" required value={b2} onChange={(e) => setB2(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-b3">{rc.labelBucket3}</Label>
-            <Input id="rc-b3" inputMode="numeric" required value={b3} onChange={(e) => setB3(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-b4">{rc.labelBucket4}</Label>
-            <Input id="rc-b4" inputMode="numeric" required value={b4} onChange={(e) => setB4(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-vmin">{rc.labelVideoMin}</Label>
-            <Input id="rc-vmin" inputMode="numeric" required value={vmin} onChange={(e) => setVmin(e.target.value)} />
-          </Field>
-          <Field>
-            <Label htmlFor="rc-ceiling">{rc.labelCeiling}</Label>
+            <Label htmlFor="rc-per-gb">{rc.labelPerGb}</Label>
             <Input
-              id="rc-ceiling"
+              id="rc-per-gb"
               inputMode="numeric"
               required
-              value={ceiling}
-              onChange={(e) => setCeiling(e.target.value)}
+              value={perGb}
+              onChange={(e) => setPerGb(e.target.value)}
+            />
+          </Field>
+          <Field>
+            <Label htmlFor="rc-min-order">{rc.labelMinOrder}</Label>
+            <Input
+              id="rc-min-order"
+              inputMode="numeric"
+              required
+              value={minOrder}
+              onChange={(e) => setMinOrder(e.target.value)}
             />
           </Field>
         </div>
-        <p className="text-xs text-muted-foreground">
-          {rc.multipliersNote(RESOLUTION_MULTIPLIERS)}
-        </p>
         <FieldError>{error}</FieldError>
         <div>
           <Button type="submit" disabled={busy}>
@@ -1369,257 +1168,12 @@ export function RateCardEditor() {
                 className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground"
               >
                 <Badge>v{c.version}</Badge>
-                {typeof c.photoBucket4Idr === "number" ? (
-                  <>
-                    <span>≤4MP {formatIdr(c.photoBucket1Idr)}</span>
-                    <span>4–14MP {formatIdr(c.photoBucket2Idr)}</span>
-                    <span>14–36MP {formatIdr(c.photoBucket3Idr)}</span>
-                    <span>&gt;36MP {formatIdr(c.photoBucket4Idr)}</span>
-                  </>
-                ) : (
-                  <>
-                    <span>≤12MP {formatIdr(c.photoBucket1Idr)}</span>
-                    <span>12–50MP {formatIdr(c.photoBucket2Idr)}</span>
-                    <span>&gt;50MP {formatIdr(c.photoBucket3Idr)}</span>
-                    {Boolean(c.fixedJobFeeIdr && c.fixedJobFeeIdr > 0) && (
-                      <span>
-                        {rc.feeShort} {formatIdr(c.fixedJobFeeIdr!)}
-                      </span>
-                    )}
-                  </>
-                )}
                 <span>
-                  {rc.videoMinShort} {formatIdr(c.videoPerMinuteIdr)}
+                  {rc.perGbShort} {formatIdr(c.perGbIdr)}
                 </span>
-                {c.videoCeilingPerGbIdr > 0 ? (
+                {c.minOrderIdr > 0 ? (
                   <span>
-                    {rc.ceilingShort} {formatIdr(c.videoCeilingPerGbIdr)}
-                  </span>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </section>
-  );
-}
-
-/**
- * Dedicated versioned rate card editor for the separate backup add-on.
- * When no custom version exists yet, pre-fills 50% of the main rate card as a
- * starting point and informs the admin that pricing defaults to half of the
- * paid album quote until saved.
- */
-export function SeparateBackupRateCardEditor() {
-  const { t } = useI18n();
-  const rc = t.admin.billing.rateCard;
-  const sbrc = t.admin.billing.separateBackupRateCard;
-  const [cards, setCards] = useState<SeparateBackupRateCardDTO[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [b1, setB1] = useState("");
-  const [b2, setB2] = useState("");
-  const [b3, setB3] = useState("");
-  const [b4, setB4] = useState("");
-  const [vmin, setVmin] = useState("");
-  const [ceiling, setCeiling] = useState("");
-  const [selected, setSelected] = useState("");
-
-  const fallbackErrorRef = useRef(t.common.somethingWentWrong);
-  fallbackErrorRef.current = t.common.somethingWentWrong;
-
-  const applyCard = useCallback((c: SeparateBackupRateCardDTO) => {
-    setB1(String(c.photoBucket1Idr));
-    setB2(String(c.photoBucket2Idr));
-    setB3(String(c.photoBucket3Idr));
-    setB4(String(c.photoBucket4Idr));
-    setVmin(String(c.videoPerMinuteIdr));
-    setCeiling(String(c.videoCeilingPerGbIdr));
-  }, []);
-
-  const load = useCallback(() => {
-    Promise.all([api.separateBackupRateCards(), api.rateCards()])
-      .then(([sbRes, mainRes]) => {
-        setCards(sbRes.rateCards);
-        const cur = sbRes.rateCards[0];
-        if (cur) {
-          setSelected(String(cur.version));
-          applyCard(cur);
-        } else {
-          setSelected("");
-          const main = mainRes.rateCards[0];
-          if (main) {
-            setB1(String(Math.floor(main.photoBucket1Idr / 2)));
-            setB2(String(Math.floor(main.photoBucket2Idr / 2)));
-            setB3(String(Math.floor(main.photoBucket3Idr / 2)));
-            setB4(
-              typeof main.photoBucket4Idr === "number"
-                ? String(Math.floor(main.photoBucket4Idr / 2))
-                : "50",
-            );
-            setVmin(String(Math.floor(main.videoPerMinuteIdr / 2)));
-            setCeiling(String(Math.floor(main.videoCeilingPerGbIdr / 2)));
-          }
-        }
-      })
-      .catch((e) => setError(msg(e, fallbackErrorRef.current)));
-  }, [applyCard]);
-
-  useEffect(load, [load]);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const parsed = parseRateCardPayload({ b1, b2, b3, b4, vmin, ceiling }, rc);
-    if (!parsed.ok) {
-      setError(parsed.error);
-      return;
-    }
-    setBusy(true);
-    try {
-      await api.createSeparateBackupRateCard({
-        photo_bucket_1_idr: parsed.payload.photo_bucket_1_idr,
-        photo_bucket_2_idr: parsed.payload.photo_bucket_2_idr,
-        photo_bucket_3_idr: parsed.payload.photo_bucket_3_idr,
-        photo_bucket_4_idr: parsed.payload.photo_bucket_4_idr!,
-        video_per_minute_idr: parsed.payload.video_per_minute_idr,
-        video_ceiling_per_gb_idr: parsed.payload.video_ceiling_per_gb_idr,
-      });
-      load();
-    } catch (err) {
-      setError(msg(err, t.common.somethingWentWrong));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <section className="space-y-4">
-      <div>
-        <h2 className="text-base font-semibold text-foreground">{sbrc.heading}</h2>
-        <p className="text-xs text-muted-foreground">{sbrc.description}</p>
-      </div>
-      {cards && cards.length === 0 && (
-        <p className="rounded-lg border border-dashed border-border bg-muted/30 p-3 text-xs text-muted-foreground">
-          {sbrc.defaultHalfNotice}
-        </p>
-      )}
-      {cards && cards.length > 0 && (
-        <Field>
-          <Label htmlFor="sb-rc-version">{rc.versionToInspect}</Label>
-          <NativeSelect
-            id="sb-rc-version"
-            value={selected}
-            onChange={(e) => {
-              setSelected(e.target.value);
-              const c = cards.find((x) => String(x.version) === e.target.value);
-              if (c) applyCard(c);
-            }}
-          >
-            {cards.map((c) => (
-              <option key={c.version} value={c.version}>
-                v{c.version} — {c.createdAt}
-              </option>
-            ))}
-          </NativeSelect>
-        </Field>
-      )}
-      <form onSubmit={submit} className="grid gap-3 rounded-xl border border-border bg-card p-4">
-        <div className="grid grid-cols-2 gap-3">
-          <Field>
-            <Label htmlFor="sb-rc-b1">{rc.labelBucket1}</Label>
-            <Input
-              id="sb-rc-b1"
-              inputMode="numeric"
-              required
-              value={b1}
-              onChange={(e) => setB1(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="sb-rc-b2">{rc.labelBucket2}</Label>
-            <Input
-              id="sb-rc-b2"
-              inputMode="numeric"
-              required
-              value={b2}
-              onChange={(e) => setB2(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="sb-rc-b3">{rc.labelBucket3}</Label>
-            <Input
-              id="sb-rc-b3"
-              inputMode="numeric"
-              required
-              value={b3}
-              onChange={(e) => setB3(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="sb-rc-b4">{rc.labelBucket4}</Label>
-            <Input
-              id="sb-rc-b4"
-              inputMode="numeric"
-              required
-              value={b4}
-              onChange={(e) => setB4(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="sb-rc-vmin">{rc.labelVideoMin}</Label>
-            <Input
-              id="sb-rc-vmin"
-              inputMode="numeric"
-              required
-              value={vmin}
-              onChange={(e) => setVmin(e.target.value)}
-            />
-          </Field>
-          <Field>
-            <Label htmlFor="sb-rc-ceiling">{rc.labelCeiling}</Label>
-            <Input
-              id="sb-rc-ceiling"
-              inputMode="numeric"
-              required
-              value={ceiling}
-              onChange={(e) => setCeiling(e.target.value)}
-            />
-          </Field>
-        </div>
-        <p className="text-xs text-muted-foreground">
-          {rc.multipliersNote(RESOLUTION_MULTIPLIERS)}
-        </p>
-        <FieldError>{error}</FieldError>
-        <div>
-          <Button type="submit" disabled={busy}>
-            {sbrc.saveNewVersion}
-          </Button>
-        </div>
-      </form>
-      {cards && cards.length > 1 && (
-        <div>
-          <p className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            {rc.versionHistory}
-          </p>
-          <ul className="space-y-1">
-            {cards.map((c) => (
-              <li
-                key={c.version}
-                className="flex flex-wrap gap-3 rounded border border-border/60 px-2 py-1 text-xs text-muted-foreground"
-              >
-                <Badge>v{c.version}</Badge>
-                <span>≤4MP {formatIdr(c.photoBucket1Idr)}</span>
-                <span>4–14MP {formatIdr(c.photoBucket2Idr)}</span>
-                <span>14–36MP {formatIdr(c.photoBucket3Idr)}</span>
-                <span>&gt;36MP {formatIdr(c.photoBucket4Idr)}</span>
-                <span>
-                  {rc.videoMinShort} {formatIdr(c.videoPerMinuteIdr)}
-                </span>
-                {c.videoCeilingPerGbIdr > 0 ? (
-                  <span>
-                    {rc.ceilingShort} {formatIdr(c.videoCeilingPerGbIdr)}
+                    {rc.minOrderShort} {formatIdr(c.minOrderIdr)}
                   </span>
                 ) : null}
               </li>
