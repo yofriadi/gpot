@@ -398,8 +398,157 @@ describe("SumoPod checkout initiation & reuse", () => {
     await env.DB.prepare("UPDATE quotes SET status = 'stale' WHERE id = ?").bind(quoteId).run();
     const feed2 = (await (
       await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customerCookie } })
-    ).json()) as { sources: { id: number; status: string; canPay: boolean }[] };
-    expect(feed2.sources.find((s) => s.id === sourceId)?.canPay).toBe(false);
+    ).json()) as { sources: { id: number; status: string; canPay: boolean; belowMinOrder: boolean }[] };
+    const staleAlbum = feed2.sources.find((s) => s.id === sourceId);
+    expect(staleAlbum?.canPay).toBe(false);
+    expect(staleAlbum?.belowMinOrder).toBe(false);
+  });
+
+  it("charges min_order_idr, settles via webhook, and flags belowMinOrder when an issued quote is below min_order_idr", async () => {
+    const sourceId = await createSource(customerId, `SmallAlbum-${crypto.randomUUID().slice(0, 6)}`);
+    const nowMs = Date.now();
+    const ts = stamp(nowMs - 60_000);
+    await env.DB.prepare("UPDATE links SET last_completed_inspection_at = ? WHERE id = ?")
+      .bind(ts, sourceId)
+      .run();
+    // Single 0.5 GB FHD video → Rp 2,500 (below Rp 10,000 minimum on seeded v1 card)
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries
+         (source_link_id, drive_file_id, file_name, mime, bytes, width, height, duration_ms, drive_modified_time, metered_at)
+       VALUES (?, ?, 'short.mp4', 'video/mp4', 500000000, 1920, 1080, 60000, ?, ?)`,
+    )
+      .bind(sourceId, `file-${crypto.randomUUID()}`, ts, ts)
+      .run();
+    const actor = { id: adminId, email: "admin@gpot.test" };
+    const { quote } = await createQuote(env.DB, sourceId, actor, undefined);
+    const issued = await issueQuote(env.DB, quote.id, actor, nowMs);
+    expect(issued.amount_idr).toBe(2_500);
+
+    const customerCookie = await loginViaApi(customerEmail);
+    const feedRes = await SELF.fetch("http://localhost/api/me/sources", {
+      headers: { cookie: customerCookie },
+    });
+    expect(feedRes.status).toBe(200);
+    const feed = (await feedRes.json()) as {
+      sources: {
+        id: number;
+        status: string;
+        canPay: boolean;
+        belowMinOrder: boolean;
+        minOrderIdr: number | null;
+        stats: { amountIdr: number } | null;
+      }[];
+    };
+    const album = feed.sources.find((s) => s.id === sourceId)!;
+    expect(album.status).toBe("awaiting_payment");
+    expect(album.canPay).toBe(true);
+    expect(album.belowMinOrder).toBe(true);
+    expect(album.minOrderIdr).toBe(10_000);
+    expect(album.stats?.amountIdr).toBe(2_500);
+
+    // Checkout initiation raises the payment amount to min_order_idr (Rp 10,000)
+    let callCount = 0;
+    let capturedAmount: unknown = null;
+    const fakeFetch: typeof fetch = (async (input, init) => {
+      callCount += 1;
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      capturedAmount = body.amount;
+      return mockSumoPodFetch({ payment_id: `pay-min-${callCount}` })(input, init);
+    }) as typeof fetch;
+
+    const testEnv = {
+      APP_ORIGIN: "https://gpot.web.id",
+      SUMOPOD_PAY_API_KEY: "sandbox-key-123",
+      SUMOPOD_PAY_API_BASE_URL: "https://api-pay-sandbox.sumopod.com",
+      SUMOPOD_PAY_METHOD: "qris",
+    };
+
+    const initiated = await initiateQuotePayment(
+      env.DB,
+      testEnv,
+      sourceId,
+      { id: customerId, email: customerEmail },
+      "https://gpot.example.com",
+      nowMs,
+      fakeFetch,
+    );
+    expect(initiated.reused).toBe(false);
+    expect(initiated.amountIdr).toBe(10_000);
+    expect(capturedAmount).toBe(10_000);
+    expect(callCount).toBe(1);
+
+    // Repeat Pay click reuses the Rp 10,000 pending session
+    const reused = await initiateQuotePayment(
+      env.DB,
+      testEnv,
+      sourceId,
+      { id: customerId, email: customerEmail },
+      "https://gpot.example.com",
+      nowMs,
+      fakeFetch,
+    );
+    expect(reused.reused).toBe(true);
+    expect(reused.amountIdr).toBe(10_000);
+    expect(callCount).toBe(1);
+
+    // Webhook completion at Rp 10,000 settles the Rp 2,540 quote and opens billing_ok
+    const webhookEvent = parseSumoPodWebhookPayload({
+      event_type: "payment.completed",
+      data: {
+        payment_id: initiated.paymentId,
+        order_id: initiated.orderId,
+        amount: 10_000,
+        fee: 650,
+        net_amount: 9_350,
+        payment_method: "qris",
+      },
+    });
+    const settled = await handleSumoPodWebhookEvent(env.DB, webhookEvent, nowMs + 1_000);
+    expect(settled).toEqual({
+      ok: true,
+      outcome: "paid",
+      quoteId: issued.id,
+      sourceLinkId: sourceId,
+    });
+
+    const quoteAfter = await firstRow<{ status: string; amount_idr: number }>(
+      "SELECT status, amount_idr FROM quotes WHERE id = ?",
+      issued.id,
+    );
+    expect(quoteAfter).toEqual({ status: "paid", amount_idr: 2_500 });
+    const paymentAfter = await firstRow<{ amount_idr: number }>(
+      "SELECT amount_idr FROM payments WHERE quote_id = ?",
+      issued.id,
+    );
+    expect(paymentAfter).toEqual({ amount_idr: 10_000 });
+    const linkAfter = await firstRow<{ billing_ok: number }>(
+      "SELECT billing_ok FROM links WHERE id = ?",
+      sourceId,
+    );
+    expect(linkAfter?.billing_ok).toBe(1);
+
+    // Once a below-minimum quote becomes stale, both canPay and belowMinOrder clear
+    const staleSourceId = await createSource(customerId, `SmallStale-${crypto.randomUUID().slice(0, 6)}`);
+    await env.DB.prepare("UPDATE links SET last_completed_inspection_at = ? WHERE id = ?")
+      .bind(ts, staleSourceId)
+      .run();
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries
+         (source_link_id, drive_file_id, file_name, mime, bytes, width, height, duration_ms, drive_modified_time, metered_at)
+       VALUES (?, ?, 'short2.mp4', 'video/mp4', 500000000, 1920, 1080, 60000, ?, ?)`,
+    )
+      .bind(staleSourceId, `file-${crypto.randomUUID()}`, ts, ts)
+      .run();
+    const { quote: q2 } = await createQuote(env.DB, staleSourceId, actor, undefined);
+    const issued2 = await issueQuote(env.DB, q2.id, actor, nowMs);
+    await env.DB.prepare("UPDATE quotes SET status = 'stale' WHERE id = ?").bind(issued2.id).run();
+    const feedStale = (await (
+      await SELF.fetch("http://localhost/api/me/sources", { headers: { cookie: customerCookie } })
+    ).json()) as { sources: { id: number; canPay: boolean; belowMinOrder: boolean }[] };
+    expect(feedStale.sources.find((s) => s.id === staleSourceId)).toMatchObject({
+      canPay: false,
+      belowMinOrder: false,
+    });
   });
 });
 
@@ -490,14 +639,15 @@ describe("SumoPod webhook settlement & HTTP endpoint", () => {
       mockSumoPodFetch({ payment_id: "sumo-pay-uuid-1" }),
     );
 
+    const feeIdr = Math.min(50, amountIdr);
     const webhookPayload = {
       event_type: "payment.completed",
       data: {
         payment_id: initiated.paymentId,
         order_id: initiated.orderId,
         amount: amountIdr,
-        fee: 650,
-        net_amount: amountIdr - 650,
+        fee: feeIdr,
+        net_amount: amountIdr - feeIdr,
         status: "completed",
         payment_method: "qris",
         paid_at: "2026-06-18T12:00:00Z",
@@ -545,8 +695,8 @@ describe("SumoPod webhook settlement & HTTP endpoint", () => {
     }>("SELECT status, fee_idr, net_amount_idr, payment_method FROM payment_sessions WHERE quote_id = ?", quoteId);
     expect(sessionRow).toEqual({
       status: "completed",
-      fee_idr: 650,
-      net_amount_idr: amountIdr - 650,
+      fee_idr: feeIdr,
+      net_amount_idr: amountIdr - feeIdr,
       payment_method: "qris",
     });
 

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:test";
 import { advanceInspection, pickCronCandidate, PAUSE_KEY, MAX_SUBREQUESTS, type CronClaimReason } from "../src/billing/inspection";
-import { autoIssueQuote, createQuote, recordPayment, resolveLedgerEntry, sourceBillingPanel, MAX_PRICING_ATTEMPTS } from "../src/billing/quotes";
-import { bytesChargeIdr, parseItemBreakdown } from "../src/billing/pricing";
+import { autoIssueQuote, createQuote, createRateCardVersion, recordPayment, resolveLedgerEntry, sourceBillingPanel, MAX_PRICING_ATTEMPTS } from "../src/billing/quotes";
+import { parseItemBreakdown, priceBytes } from "../src/billing/pricing";
 import { DriveApiError, type DriveClient } from "../src/billing/drive";
 import { OAuthTokenRejected } from "../src/billing/oauth";
 import { stamp } from "../src/billing/time";
@@ -78,12 +78,23 @@ describe("automatic quotation lifecycle", () => {
       doc("doc", "notes.gdoc", modified),
     ]);
     const [q] = await quotes(id);
-    expect(q).toMatchObject({ status: "issued", photo_count: 3, video_count: 1, bytes: 7_000_000, amount_idr: 121, fixed_fee_idr: 0, items_idr: 79, bytes_idr: 42, rate_card_version: 4, issued_at: stamp(T0) });
+    // Single flat per-GB v1 seed:
+    //   total bytes: 7,000,000 B × 5,000/GB = 35 → bytes_idr = 35, items_idr = 0, total = 35.
+    expect(q).toMatchObject({ status: "issued", photo_count: 3, video_count: 1, bytes: 7_000_000, amount_idr: 35, fixed_fee_idr: 0, items_idr: 0, bytes_idr: 35, rate_card_version: 1, issued_at: stamp(T0) });
     expect(await quotes(id)).toHaveLength(1);
     const b = parseItemBreakdown(q.item_breakdown_json);
-    expect(b).toMatchObject({ v: 2, photos: [2, 0, 1], videos: [0, 1, 0], videoMinutes: [0, 2, 0], videoCeilingBound: 1, bytesBrackets: [7_000_000, 0, 0, 0] });
-    if (b?.v !== 2) throw new Error("missing frozen v2 detail");
-    expect(b.photos[0] * b.rateCard.photoBucket1Idr + b.photos[2] * b.rateCard.photoBucket3Idr + b.videoChargedIdr.reduce((a, v) => a + v, 0)).toBe(q.items_idr);
+    expect(b).toMatchObject({
+      v: 4,
+      photoCount: 3,
+      videoCount: 1,
+      photoBytes: 4_000_000,
+      videoBytes: 3_000_000,
+      totalBytes: 7_000_000,
+      bytesIdr: 35,
+    });
+    if (b?.v !== 4) throw new Error("missing frozen v4 detail");
+    expect(b.photoBytes + b.videoBytes).toBe(b.totalBytes);
+    expect(b.bytesIdr).toBe(q.bytes_idr);
     expect(q.fixed_fee_idr + q.items_idr + q.bytes_idr).toBe(q.amount_idr);
     expect(q.ledger_revision).toBe((await sourceRow(id))!.ledger_revision);
     expect(JSON.parse((await audits(id, "quote.issue"))[0].detail).trigger).toBe("auto");
@@ -231,19 +242,37 @@ describe("review invalidation and pinned rendering", () => {
     }
   });
 
-  it("5.3 a historical v3 quote renders v3 unit prices; never-quoted sources use v4", async () => {
+  it("5.3 a historical pinned quote renders its pinned unit prices; never-quoted sources use the latest card", async () => {
+    const actor = await adminActor();
+    // Create a legacy 3-tier historical card (v2) and then a newer 4-tier current card (v3).
+    const pinnedCard = await createRateCardVersion(
+      env.DB,
+      {
+        per_gb_idr: 6_000,
+        min_order_idr: 20_000,
+      },
+      actor,
+    );
+    const latestCard = await createRateCardVersion(
+      env.DB,
+      {
+        per_gb_idr: 5_000,
+        min_order_idr: 10_000,
+      },
+      actor,
+    );
     const { id } = await source(undefined, false);
     await env.DB.prepare(`UPDATE links SET last_completed_inspection_at=? WHERE id=?`).bind(stamp(T0), id).run();
     await env.DB.prepare(`INSERT INTO quotes (source_link_id,rate_card_version,photo_count,video_count,bytes,amount_idr,fixed_fee_idr,items_idr,bytes_idr,status,issued_at)
-      VALUES (?,3,1,0,42000000000,432025,0,25,432000,'issued',?)`).bind(id, stamp(T0)).run();
+      VALUES (?,?,1,0,42000000000,252000,0,0,252000,'issued',?)`).bind(id, pinnedCard.version, stamp(T0)).run();
     const panel = await sourceBillingPanel(env.DB, id);
-    expect(panel.rateCard.version).toBe(3);
-    expect(panel.rateCard.bytesRate1Idr).toBe(12000);
-    expect(bytesChargeIdr(panel.activeQuote!.bytes, panel.rateCard)).toBe(panel.activeQuote!.bytesIdr);
+    expect(panel.rateCard.version).toBe(pinnedCard.version);
+    expect(panel.rateCard.perGbIdr).toBe(6_000);
+    expect(priceBytes(panel.activeQuote!.bytes, panel.rateCard.perGbIdr)).toBe(panel.activeQuote!.bytesIdr);
     expect(panel.activeQuote!.itemBreakdown).toBeNull();
-    expect(panel.pinnedRateCards.some((c) => c.version === 3)).toBe(true);
+    expect(panel.pinnedRateCards.some((c) => c.version === pinnedCard.version)).toBe(true);
     const never = await source(undefined, false);
-    expect((await sourceBillingPanel(env.DB, never.id)).rateCard.version).toBe(4);
+    expect((await sourceBillingPanel(env.DB, never.id)).rateCard.version).toBe(latestCard.version);
   });
 });
 

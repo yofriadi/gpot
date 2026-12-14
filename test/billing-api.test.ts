@@ -36,7 +36,7 @@ beforeEach(async () => {
 describe("billing mutations are admin-only (customers get 403)", () => {
   it("rejects every billing mutation for customers", async () => {
     const calls: [string, string, object][] = [
-      ["/api/billing/rate-cards", "POST", { photo_bucket_1_idr: 1 }],
+      ["/api/billing/rate-cards", "POST", { per_gb_idr: 5000 }],
       ["/api/billing/sources/1/quotes", "POST", {}],
       ["/api/billing/quotes/1/issue", "POST", {}],
       ["/api/billing/quotes/1/void", "POST", {}],
@@ -73,65 +73,34 @@ describe("billing mutations are admin-only (customers get 403)", () => {
 });
 
 describe("rate card API", () => {
-  const V2_FIELDS = {
-    fixed_job_fee_idr: 60_000,
-    video_ceiling_per_gb_idr: 3500,
-    bytes_free_gb: 15,
-    bytes_bracket_1_gb: 30,
-    bytes_bracket_2_gb: 100,
-    bytes_bracket_3_gb: 400,
-    bytes_rate_1_idr: 12_500,
-    bytes_rate_2_idr: 8000,
-    bytes_rate_3_idr: 3000,
-    bytes_rate_4_idr: 1250,
-  };
-
-  it("lists the seeded cards and creates new versions with the v2 fields (old ones retained)", async () => {
+  it("lists the seeded v1 card and creates new versions (old ones retained)", async () => {
     const list1 = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       headers: { cookie: adminCookie },
     });
     expect(list1.status).toBe(200);
     const before = ((await list1.json()) as { rateCards: Record<string, number>[] }).rateCards;
-    expect(before.length).toBeGreaterThanOrEqual(4); // v1 zero-filled + v2 + v3 + v4 seeds
+    expect(before.length).toBeGreaterThanOrEqual(1);
     const v1 = before.find((c) => c.version === 1)!;
-    const v2 = before.find((c) => c.version === 2)!;
-    const v3 = before.find((c) => c.version === 3)!;
-    const v4 = before.find((c) => c.version === 4)!;
-    expect(v1.fixedJobFeeIdr).toBe(0); // zero-filled v1
-    expect(v2.fixedJobFeeIdr).toBe(50_000); // seeded v2
-    expect(v3.fixedJobFeeIdr).toBe(0); // seeded v3 (migration 0008): pure scaling, no fee
-    expect(v3.bytesFreeGb).toBe(0);
-    expect(v3.bytesRate1Idr).toBe(12_000);
-    expect(v3.bytesRate2Idr).toBe(6_000);
-    expect(v4.fixedJobFeeIdr).toBe(0); // seeded v4 (migration 0009): v3's rates halved
-    expect(v4.bytesFreeGb).toBe(0);
-    expect(v4.bytesRate1Idr).toBe(6_000);
-    expect(v4.bytesRate2Idr).toBe(3_000);
-    expect(v4.bytesRate3Idr).toBe(2_000);
-    expect(v4.bytesRate4Idr).toBe(750);
+    expect(v1.perGbIdr).toBe(5_000);
+    expect(v1.minOrderIdr).toBe(10_000);
 
     const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       method: "POST",
       headers: { ...ORIGIN, cookie: adminCookie },
       body: JSON.stringify({
-        photo_bucket_1_idr: 2500,
-        photo_bucket_2_idr: 4500,
-        photo_bucket_3_idr: 6500,
-        video_per_minute_idr: 1200,
-        ...V2_FIELDS,
+        per_gb_idr: 4_500,
+        min_order_idr: 15_000,
       }),
     });
     expect(create.status).toBe(201);
     const created = (await create.json()) as {
       version: number;
-      fixedJobFeeIdr: number;
-      bytesFreeGb: number;
-      bytesBracket1Gb: number;
+      perGbIdr: number;
+      minOrderIdr: number;
     };
     expect(created.version).toBe(before[0].version + 1);
-    expect(created.fixedJobFeeIdr).toBe(60_000);
-    expect(created.bytesFreeGb).toBe(15);
-    expect(created.bytesBracket1Gb).toBe(30);
+    expect(created.perGbIdr).toBe(4_500);
+    expect(created.minOrderIdr).toBe(15_000);
 
     const list2 = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       headers: { cookie: adminCookie },
@@ -140,7 +109,7 @@ describe("rate card API", () => {
     expect(after.length).toBe(before.length + 1); // previous versions retained
   });
 
-  it("audit-logs rate-card version creation with the new fields", async () => {
+  it("audit-logs rate-card version creation with all flat rate fields", async () => {
     const before = await env.DB.prepare(
       "SELECT COUNT(*) AS n FROM audit_log WHERE action='rate_card.create'",
     ).first<{ n: number }>();
@@ -148,11 +117,8 @@ describe("rate card API", () => {
       method: "POST",
       headers: { ...ORIGIN, cookie: adminCookie },
       body: JSON.stringify({
-        photo_bucket_1_idr: 25,
-        photo_bucket_2_idr: 50,
-        photo_bucket_3_idr: 100,
-        video_per_minute_idr: 40,
-        ...V2_FIELDS,
+        per_gb_idr: 5_000,
+        min_order_idr: 10_000,
       }),
     });
     expect(create.status).toBe(201);
@@ -163,34 +129,23 @@ describe("rate card API", () => {
     const latest = await env.DB.prepare(
       "SELECT detail FROM audit_log WHERE action='rate_card.create' ORDER BY id DESC LIMIT 1",
     ).first<{ detail: string }>();
-    expect(latest!.detail).toContain("fixed_job_fee_idr");
-    expect(latest!.detail).toContain("bytes_rate_4_idr");
+    expect(latest!.detail).toContain("per_gb_idr");
+    expect(latest!.detail).toContain("min_order_idr");
   });
 
   it("validates amounts: negatives and non-integers are 400", async () => {
     for (const [key, bad] of [
-      ["photo_bucket_1_idr", -5],
-      ["fixed_job_fee_idr", -50_000],
-      ["bytes_free_gb", -15],
-      ["bytes_rate_1_idr", -12_000],
-      ["fixed_job_fee_idr", 12.5],
-      ["bytes_rate_2_idr", "8000"],
+      ["per_gb_idr", -5],
+      ["min_order_idr", -10_000],
+      ["per_gb_idr", 12.5],
+      ["min_order_idr", "10000"],
     ] as const) {
       const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
         method: "POST",
         headers: { ...ORIGIN, cookie: adminCookie },
         body: JSON.stringify({
-          photo_bucket_1_idr: 25,
-          photo_bucket_2_idr: 50,
-          photo_bucket_3_idr: 100,
-          video_per_minute_idr: 40,
-          fixed_job_fee_idr: 50_000,
-          video_ceiling_per_gb_idr: 3000,
-          bytes_free_gb: 15,
-          bytes_rate_1_idr: 12_000,
-          bytes_rate_2_idr: 8000,
-          bytes_rate_3_idr: 3000,
-          bytes_rate_4_idr: 1250,
+          per_gb_idr: 5_000,
+          min_order_idr: 10_000,
           [key]: bad,
         }),
       });
@@ -198,78 +153,28 @@ describe("rate card API", () => {
     }
   });
 
-  it("rejects inverted bracket bounds with 400", async () => {
-    const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
-      method: "POST",
-      headers: { ...ORIGIN, cookie: adminCookie },
-      body: JSON.stringify({
-        photo_bucket_1_idr: 25,
-        photo_bucket_2_idr: 50,
-        photo_bucket_3_idr: 100,
-        video_per_minute_idr: 40,
-        fixed_job_fee_idr: 50_000,
-        video_ceiling_per_gb_idr: 3000,
-        bytes_free_gb: 15,
-        bytes_rate_1_idr: 12_000,
-        bytes_rate_2_idr: 8000,
-        bytes_rate_3_idr: 3000,
-        bytes_rate_4_idr: 1250,
-        bytes_bracket_1_gb: 200,
-        bytes_bracket_2_gb: 100,
-        bytes_bracket_3_gb: 400,
-      }),
-    });
-    expect(res.status).toBe(400);
-  });
-  it.each([
-    ["fixed_job_fee_idr", 50_000],
-    ["bytes_free_gb", 15],
-    ["bytes_rate_1_idr", 6_000],
-    ["bytes_bracket_1_gb", 20],
-  ])("rejects 4-tier cards that supply %s with 400", async (key, val) => {
-    const res = await SELF.fetch("http://localhost/api/billing/rate-cards", {
-      method: "POST",
-      headers: { ...ORIGIN, cookie: adminCookie },
-      body: JSON.stringify({
-        photo_bucket_1_idr: 20,
-        photo_bucket_2_idr: 35,
-        photo_bucket_3_idr: 65,
-        photo_bucket_4_idr: 130,
-        video_per_minute_idr: 300,
-        video_ceiling_per_gb_idr: 5000,
-        [key]: val,
-      }),
-    });
-    expect(res.status).toBe(400);
-    expect(((await res.json()) as { error: string }).error).toContain("4-tier rate cards do not accept fixed fees or storage bracket configuration");
-  });
-
-  it("creates a 4-tier card and prices quotes end-to-end with 4 photo tiers", async () => {
+  it("creates a flat rate card and prices quotes end-to-end by total GB", async () => {
     const create = await SELF.fetch("http://localhost/api/billing/rate-cards", {
       method: "POST",
       headers: { ...ORIGIN, cookie: adminCookie },
       body: JSON.stringify({
-        photo_bucket_1_idr: 20,
-        photo_bucket_2_idr: 35,
-        photo_bucket_3_idr: 65,
-        photo_bucket_4_idr: 130,
-        video_per_minute_idr: 300,
-        video_ceiling_per_gb_idr: 5000,
+        per_gb_idr: 5_000,
+        min_order_idr: 10_000,
       }),
     });
     expect(create.status).toBe(201);
-    const card = (await create.json()) as { version: number; photoBucket4Idr: number };
-    expect(card.photoBucket4Idr).toBe(130);
+    const card = (await create.json()) as { version: number; perGbIdr: number };
+    expect(card.perGbIdr).toBe(5_000);
 
     const customer = await createCustomer();
-    const sourceId = await createSource(customer, "https://drive.google.com/drive/folders/test4tier");
+    const sourceId = await createSource(customer, "https://drive.google.com/drive/folders/testflat");
     await env.DB.prepare(
       "UPDATE links SET last_completed_inspection_at = datetime('now') WHERE id = ?",
     ).bind(sourceId).run();
     await env.DB.prepare(
-      `INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, bytes, width, height, drive_modified_time, metered_at)
-       VALUES (?, 'f1', '12mp.jpg', 'image/jpeg', 2000000, 4000, 3000, datetime('now'), datetime('now')),
-              (?, 'f2', '26mp.jpg', 'image/jpeg', 15000000, 6240, 4160, datetime('now'), datetime('now'))`,
+      `INSERT INTO ledger_entries (source_link_id, drive_file_id, file_name, mime, bytes, width, height, duration_ms, drive_modified_time, metered_at)
+       VALUES (?, 'f1', 'photo.jpg', 'image/jpeg', 500000000, 4000, 3000, NULL, datetime('now'), datetime('now')),
+              (?, 'f2', 'clip.mp4', 'video/mp4', 500000000, 1920, 1080, 60000, datetime('now'), datetime('now'))`,
     ).bind(sourceId, sourceId).run();
 
     const quoteRes = await SELF.fetch(`http://localhost/api/billing/sources/${sourceId}/quotes`, {
@@ -277,14 +182,28 @@ describe("rate card API", () => {
       headers: { ...ORIGIN, cookie: adminCookie },
     });
     expect(quoteRes.status).toBe(201);
-    const { quote } = (await quoteRes.json()) as { quote: { id: number; amountIdr: number; rateCardVersion: number; itemBreakdownJson: string } };
+    const { quote } = (await quoteRes.json()) as {
+      quote: { id: number; amountIdr: number; rateCardVersion: number; itemBreakdownJson: string };
+    };
     expect(quote.rateCardVersion).toBe(card.version);
-    // 12 MP is Bucket 2 (35 IDR), 26 MP is Bucket 3 (65 IDR) -> 35 + 65 = 100 IDR
-    expect(quote.amountIdr).toBe(100);
+    // 1.0 GB total (0.5 GB photo + 0.5 GB video) × 5,000/GB = 5,000 IDR
+    expect(quote.amountIdr).toBe(5_000);
 
-    const breakdown = JSON.parse(quote.itemBreakdownJson) as { photos: number[]; rateCard: { photoBucket4Idr: number } };
-    expect(breakdown.photos).toEqual([0, 1, 1, 0]);
-    expect(breakdown.rateCard.photoBucket4Idr).toBe(130);
+    const breakdown = JSON.parse(quote.itemBreakdownJson) as {
+      v: number;
+      photoBytes: number;
+      videoBytes: number;
+      totalBytes: number;
+      bytesIdr: number;
+      rateCard: { perGbIdr: number; minOrderIdr: number };
+    };
+    expect(breakdown.v).toBe(4);
+    expect(breakdown.photoBytes).toBe(500_000_000);
+    expect(breakdown.videoBytes).toBe(500_000_000);
+    expect(breakdown.totalBytes).toBe(1_000_000_000);
+    expect(breakdown.bytesIdr).toBe(5_000);
+    expect(breakdown.rateCard.perGbIdr).toBe(5_000);
+    expect(breakdown.rateCard.minOrderIdr).toBe(10_000);
     const row = await env.DB.prepare(
       "SELECT amount_idr, fixed_fee_idr, items_idr, bytes_idr, item_breakdown_json FROM quotes WHERE id = ?",
     ).bind(quote.id).first<{
@@ -294,13 +213,13 @@ describe("rate card API", () => {
       bytes_idr: number;
       item_breakdown_json: string;
     }>();
-    expect(row!.amount_idr).toBe(100);
+    expect(row!.amount_idr).toBe(5_000);
     expect(row!.fixed_fee_idr).toBe(0);
-    expect(row!.items_idr).toBe(100);
-    expect(row!.bytes_idr).toBe(0);
+    expect(row!.items_idr).toBe(0);
+    expect(row!.bytes_idr).toBe(5_000);
     const persistedBreakdown = JSON.parse(row!.item_breakdown_json);
-    expect(persistedBreakdown.photos).toEqual([0, 1, 1, 0]);
-    expect(persistedBreakdown.rateCard.photoBucket4Idr).toBe(130);
+    expect(persistedBreakdown.v).toBe(4);
+    expect(persistedBreakdown.rateCard.perGbIdr).toBe(5_000);
   });
 });
 

@@ -57,7 +57,8 @@ it("never-quoted sources expose the complete current card independently of quote
   expect(view.visibleQuotes).toEqual([]);
   expect(view.currentRateCard).toEqual(panel.rateCard);
   expect(view.currentRateCard?.version).toBe((await currentRateCard(env.DB)).version);
-  expect(view.currentRateCard).toHaveProperty("bytesRate1Idr", 6000);
+  expect(view.currentRateCard).toHaveProperty("perGbIdr", 5_000);
+  expect(view.currentRateCard).toHaveProperty("minOrderIdr", 10_000);
 });
 
 it("voided published history still uses only its pinned card, not a current-card basis", async () => {
@@ -100,30 +101,45 @@ it("parseRateCardPayload returns specific field validation errors instead of thr
   const rc = getMessages("en").admin.billing.rateCard;
   expect(
     parseRateCardPayload(
-      { b1: "12", b2: "25", b3: "50", b4: "100", vmin: "20", ceiling: "1500" },
+      {
+        perGb: "5000",
+        minOrder: "10000",
+      },
       rc,
     ),
   ).toEqual({
     ok: true,
     payload: {
-      photo_bucket_1_idr: 12,
-      photo_bucket_2_idr: 25,
-      photo_bucket_3_idr: 50,
-      photo_bucket_4_idr: 100,
-      video_per_minute_idr: 20,
-      video_ceiling_per_gb_idr: 1500,
+      per_gb_idr: 5_000,
+      min_order_idr: 10_000,
     },
   });
 
   for (const bad of ["", "   ", "1.500", "1,500", "12.5", "-1", "abc"]) {
     expect(
       parseRateCardPayload(
-        { b1: bad, b2: "25", b3: "50", b4: "100", vmin: "20", ceiling: "1500" },
+        {
+          perGb: bad,
+          minOrder: "10000",
+        },
         rc,
       ),
     ).toEqual({
       ok: false,
-      error: rc.nonNegativeIntError(rc.fieldBucket1Name),
+      error: rc.nonNegativeIntError(rc.fieldPerGbName),
     });
   }
+
+  expect(
+    parseRateCardPayload(
+      {
+        perGb: "5000",
+        minOrder: "-1",
+      },
+      rc,
+    ),
+  ).toEqual({
+    ok: false,
+    error: rc.nonNegativeIntError(rc.fieldMinOrderName),
+  });
 });

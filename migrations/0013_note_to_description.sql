@@ -1,1 +1,0 @@
-ALTER TABLE `links` RENAME COLUMN "note" TO "description";

@@ -14,6 +14,7 @@ import type { BatchItem } from "drizzle-orm/batch";
 import { rateCards } from "../db/schema";
 import {
   computeQuotePrice,
+  effectivePaymentAmountIdr,
   parseItemBreakdown,
   PricingError,
   type RateCardPrices,
@@ -23,7 +24,6 @@ import {
 import { googleCostReference, breakevenMonths, GOOGLE_COST_LABEL } from "./google-cost";
 import { stamp, stampHoursBefore } from "./time";
 import { deriveQuotationState } from "./quotation-state";
-import { sourceSeparateBackupPanel } from "./separate-backup";
 
 export class BillingError extends Error {
   constructor(
@@ -44,7 +44,7 @@ const notFound = (m: string) => new BillingError(404, m);
 //
 // These are CODE, not rate-card columns, because they are not prices. A rate
 // card is an append-only record of what the customer was charged, and every
-// column on it is an input to an amount — `bytes_bracket_1..3_gb` look like
+// Every column on rate_cards is an input to quote pricing or payment eligibility.
 // policy but ARE rate-card data, because moving a bracket bound changes what
 // a quote costs, and an issued quote must keep reproducing its own amount
 // from its own pinned version forever.
@@ -242,21 +242,8 @@ async function requireSource(d1: D1Database, sourceId: number) {
 /** Every rate-card column a price calculation needs, in D1 snake_case. */
 interface RawRateCard {
   version: number;
-  photo_bucket_1_idr: number;
-  photo_bucket_2_idr: number;
-  photo_bucket_3_idr: number;
-  photo_bucket_4_idr: number | null;
-  video_per_minute_idr: number;
-  fixed_job_fee_idr: number;
-  video_ceiling_per_gb_idr: number;
-  bytes_free_gb: number;
-  bytes_bracket_1_gb: number;
-  bytes_bracket_2_gb: number;
-  bytes_bracket_3_gb: number;
-  bytes_rate_1_idr: number;
-  bytes_rate_2_idr: number;
-  bytes_rate_3_idr: number;
-  bytes_rate_4_idr: number;
+  per_gb_idr: number;
+  min_order_idr: number;
   created_at: string;
 }
 
@@ -285,21 +272,8 @@ export async function rateCardAtVersion(d1: D1Database, version: number) {
 
 function cardPrices(card: Omit<RawRateCard, "version" | "created_at">): RateCardPrices {
   return {
-    photoBucket1Idr: card.photo_bucket_1_idr,
-    photoBucket2Idr: card.photo_bucket_2_idr,
-    photoBucket3Idr: card.photo_bucket_3_idr,
-    photoBucket4Idr: card.photo_bucket_4_idr ?? undefined,
-    videoPerMinuteIdr: card.video_per_minute_idr,
-    fixedJobFeeIdr: card.fixed_job_fee_idr ?? 0,
-    videoCeilingPerGbIdr: card.video_ceiling_per_gb_idr ?? 0,
-    bytesFreeGb: card.bytes_free_gb ?? 0,
-    bytesBracket1Gb: card.bytes_bracket_1_gb ?? 30,
-    bytesBracket2Gb: card.bytes_bracket_2_gb ?? 100,
-    bytesBracket3Gb: card.bytes_bracket_3_gb ?? 400,
-    bytesRate1Idr: card.bytes_rate_1_idr ?? 0,
-    bytesRate2Idr: card.bytes_rate_2_idr ?? 0,
-    bytesRate3Idr: card.bytes_rate_3_idr ?? 0,
-    bytesRate4Idr: card.bytes_rate_4_idr ?? 0,
+    perGbIdr: card.per_gb_idr,
+    minOrderIdr: card.min_order_idr,
   };
 }
 
@@ -489,6 +463,18 @@ export function quoteCoversLedgerSql(quote: string, source: string, timestamp: s
       SELECT 1 FROM ledger_entries le WHERE le.source_link_id=${source}.id
         AND le.pending_metadata=0 AND le.needs_review=0 AND le.excluded=0
         AND le.metered_at > ${timestamp}))`;
+}
+
+/**
+ * Effective payable amount SQL for a quote row, matching `effectivePaymentAmountIdr`:
+ * raises positive quotes below their pinned rate card's `min_order_idr` to `min_order_idr`.
+ */
+export function quotePayableAmountSql(quote: string): string {
+  return `(SELECT CASE
+      WHEN ${quote}.amount_idr > 0 AND rc.min_order_idr > 0 AND ${quote}.amount_idr < rc.min_order_idr
+      THEN rc.min_order_idr
+      ELSE ${quote}.amount_idr
+    END FROM rate_cards rc WHERE rc.version = ${quote}.rate_card_version)`;
 }
 
 /** Same-second changes and billable removals also stale an active quote. */
@@ -985,9 +971,17 @@ export async function recordPayment(
     paymentNote = note;
   }
 
-  const quote = await d1.prepare("SELECT * FROM quotes WHERE id = ?").bind(quoteId).first();
+  const quote = await d1
+    .prepare(
+      `SELECT q.*, rc.min_order_idr
+       FROM quotes q
+       JOIN rate_cards rc ON rc.version = q.rate_card_version
+       WHERE q.id = ?`,
+    )
+    .bind(quoteId)
+    .first();
   if (!quote) throw notFound("Quote not found");
-  const q = quote as unknown as RawQuote;
+  const q = quote as unknown as RawQuote & { min_order_idr: number };
   if (q.status === "stale") {
     throw conflict(
       "This quote is stale (the ledger grew after it was issued) — issue a fresh quote",
@@ -996,9 +990,12 @@ export async function recordPayment(
   if (q.status !== "issued") {
     throw conflict(`Only issued quotes are payable (status: ${q.status})`);
   }
-  if (q.amount_idr !== amountIdr) {
+  const payableAmountIdr = effectivePaymentAmountIdr(q.amount_idr, q.min_order_idr);
+  if (amountIdr !== q.amount_idr && amountIdr !== payableAmountIdr) {
     throw conflict(
-      `Payment amount must equal the quote amount (Rp ${q.amount_idr.toLocaleString("id-ID")})`,
+      payableAmountIdr !== q.amount_idr
+        ? `Payment amount must equal the quote amount (${formatIdr(q.amount_idr)}) or minimum order (${formatIdr(payableAmountIdr)})`
+        : `Payment amount must equal the quote amount (${formatIdr(q.amount_idr)})`,
     );
   }
 
@@ -1014,7 +1011,8 @@ export async function recordPayment(
     d.run(
       sql.raw(
         `UPDATE quotes SET status='paid', paid_at='${nowIso}'
-         WHERE id=${quoteId} AND status='issued' AND amount_idr=${amountIdr}
+         WHERE id=${quoteId} AND status='issued'
+           AND (amount_idr=${amountIdr} OR ${quotePayableAmountSql("quotes")}=${amountIdr})
            AND EXISTS (SELECT 1 FROM links l WHERE l.id=quotes.source_link_id
              AND ${quoteCoversLedgerSql("quotes", "l", "COALESCE(quotes.issued_at, quotes.created_at)")})`,
       ),
@@ -1072,119 +1070,35 @@ export async function lastPaymentAt(d1: D1Database, sourceId: number): Promise<s
 export async function createRateCardVersion(
   d1: D1Database,
   values: {
-    photo_bucket_1_idr: unknown;
-    photo_bucket_2_idr: unknown;
-    photo_bucket_3_idr: unknown;
-    photo_bucket_4_idr?: unknown;
-    video_per_minute_idr: unknown;
-    video_ceiling_per_gb_idr?: unknown;
-    fixed_job_fee_idr?: unknown;
-    bytes_free_gb?: unknown;
-    bytes_bracket_1_gb?: unknown;
-    bytes_bracket_2_gb?: unknown;
-    bytes_bracket_3_gb?: unknown;
-    bytes_rate_1_idr?: unknown;
-    bytes_rate_2_idr?: unknown;
-    bytes_rate_3_idr?: unknown;
-    bytes_rate_4_idr?: unknown;
+    per_gb_idr: unknown;
+    min_order_idr?: unknown;
   },
   actor: BillingActor,
 ) {
   const d = drizzle(d1);
-  const parsed: Record<string, number> = {};
-  for (const key of [
-    "photo_bucket_1_idr",
-    "photo_bucket_2_idr",
-    "photo_bucket_3_idr",
-    "video_per_minute_idr",
-    "video_ceiling_per_gb_idr",
-  ] as const) {
-    const v = values[key];
-    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
-      throw badRequest(`${key} must be a non-negative integer`);
-    }
-    parsed[key] = v;
+  const parsed: { per_gb_idr: number; min_order_idr: number } = {
+    per_gb_idr: 0,
+    min_order_idr: 0,
+  };
+  const v = values.per_gb_idr;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
+    throw badRequest("per_gb_idr must be a non-negative integer");
   }
-  const is4Tier = values.photo_bucket_4_idr !== undefined && values.photo_bucket_4_idr !== null;
-  if (is4Tier) {
-    const p4 = values.photo_bucket_4_idr;
-    if (typeof p4 !== "number" || !Number.isInteger(p4) || p4 < 0 || p4 > 1_000_000_000) {
-      throw badRequest("photo_bucket_4_idr must be a non-negative integer");
-    }
-    parsed.photo_bucket_4_idr = p4;
-    // Clean-room: 4-tier cards reject fixed fees and storage rates to prevent silent ignoring
-    const hasFeeOrBytes = (
-      (values.fixed_job_fee_idr !== undefined && values.fixed_job_fee_idr !== null && Number(values.fixed_job_fee_idr) > 0) ||
-      (values.bytes_free_gb !== undefined && values.bytes_free_gb !== null && Number(values.bytes_free_gb) > 0) ||
-      (values.bytes_rate_1_idr !== undefined && values.bytes_rate_1_idr !== null && Number(values.bytes_rate_1_idr) > 0) ||
-      (values.bytes_rate_2_idr !== undefined && values.bytes_rate_2_idr !== null && Number(values.bytes_rate_2_idr) > 0) ||
-      (values.bytes_rate_3_idr !== undefined && values.bytes_rate_3_idr !== null && Number(values.bytes_rate_3_idr) > 0) ||
-      (values.bytes_rate_4_idr !== undefined && values.bytes_rate_4_idr !== null && Number(values.bytes_rate_4_idr) > 0) ||
-      (values.bytes_bracket_1_gb !== undefined && values.bytes_bracket_1_gb !== null && values.bytes_bracket_1_gb !== 30) ||
-      (values.bytes_bracket_2_gb !== undefined && values.bytes_bracket_2_gb !== null && values.bytes_bracket_2_gb !== 100) ||
-      (values.bytes_bracket_3_gb !== undefined && values.bytes_bracket_3_gb !== null && values.bytes_bracket_3_gb !== 400)
-    );
-    if (hasFeeOrBytes) {
-      throw badRequest("4-tier rate cards do not accept fixed fees or storage bracket configuration");
-    }
+  parsed.per_gb_idr = v;
+  const rawMin = values.min_order_idr;
+  if (rawMin === undefined || rawMin === null) {
+    parsed.min_order_idr = 0;
+  } else if (typeof rawMin !== "number" || !Number.isInteger(rawMin) || rawMin < 0 || rawMin > 1_000_000_000) {
+    throw badRequest("min_order_idr must be a non-negative integer");
+  } else {
+    parsed.min_order_idr = rawMin;
   }
-  for (const key of [
-    "fixed_job_fee_idr",
-    "bytes_free_gb",
-    "bytes_rate_1_idr",
-    "bytes_rate_2_idr",
-    "bytes_rate_3_idr",
-    "bytes_rate_4_idr",
-  ] as const) {
-    const v = values[key];
-    if (v === undefined || v === null) {
-      if (!is4Tier) {
-        throw badRequest(`${key} must be a non-negative integer`);
-      }
-      parsed[key] = 0;
-      continue;
-    }
-    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
-      throw badRequest(`${key} must be a non-negative integer`);
-    }
-    parsed[key] = v;
-  }
-  for (const key of ["bytes_bracket_1_gb", "bytes_bracket_2_gb", "bytes_bracket_3_gb"] as const) {
-    const v = values[key];
-    if (v === undefined || v === null) continue;
-    if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 1_000_000_000) {
-      throw badRequest(`${key} must be a non-negative integer`);
-    }
-    parsed[key] = v;
-  }
-  const bracket1 = parsed.bytes_bracket_1_gb ?? 30;
-  const bracket2 = parsed.bytes_bracket_2_gb ?? 100;
-  const bracket3 = parsed.bytes_bracket_3_gb ?? 400;
-  if (bracket1 > bracket2 || bracket2 > bracket3) {
-    throw badRequest("bytes bracket bounds must be non-decreasing");
-  }
-  parsed.bytes_bracket_1_gb = bracket1;
-  parsed.bytes_bracket_2_gb = bracket2;
-  parsed.bytes_bracket_3_gb = bracket3;
   const results = await runBatch(d, [
     d
       .insert(rateCards)
       .values({
-        photoBucket1Idr: parsed.photo_bucket_1_idr,
-        photoBucket2Idr: parsed.photo_bucket_2_idr,
-        photoBucket3Idr: parsed.photo_bucket_3_idr,
-        photoBucket4Idr: parsed.photo_bucket_4_idr ?? null,
-        videoPerMinuteIdr: parsed.video_per_minute_idr,
-        fixedJobFeeIdr: parsed.fixed_job_fee_idr,
-        videoCeilingPerGbIdr: parsed.video_ceiling_per_gb_idr,
-        bytesFreeGb: parsed.bytes_free_gb,
-        bytesBracket1Gb: parsed.bytes_bracket_1_gb,
-        bytesBracket2Gb: parsed.bytes_bracket_2_gb,
-        bytesBracket3Gb: parsed.bytes_bracket_3_gb,
-        bytesRate1Idr: parsed.bytes_rate_1_idr,
-        bytesRate2Idr: parsed.bytes_rate_2_idr,
-        bytesRate3Idr: parsed.bytes_rate_3_idr,
-        bytesRate4Idr: parsed.bytes_rate_4_idr,
+        perGbIdr: parsed.per_gb_idr,
+        minOrderIdr: parsed.min_order_idr,
         createdBy: actor.id,
       })
       .returning() as unknown as BatchItem<"sqlite">,
@@ -1372,7 +1286,7 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     : await currentRateCard(d1);
   // One lookup regardless of history length, and one bound parameter (D1's
   // parameter limit must not turn large histories into another request loop).
-  const versions = [...new Set(published.filter((q) => q.itemBreakdown?.v !== 2)
+  const versions = [...new Set(published.filter((q) => q.itemBreakdown?.v !== 4)
     .map((q) => q.rateCardVersion))].filter((v) => v !== card.version);
   const historical = versions.length === 0 ? [] : (await d1.prepare(
     "SELECT * FROM rate_cards WHERE version IN (SELECT value FROM json_each(?))",
@@ -1456,18 +1370,6 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
     billable: summary.billable,
   });
   const holdBound = quotationState === "holding" ? holdBoundIso(source.last_completed_inspection_at) : null;
-  // Separate backup orders can only exist for a source with at least one paid
-  // base quote; skip the extra D1 reads entirely for never-paid sources.
-  const separateBackup = all.some((q) => q.status === "paid")
-    ? await sourceSeparateBackupPanel(d1, sourceId)
-    : {
-        activeOrder: null,
-        orders: [],
-        preview: null,
-        downloadQuota: null,
-        downloadRequests: [],
-        paymentSessions: [],
-      };
   return {
     source: {
       id: source.id,
@@ -1545,14 +1447,6 @@ export async function sourceBillingPanel(d1: D1Database, sourceId: number) {
       settledAt: s.settled_at,
       createdAt: s.created_at,
     })),
-    separateBackup: {
-      activeOrder: separateBackup.activeOrder,
-      orders: separateBackup.orders,
-      preview: separateBackup.preview,
-      downloadQuota: separateBackup.downloadQuota,
-      downloadRequests: separateBackup.downloadRequests,
-    },
-    separateBackupPaymentSessions: separateBackup.paymentSessions,
     warnings: {
       needsReview: summary.needs_review,
       excluded: summary.excluded,

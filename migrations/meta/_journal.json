@@ -5,141 +5,15 @@
     {
       "idx": 0,
       "version": "6",
-      "when": 1786872946070,
-      "tag": "0000_curious_shatterstar",
+      "when": 1797078000000,
+      "tag": "0000_init",
       "breakpoints": true
     },
     {
       "idx": 1,
       "version": "6",
-      "when": 1787138972000,
-      "tag": "0001_link_invariants",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "6",
-      "when": 1787054780000,
-      "tag": "0002_source_of_truth",
-      "breakpoints": true
-    },
-    {
-      "idx": 3,
-      "version": "6",
-      "when": 1787116900000,
-      "tag": "0003_simplify_shares",
-      "breakpoints": true
-    },
-    {
-      "idx": 4,
-      "version": "6",
-      "when": 1787729622944,
-      "tag": "0004_billing_and_metering",
-      "breakpoints": true
-    },
-    {
-      "idx": 5,
-      "version": "6",
-      "when": 1788759823451,
-      "tag": "0005_byte_based_pricing",
-      "breakpoints": true
-    },
-    {
-      "idx": 6,
-      "version": "6",
-      "when": 1788770494535,
-      "tag": "0006_login_codes",
-      "breakpoints": true
-    },
-    {
-      "idx": 7,
-      "version": "6",
-      "when": 1789154916849,
-      "tag": "0007_grey_moonstone",
-      "breakpoints": true
-    },
-    {
-      "idx": 8,
-      "version": "6",
-      "when": 1789213285681,
-      "tag": "0008_v3_rate_card",
-      "breakpoints": true
-    },
-    {
-      "idx": 9,
-      "version": "6",
-      "when": 1789276576563,
-      "tag": "0009_v4_rate_card",
-      "breakpoints": true
-    },
-    {
-      "idx": 10,
-      "version": "6",
-      "when": 1789340000000,
-      "tag": "0010_automatic_quotation",
-      "breakpoints": true
-    },
-    {
-      "idx": 11,
-      "version": "6",
-      "when": 1789500000000,
-      "tag": "0011_quotation_consistency",
-      "breakpoints": true
-    },
-    {
-      "idx": 12,
-      "version": "6",
-      "when": 1789747985355,
-      "tag": "0012_hot_path_indexes",
-      "breakpoints": true
-    },
-    {
-      "idx": 13,
-      "version": "6",
-      "when": 1789829098986,
-      "tag": "0013_note_to_description",
-      "breakpoints": true
-    },
-    {
-      "idx": 14,
-      "version": "6",
-      "when": 1792648569053,
-      "tag": "0014_breezy_wallflower",
-      "breakpoints": true
-    },
-    {
-      "idx": 15,
-      "version": "6",
-      "when": 1794808612930,
-      "tag": "0015_add_user_google_sub",
-      "breakpoints": true
-    },
-    {
-      "idx": 16,
-      "version": "6",
-      "when": 1794808617447,
-      "tag": "0016_drop_login_codes",
-      "breakpoints": true
-    },
-    {
-      "idx": 17,
-      "version": "6",
-      "when": 1796651400000,
-      "tag": "0017_sumopod_payments",
-      "breakpoints": true
-    },
-    {
-      "idx": 18,
-      "version": "6",
-      "when": 1796806000000,
-      "tag": "0018_separate_backup",
-      "breakpoints": true
-    },
-    {
-      "idx": 19,
-      "version": "6",
-      "when": 1796892000000,
-      "tag": "0019_separate_backup_downloads",
+      "when": 1797290000000,
+      "tag": "0001_upload_progress",
       "breakpoints": true
     }
   ]

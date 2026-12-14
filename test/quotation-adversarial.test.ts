@@ -92,8 +92,8 @@ it("large pinned-card histories use a bounded number of D1 calls and preserve ev
   const id = await createSource(await createCustomer(), crypto.randomUUID());
   const actor = await adminActor();
   for (let v = 5; v < 65; v++) {
-    await env.DB.prepare(`INSERT INTO rate_cards (version,photo_bucket_1_idr,photo_bucket_2_idr,photo_bucket_3_idr,video_per_minute_idr,created_by)
-      VALUES (?,12,25,50,30,?)`).bind(v, actor.id).run();
+    await env.DB.prepare(`INSERT INTO rate_cards (version,per_gb_idr,min_order_idr,created_by)
+      VALUES (?,5000,10000,?)`).bind(v, actor.id).run();
     await env.DB.prepare(`INSERT INTO quotes (source_link_id,rate_card_version,photo_count,video_count,bytes,amount_idr,status,issued_at)
       VALUES (?,?,1,0,1000,13,'void','2026-08-01 00:00:00')`).bind(id, v).run();
   }
@@ -110,32 +110,29 @@ it("large pinned-card histories use a bounded number of D1 calls and preserve ev
   expect(panel.pinnedRateCards.map((c) => c.version).sort((a, b) => a - b)).toEqual(Array.from({ length: 60 }, (_, i) => i + 5));
 });
 
-async function largeDurationSource() {
+async function largeBytesSource() {
   const drive = new FakeDrive();
   const root = crypto.randomUUID();
-  drive.setRoot(root, [{ id: "v", name: "v.mp4", mimeType: "video/mp4", size: "1000" }]);
+  drive.setRoot(root, [{ id: "v", name: "v.mp4", mimeType: "video/mp4", size: String(Number.MAX_SAFE_INTEGER) }]);
   const id = await createSource(await createCustomer(), root);
   const actor = await adminActor();
   await createRateCardVersion(env.DB, {
-    photo_bucket_1_idr: 12, photo_bucket_2_idr: 25, photo_bucket_3_idr: 50, video_per_minute_idr: 30,
-    fixed_job_fee_idr: 0, video_ceiling_per_gb_idr: 1500, bytes_free_gb: 0,
-    bytes_rate_1_idr: 6000, bytes_rate_2_idr: 3000, bytes_rate_3_idr: 2000, bytes_rate_4_idr: 750,
+    per_gb_idr: 5_000, min_order_idr: 10_000,
   }, actor);
   await advanceInspection(await makeDeps(drive, T0), id, "inspect");
   const entry = await firstRow<{ id: number }>("SELECT id FROM ledger_entries WHERE source_link_id=?", id);
-  await resolveLedgerEntry(env.DB, entry!.id, "backfill", { width: 1080, height: 1920, duration_ms: Number.MAX_SAFE_INTEGER }, actor, T0 + 1000);
+  await resolveLedgerEntry(env.DB, entry!.id, "backfill", { width: 1080, height: 1920, duration_ms: 60_000 }, actor, T0 + 1000);
   await advanceInspection(await makeDeps(drive, T0 + 2 * DAY), id, "reissue");
   const quoted = await sourceBillingPanel(env.DB, id);
-  await createRateCardVersion(env.DB, {
-    photo_bucket_1_idr: 12, photo_bucket_2_idr: 25, photo_bucket_3_idr: 50, video_per_minute_idr: 1e9,
-    fixed_job_fee_idr: 0, video_ceiling_per_gb_idr: 1500, bytes_free_gb: 0,
-    bytes_rate_1_idr: 6000, bytes_rate_2_idr: 3000, bytes_rate_3_idr: 2000, bytes_rate_4_idr: 750,
-  }, actor);
+  // MAX_SAFE_INTEGER bytes × 2e9/GB > MAX_SAFE_INTEGER → triggers PricingError on re-price
+  await env.DB.prepare(
+    "INSERT INTO rate_cards (per_gb_idr, min_order_idr, created_by) VALUES (2000000000, 10000, ?)",
+  ).bind(actor.id).run();
   return { id, drive, actor, quote: quoted.activeQuote! };
 }
 
 it.each(["issued", "paid"])("unchanged %s inspections never price an unused current card", async (status) => {
-  const { id, drive, actor, quote } = await largeDurationSource();
+  const { id, drive, actor, quote } = await largeBytesSource();
   if (status === "paid") await recordPayment(env.DB, quote.id, quote.amountIdr, null, actor, T0 + 2 * DAY);
   for (const day of [3, 4]) {
     const result = await advanceInspection(await makeDeps(drive, T0 + day * DAY), id, "inspect");
@@ -146,7 +143,7 @@ it.each(["issued", "paid"])("unchanged %s inspections never price an unused curr
 });
 
 it("an unpriced snapshot that loses its no-op condition retries instead of silently skipping issue", async () => {
-  const { id, actor, quote } = await largeDurationSource();
+  const { id, actor, quote } = await largeBytesSource();
   let raced = false;
   const d1 = new Proxy(env.DB, { get(target, key) {
     if (key === "batch") return async (stmts: D1PreparedStatement[]) => {

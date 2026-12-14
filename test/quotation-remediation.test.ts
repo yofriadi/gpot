@@ -215,16 +215,17 @@ it.each(["poll", "reissue"] as const)("a %s pricing error releases the lease and
 });
 
 it("rejects an unrepresentable Review backfill before changing flags, metering, or quote coverage", async () => {
-  const { id } = await source([photo("p", "p.jpg", 100, 100, modified), { id: "v", name: "v.mp4", mimeType: "video/mp4", size: "1000" }]);
+  const { id } = await source([
+    photo("p", "p.jpg", 100, 100, modified),
+    { id: "v", name: "v.mp4", mimeType: "video/mp4", size: String(Number.MAX_SAFE_INTEGER) },
+  ]);
   await createRateCardVersion(env.DB, {
-    photo_bucket_1_idr: 12, photo_bucket_2_idr: 25, photo_bucket_3_idr: 50,
-    video_per_minute_idr: 1e9, fixed_job_fee_idr: 0, video_ceiling_per_gb_idr: 1500,
-    bytes_free_gb: 0, bytes_rate_1_idr: 6000, bytes_rate_2_idr: 3000, bytes_rate_3_idr: 2000, bytes_rate_4_idr: 750,
+    per_gb_idr: 5_000, min_order_idr: 10_000,
   }, actor);
   const entry = (await firstRow<{ id: number }>("SELECT * FROM ledger_entries WHERE source_link_id=? AND drive_file_id='v'", id))!;
   const beforeQuotes = await quotes(id);
-  await expect(resolveLedgerEntry(env.DB, entry.id, "backfill", { width: 1080, height: 1920, duration_ms: Number.MAX_SAFE_INTEGER }, actor, T0 + HOUR))
-    .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/backfill.*video duration charge/i) });
+  await expect(resolveLedgerEntry(env.DB, entry.id, "backfill", { width: 1080, height: 1920, duration_ms: 60_000 }, actor, T0 + HOUR))
+    .rejects.toMatchObject({ status: 400, message: expect.stringMatching(/backfill.*safe integer/i) });
   expect(await firstRow("SELECT * FROM ledger_entries WHERE id=?", entry.id)).toEqual(entry);
   expect(await quotes(id)).toEqual(beforeQuotes);
   expect(await allRows("SELECT id FROM audit_log WHERE action='review.resolve' AND entity_id=?", String(entry.id))).toEqual([]);
@@ -281,9 +282,7 @@ it.each(["card", "ledger"])("Review backfill validation is fenced against a conc
         const result = await target.batch(statements);
         if (++calls === 1) {
           if (race === "card") await createRateCardVersion(env.DB, {
-            photo_bucket_1_idr: 12, photo_bucket_2_idr: 25, photo_bucket_3_idr: 50, video_per_minute_idr: 20,
-            fixed_job_fee_idr: 0, video_ceiling_per_gb_idr: 1500, bytes_free_gb: 0,
-            bytes_rate_1_idr: 6000, bytes_rate_2_idr: 3000, bytes_rate_3_idr: 2000, bytes_rate_4_idr: 750,
+            per_gb_idr: 5_000, min_order_idr: 10_000,
           }, actor);
           else await env.DB.prepare(`INSERT INTO ledger_entries (source_link_id,drive_file_id,file_name,mime,bytes,width,height,drive_modified_time,metered_at)
             VALUES (?, 'race-photo', 'p.jpg', 'image/jpeg', 1000, 100, 100, ?, ?)`)
