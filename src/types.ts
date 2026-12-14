@@ -40,6 +40,9 @@ export interface Env {
   SUMOPOD_WEBHOOK_TOKEN?: string;
   /** Optional default `payment_method_type_code` (e.g. `qris` or `QRIS_INSTANT`). */
   SUMOPOD_PAY_METHOD?: string;
+  // --- Upload progress webhook (local lumen-cli wrapper) -------------------
+  /** Shared bearer token for POST /api/webhooks/upload-progress. */
+  UPLOAD_PROGRESS_TOKEN?: string;
   /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */

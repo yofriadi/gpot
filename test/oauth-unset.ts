@@ -31,4 +31,5 @@ export const oauthUnset: Record<string, string> = {
   SUMOPOD_WEBHOOK_SECRET: "",
   SUMOPOD_WEBHOOK_TOKEN: "",
   SUMOPOD_PAY_METHOD: "",
+  UPLOAD_PROGRESS_TOKEN: "",
 };

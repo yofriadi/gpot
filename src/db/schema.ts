@@ -80,6 +80,13 @@ export const links = sqliteTable(
     // completion time); incremental passes list modifiedTime > cursor.
     lastCompletedInspectionAt: text("last_completed_inspection_at"),
     failedReason: text("failed_reason"),
+    // --- Separate backup archive & broken-link recovery (source links only) -
+    // Timestamp when admin confirmed this source is archived in separate storage.
+    archivedAt: text("archived_at"),
+    // Timestamp & optional note when customer flagged a broken Google Photos link.
+    // Automatically cleared when admin replaces/adds a gp_share link or dismisses.
+    brokenLinkReportedAt: text("broken_link_reported_at"),
+    brokenLinkReportNote: text("broken_link_report_note"),
     createdAt: text("created_at")
       .notNull()
       .default(sql`(datetime('now'))`),
@@ -113,6 +120,17 @@ export const links = sqliteTable(
       "links_inspection_state_check",
       sql`${t.inspectionState} IN ('idle', 'running', 'failed')`,
     ),
+    check(
+      "links_source_ops_only_check",
+      sql`${t.type} = 'source' OR (${t.archivedAt} IS NULL AND ${t.brokenLinkReportedAt} IS NULL AND ${t.brokenLinkReportNote} IS NULL)`,
+    ),
+    check(
+      "links_broken_note_requires_report_check",
+      sql`${t.brokenLinkReportNote} IS NULL OR ${t.brokenLinkReportedAt} IS NOT NULL`,
+    ),
+    index("links_broken_reports")
+      .on(t.brokenLinkReportedAt, t.id)
+      .where(sql`type = 'source' AND broken_link_reported_at IS NOT NULL`),
   ],
 );
 
@@ -182,34 +200,15 @@ export const ledgerEntries = sqliteTable(
 /**
  * Versioned rate card (IDR integer unit prices). Edits create a new version;
  * previous versions are retained read-only and quotes pin the version used.
- * Resolution multipliers are fixed by the pricing spec (×1 / ×1.5 / ×2) and are
- * not a column; every price knob, including the bytes-bracket upper bounds, is a
- * rate-card column so a price-card tune never requires an engine change.
  *
- * Pricing models:
- *  - Clean-room 4-tier model (when photo_bucket_4_idr IS NOT NULL):
- *    Photo buckets (0,4] / (4,14] / (14,36] / (36,∞) MP, video per minute + ceiling.
- *    Fixed fees and storage brackets are eliminated (amount = items).
- *  - Legacy 3-tier model (when photo_bucket_4_idr IS NULL):
- *    Photo buckets (0,12] / (12,50] / (50,∞) MP, fixed fee, and progressive storage brackets.
+ * Single flat per-GB model:
+ *  - per_gb_idr: IDR per decimal GB (10⁹ bytes) of billable photos and videos
+ *  - min_order_idr: minimum payment amount when paying online (0 disables the minimum)
  */
 export const rateCards = sqliteTable("rate_cards", {
   version: integer("version").primaryKey({ autoIncrement: true }),
-  photoBucket1Idr: integer("photo_bucket_1_idr").notNull(), // photos (0,4] MP (social/web)
-  photoBucket2Idr: integer("photo_bucket_2_idr").notNull(), // photos (4,14] MP (phone)
-  photoBucket3Idr: integer("photo_bucket_3_idr").notNull(), // photos (14,36] MP (pro)
-  photoBucket4Idr: integer("photo_bucket_4_idr"), // photos (36,∞) MP (null on legacy 3-tier cards)
-  videoPerMinuteIdr: integer("video_per_minute_idr").notNull(),
-  fixedJobFeeIdr: integer("fixed_job_fee_idr").notNull().default(0),
-  videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),
-  bytesFreeGb: integer("bytes_free_gb").notNull().default(0),
-  bytesBracket1Gb: integer("bytes_bracket_1_gb").notNull().default(30),
-  bytesBracket2Gb: integer("bytes_bracket_2_gb").notNull().default(100),
-  bytesBracket3Gb: integer("bytes_bracket_3_gb").notNull().default(400),
-  bytesRate1Idr: integer("bytes_rate_1_idr").notNull().default(0),
-  bytesRate2Idr: integer("bytes_rate_2_idr").notNull().default(0),
-  bytesRate3Idr: integer("bytes_rate_3_idr").notNull().default(0),
-  bytesRate4Idr: integer("bytes_rate_4_idr").notNull().default(0),
+  perGbIdr: integer("per_gb_idr").notNull(),
+  minOrderIdr: integer("min_order_idr").notNull().default(0),
   createdBy: integer("created_by").references(() => users.id),
   createdAt: text("created_at")
     .notNull()
@@ -370,226 +369,57 @@ export const paymentSessions = sqliteTable(
   ],
 );
 
-export const SEPARATE_BACKUP_ORDER_STATUSES = [
-  "pending",
-  "paid",
-  "completed",
-  "cancelled",
-] as const;
-export type SeparateBackupOrderStatus = (typeof SEPARATE_BACKUP_ORDER_STATUSES)[number];
-
-export const SEPARATE_BACKUP_PRICING_MODES = ["half_default", "rate_card"] as const;
-export type SeparateBackupPricingMode = (typeof SEPARATE_BACKUP_PRICING_MODES)[number];
-
-/**
- * Versioned separate backup rate card (IDR integer unit prices, 4-tier photo
- * model + video per minute & ceiling). Append-only: when no rows exist,
- * separate backup pricing defaults to half (50%) of the album's paid quote.
- * Once admin saves a version, new separate backup quotes use the latest version.
- */
-export const separateBackupRateCards = sqliteTable("separate_backup_rate_cards", {
-  version: integer("version").primaryKey({ autoIncrement: true }),
-  photoBucket1Idr: integer("photo_bucket_1_idr").notNull(),
-  photoBucket2Idr: integer("photo_bucket_2_idr").notNull(),
-  photoBucket3Idr: integer("photo_bucket_3_idr").notNull(),
-  photoBucket4Idr: integer("photo_bucket_4_idr").notNull(),
-  videoPerMinuteIdr: integer("video_per_minute_idr").notNull(),
-  videoCeilingPerGbIdr: integer("video_ceiling_per_gb_idr").notNull().default(0),
-  createdBy: integer("created_by").references(() => users.id),
-  createdAt: text("created_at")
-    .notNull()
-    .default(sql`(datetime('now'))`),
-});
-
-/**
- * Separate backup add-on orders tied to a source's paid base quote.
- * At most one paid/completed separate backup order per (source_link_id, base_quote_id).
- */
-export const separateBackupOrders = sqliteTable(
-  "separate_backup_orders",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    sourceLinkId: integer("source_link_id")
-      .notNull()
-      .references(() => links.id),
-    baseQuoteId: integer("base_quote_id")
-      .notNull()
-      .references(() => quotes.id),
-    customerId: integer("customer_id")
-      .notNull()
-      .references(() => users.id),
-    rateCardVersion: integer("rate_card_version").references(
-      () => separateBackupRateCards.version,
-    ),
-    pricingMode: text("pricing_mode", { enum: SEPARATE_BACKUP_PRICING_MODES }).notNull(),
-    amountIdr: integer("amount_idr").notNull(),
-    originalAmountIdr: integer("original_amount_idr").notNull(),
-    breakdownJson: text("breakdown_json").notNull(),
-    status: text("status", { enum: SEPARATE_BACKUP_ORDER_STATUSES }).notNull().default("pending"),
-    paidAt: text("paid_at"),
-    completedAt: text("completed_at"),
-    paymentNote: text("payment_note"),
-    recordedBy: integer("recorded_by").references(() => users.id),
-    extraDownloadCredits: integer("extra_download_credits").notNull().default(0),
-    createdAt: text("created_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-  },
-  (t) => [
-    check(
-      "separate_backup_orders_pricing_mode_check",
-      sql`${t.pricingMode} IN ('half_default', 'rate_card')`,
-    ),
-    check(
-      "separate_backup_orders_status_check",
-      sql`${t.status} IN ('pending', 'paid', 'completed', 'cancelled')`,
-    ),
-    check(
-      "separate_backup_orders_extra_credits_check",
-      sql`${t.extraDownloadCredits} >= 0`,
-    ),
-    uniqueIndex("separate_backup_orders_one_paid_per_quote")
-      .on(t.sourceLinkId, t.baseQuoteId)
-      .where(sql`status IN ('paid', 'completed')`),
-    index("separate_backup_orders_source_status").on(t.sourceLinkId, t.status, t.id),
-  ],
-);
-
-/**
- * Online payment checkout sessions (SumoPod Managed Payment) for separate
- * backup add-on orders. Mirrors `payment_sessions` without touching base quote
- * payment invariants.
- */
-export const separateBackupPaymentSessions = sqliteTable(
-  "separate_backup_payment_sessions",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    orderRowId: integer("order_row_id")
-      .notNull()
-      .references(() => separateBackupOrders.id),
-    sourceLinkId: integer("source_link_id")
-      .notNull()
-      .references(() => links.id),
-    customerId: integer("customer_id")
-      .notNull()
-      .references(() => users.id),
-    provider: text("provider").notNull().default("sumopod"),
-    providerPaymentId: text("provider_payment_id").notNull(),
-    orderId: text("order_id").notNull(),
-    amountIdr: integer("amount_idr").notNull(),
-    feeIdr: integer("fee_idr"),
-    netAmountIdr: integer("net_amount_idr"),
-    paymentMethod: text("payment_method"),
-    paymentLinkUrl: text("payment_link_url").notNull(),
-    status: text("status", { enum: PAYMENT_SESSION_STATUSES }).notNull().default("pending"),
-    expiresAt: text("expires_at").notNull(),
-    paidAt: text("paid_at"),
-    settledAt: text("settled_at"),
-    createdAt: text("created_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-  },
-  (t) => [
-    check(
-      "separate_backup_payment_sessions_status_check",
-      sql`${t.status} IN ('pending', 'completed', 'completed_unapplied', 'failed', 'expired')`,
-    ),
-    check(
-      "separate_backup_payment_sessions_url_https_check",
-      sql`${t.paymentLinkUrl} LIKE 'https://%'`,
-    ),
-    uniqueIndex("separate_backup_payment_sessions_provider_payment_unique").on(
-      t.provider,
-      t.providerPaymentId,
-    ),
-    uniqueIndex("separate_backup_payment_sessions_order_id_unique").on(t.orderId),
-    index("separate_backup_payment_sessions_order_status").on(t.orderRowId, t.status, t.expiresAt),
-    index("separate_backup_payment_sessions_source").on(t.sourceLinkId, t.id),
-  ],
-);
-
-export const SEPARATE_BACKUP_DOWNLOAD_STATUSES = [
-  "requested",
-  "ready",
-  "expired",
-  "cancelled",
-] as const;
-export type SeparateBackupDownloadStatus = (typeof SEPARATE_BACKUP_DOWNLOAD_STATUSES)[number];
-
-/**
- * Operator-fulfilled download requests for a completed separate backup order.
- * Enforces at most one active (`requested` or `ready`) row per order via the
- * partial unique index; rolling-window rate limits and bonus credits are
- * evaluated atomically alongside it.
- */
-export const separateBackupDownloadRequests = sqliteTable(
-  "separate_backup_download_requests",
-  {
-    id: integer("id").primaryKey({ autoIncrement: true }),
-    orderRowId: integer("order_row_id")
-      .notNull()
-      .references(() => separateBackupOrders.id),
-    sourceLinkId: integer("source_link_id")
-      .notNull()
-      .references(() => links.id),
-    customerId: integer("customer_id")
-      .notNull()
-      .references(() => users.id),
-    status: text("status", { enum: SEPARATE_BACKUP_DOWNLOAD_STATUSES })
-      .notNull()
-      .default("requested"),
-    customerNote: text("customer_note"),
-    operatorNote: text("operator_note"),
-    downloadUrl: text("download_url"),
-    expiresAt: text("expires_at"),
-    usedBonusCredit: integer("used_bonus_credit").notNull().default(0),
-    fulfilledBy: integer("fulfilled_by").references(() => users.id),
-    fulfilledAt: text("fulfilled_at"),
-    downloadCount: integer("download_count").notNull().default(0),
-    lastDownloadedAt: text("last_downloaded_at"),
-    createdAt: text("created_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-    updatedAt: text("updated_at")
-      .notNull()
-      .default(sql`(datetime('now'))`),
-  },
-  (t) => [
-    check(
-      "sb_dl_req_status_check",
-      sql`${t.status} IN ('requested', 'ready', 'expired', 'cancelled')`,
-    ),
-    check(
-      "sb_dl_req_url_https_check",
-      sql`${t.downloadUrl} IS NULL OR ${t.downloadUrl} LIKE 'https://%'`,
-    ),
-    check(
-      "sb_dl_req_ready_fields_check",
-      sql`${t.status} != 'ready' OR (${t.downloadUrl} IS NOT NULL AND ${t.expiresAt} IS NOT NULL)`,
-    ),
-    check("sb_dl_req_bonus_bool_check", sql`${t.usedBonusCredit} IN (0, 1)`),
-    check("sb_dl_req_download_count_check", sql`${t.downloadCount} >= 0`),
-    uniqueIndex("separate_backup_download_requests_one_active")
-      .on(t.orderRowId)
-      .where(sql`status IN ('requested', 'ready')`),
-    index("separate_backup_download_requests_order_created").on(t.orderRowId, t.createdAt, t.id),
-    index("separate_backup_download_requests_status_created").on(t.status, t.createdAt, t.id),
-    index("separate_backup_download_requests_source").on(t.sourceLinkId, t.id),
-  ],
-);
-
 export type LedgerEntryRow = typeof ledgerEntries.$inferSelect;
 export type RateCardRow = typeof rateCards.$inferSelect;
 export type QuoteRow = typeof quotes.$inferSelect;
 export type PaymentRow = typeof payments.$inferSelect;
 export type PaymentSessionRow = typeof paymentSessions.$inferSelect;
-export type SeparateBackupRateCardRow = typeof separateBackupRateCards.$inferSelect;
-export type SeparateBackupOrderRow = typeof separateBackupOrders.$inferSelect;
-export type SeparateBackupPaymentSessionRow = typeof separateBackupPaymentSessions.$inferSelect;
-export type SeparateBackupDownloadRequestRow = typeof separateBackupDownloadRequests.$inferSelect;
+
+export const UPLOAD_PROGRESS_STATUSES = [
+  "running",
+  "completed",
+  "partial",
+  "failed",
+  "cancelled",
+] as const;
+export type UploadProgressStatus = (typeof UPLOAD_PROGRESS_STATUSES)[number];
+
+/**
+ * Latest live upload progress snapshot per source link, pushed by the local
+ * `lumen-cli` wrapper while an operator backs up a paid album. One row per
+ * source (upserted in place), cleared when a `gp_share` link is delivered.
+ */
+export const uploadProgress = sqliteTable(
+  "upload_progress",
+  {
+    sourceLinkId: integer("source_link_id")
+      .primaryKey()
+      .references(() => links.id),
+    runId: text("run_id").notNull(),
+    status: text("status", { enum: UPLOAD_PROGRESS_STATUSES }).notNull().default("running"),
+    totalItems: integer("total_items").notNull().default(0),
+    completedItems: integer("completed_items").notNull().default(0),
+    uploadedItems: integer("uploaded_items").notNull().default(0),
+    skippedItems: integer("skipped_items").notNull().default(0),
+    failedItems: integer("failed_items").notNull().default(0),
+    totalBytes: integer("total_bytes").notNull().default(0),
+    completedBytes: integer("completed_bytes").notNull().default(0),
+    uploadedBytes: integer("uploaded_bytes").notNull().default(0),
+    bytesPerSec: integer("bytes_per_sec"),
+    etaSeconds: integer("eta_seconds"),
+    startedAt: text("started_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (t) => [
+    check(
+      "upload_progress_status_check",
+      sql`${t.status} IN ('running', 'completed', 'partial', 'failed', 'cancelled')`,
+    ),
+    check(
+      "upload_progress_non_negative_check",
+      sql`${t.totalItems} >= 0 AND ${t.completedItems} >= 0 AND ${t.uploadedItems} >= 0 AND ${t.skippedItems} >= 0 AND ${t.failedItems} >= 0 AND ${t.totalBytes} >= 0 AND ${t.completedBytes} >= 0 AND ${t.uploadedBytes} >= 0 AND (${t.bytesPerSec} IS NULL OR ${t.bytesPerSec} >= 0) AND (${t.etaSeconds} IS NULL OR ${t.etaSeconds} >= 0)`,
+    ),
+  ],
+);
+
+export type UploadProgressRow = typeof uploadProgress.$inferSelect;
