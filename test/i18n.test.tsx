@@ -202,12 +202,26 @@ describe("English and Indonesian dictionaries", () => {
     expect(id.common.entriesCount(4)).toBe("4 entri");
 
     for (const dict of [en, id]) {
-      expect(dict.landing.pricing.videoCapNote("Rp 1.500")).toContain("Rp 1.500");
-      expect(dict.landing.pricing.labels.visitSite("Pixieset")).toContain("Pixieset");
+      expect(dict.landing.pricing.flatRate.shootExample("Rp 50.000", "Rp 150.000")).toContain(
+        "Rp 150.000",
+      );
+      expect(dict.landing.pricing.flatRate.highlightsWithMin("Rp 10.000")).toHaveLength(3);
+      expect(dict.landing.pricing.flatRate.highlightsWithMin("Rp 10.000")[0]).toContain(
+        "Rp 10.000",
+      );
+      expect(dict.landing.pricing.flatRate.highlightsNoMin).toHaveLength(3);
+      expect(dict.landing.pricing.gpotCard.price("Rp 10.000")).toContain("Rp 10.000");
+      for (const key of ["offSeason", "retention", "video", "quota"] as const) {
+        expect(dict.landing.pricing.rowLabels[key].trim().length).toBeGreaterThan(0);
+        expect(dict.landing.pricing.gpotCard.values[key].trim().length).toBeGreaterThan(0);
+        expect(dict.landing.pricing.monthlyCard.values[key].trim().length).toBeGreaterThan(0);
+      }
       expect(dict.landing.footer.copyright(2026)).toContain("2026");
-      expect(dict.portal.detail.bytesPerBracket("1 GB / 2 GB")).toContain("1 GB / 2 GB");
-      expect(dict.portal.detail.legacyPhotosLine(1, 2, 3)).toContain("1");
-      expect(dict.portal.detail.legacyVideosLine(1, 2, 3, 4, 5, 6)).toContain("6");
+      expect(dict.portal.detail.storageChargeLine("0.5 GB", "Rp 5.000")).toContain("0.5 GB");
+      expect(dict.portal.detail.storageChargeLine("0.5 GB", "Rp 5.000")).toContain("Rp 5.000");
+      expect(dict.portal.detail.breakdown.avgSizePerFile("15 MB")).toContain("15 MB");
+      expect(dict.portal.detail.breakdown.excludedFilesNote(3)).toContain("3");
+      expect(dict.portal.detail.belowMinOrderNote("Rp 10.000")).toContain("Rp 10.000");
       expect(dict.admin.users.editTitle("a@b.com")).toContain("a@b.com");
       expect(dict.admin.links.editDialogTitle("Shoot")).toContain("Shoot");
       expect(dict.admin.links.ownedByImmutable("Ada", "ada@x.io")).toContain("ada@x.io");
@@ -217,12 +231,19 @@ describe("English and Indonesian dictionaries", () => {
       expect(dict.admin.billing.toggleReview(true, 2)).toContain("2");
       expect(dict.admin.billing.toggleReview(false, 1)).toContain("1");
       expect(dict.admin.billing.rateCard.nonNegativeIntError("Field")).toContain("Field");
+      expect(dict.admin.billing.rateCard.landingSync.inSync(5)).toContain("5");
+      expect(
+        dict.admin.billing.rateCard.landingSync.diffLine("Photos", "Rp 3.000", "Rp 2.500"),
+      ).toContain("Rp 2.500");
+      expect(dict.admin.links.brokenReportsHeading(2)).toContain("2");
+      expect(dict.admin.links.replaceShareTitle("Shoot")).toContain("Shoot");
+      expect(dict.portal.detail.brokenLink.triggerButton.length).toBeGreaterThan(0);
       expect(dict.portal.submit.fileNotice).toContain(".jpg");
       expect(dict.portal.submit.fileNotice).toContain(".DS_Store");
-      expect(dict.landing.oneMoreThing.highlights).toHaveLength(3);
-      expect(JSON.stringify(dict.landing.oneMoreThing)).not.toContain("Google");
+      expect(dict.landing.oneMoreThing.highlights).toHaveLength(4);
       expect(dict.landing.faq.items[1].a).toContain(".jpg");
       expect(dict.landing.faq.items[1].a).toContain(".DS_Store");
+      expect(dict.landing.faq.comparisonItem.a("Rp 50.000")).toContain("Rp 50.000");
     }
   });
 });

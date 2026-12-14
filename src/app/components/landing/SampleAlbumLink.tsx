@@ -13,7 +13,7 @@ import {
 } from "@/components/ui/dialog";
 
 /**
- * "Explore a sample album" action, shared by the hero and the closing CTA.
+ * "Explore a sample album" action used in the hero section.
  *
  * It is not a plain link: joining a Google Photos shared album with a Google
  * account exposes the joiner's account name and profile photo to everyone in
