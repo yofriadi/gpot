@@ -36,7 +36,7 @@ export function originValidation() {
     if (secFetchSite && secFetchSite !== "same-origin") return c.json(REJECT, 403);
 
     if (rawOrigin !== undefined) {
-      let origin: string | null = null;
+      let origin: string | null;
       try {
         origin = new URL(rawOrigin).origin;
       } catch {

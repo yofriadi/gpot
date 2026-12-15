@@ -1,5 +1,5 @@
 // Integration tests for the /api surface, executed against a real Workers
-// runtime with local D1 + KV (via @cloudflare/vitest-pool-workers).
+// runtime with local D1 + KV (via @cloudflare/vitest-plugin).
 //
 // Coverage targets:
 // - generic login errors (no user enumeration)
@@ -70,42 +70,34 @@ const QUOTE_T0 = Date.UTC(2026, 0, 1);
 /** `issued_at` stamps an hour apart, so quote ordering is unambiguous. */
 const atHour = (hour: number) => stamp(QUOTE_T0 + hour * 3_600_000);
 
-/** A frozen v2 item breakdown — the shape every current issue path writes. */
-const V2_BREAKDOWN = JSON.stringify({
-  v: 2,
-  photos: [2, 1, 0],
-  videos: [0, 1, 0],
-  videoMinutes: [0, 4, 0],
-  videoDurationIdr: [0, 4800, 0],
-  videoChargedIdr: [0, 4800, 0],
-  videoCeilingBound: 0,
-  bytesBrackets: [10, 5, 0, 0],
+/** A frozen v4 item breakdown — the shape every current issue path writes. */
+const V4_BREAKDOWN = JSON.stringify({
+  v: 4,
   rateCard: {
-    photoBucket1Idr: 1000,
-    photoBucket2Idr: 2000,
-    photoBucket3Idr: 3000,
-    videoPerMinuteIdr: 1200,
-    fixedJobFeeIdr: 0,
-    videoCeilingPerGbIdr: 3000,
-    bytesFreeGb: 0,
-    bytesBracket1Gb: 30,
-    bytesBracket2Gb: 100,
-    bytesBracket3Gb: 400,
-    bytesRate1Idr: 6000,
-    bytesRate2Idr: 3000,
-    bytesRate3Idr: 2000,
-    bytesRate4Idr: 750,
+    perGbIdr: 5_000,
+    minOrderIdr: 10_000,
   },
+  photoCount: 3,
+  videoCount: 1,
+  photoBytes: 1_000_000_000,
+  videoBytes: 2_000_000_000,
+  totalBytes: 3_000_000_000,
+  bytesIdr: 15_000,
 });
 
-/** A v1-era breakdown: quantities frozen, per-item charges never recorded. */
-const V1_BREAKDOWN = JSON.stringify({
-  v: 1,
-  photos: [1, 0, 0],
-  videos: [0, 0, 0],
-  videoMinutes: [0, 0, 0],
-  videoCeilingBound: 0,
-  bytesBrackets: [0, 0, 0, 0],
+/** Another valid v4 breakdown for testing superseding quotes. */
+const V4_BREAKDOWN_ALT = JSON.stringify({
+  v: 4,
+  rateCard: {
+    perGbIdr: 5_000,
+    minOrderIdr: 10_000,
+  },
+  photoCount: 7,
+  videoCount: 3,
+  photoBytes: 5_000_000_000,
+  videoBytes: 3_000_000_000,
+  totalBytes: 8_000_000_000,
+  bytesIdr: 40_000,
 });
 
 /**
@@ -726,24 +718,32 @@ describe("album feed DTO (/api/me/sources)", () => {
   it("POST answers with the album DTO the feed returns (request/response symmetric)", async () => {
     const created = await newAlbum("Bali 2026", { description: "holiday" });
     expect(Object.keys(created).sort()).toEqual([
+      "archivedAt",
+      "belowMinOrder",
       "breakdown",
+      "brokenLinkReportedAt",
       "canPay",
       "createdAt",
       "description",
       "id",
+      "minOrderIdr",
       "quoteProgress",
-      "separateBackup",
       "shareLinks",
       "stats",
       "status",
       "title",
+      "uploadProgress",
     ]);
     expect(created).toMatchObject({
       title: "Bali 2026",
       description: "holiday",
       status: "preparing_quote",
       quoteProgress: { stage: "queued", pendingCount: 0, holdBound: null },
+      uploadProgress: null,
+      archivedAt: null,
       canPay: false,
+      belowMinOrder: false,
+      minOrderIdr: null,
       shareLinks: [],
       stats: null,
       breakdown: null,
@@ -800,7 +800,7 @@ describe("album feed DTO (/api/me/sources)", () => {
       photoCount: 5,
       videoCount: 2,
       amountIdr: 50_000,
-      breakdown: V2_BREAKDOWN,
+      breakdown: V4_BREAKDOWN,
     });
 
     // A stale latest quote still means money owed.
@@ -951,7 +951,7 @@ describe("album feed DTO (/api/me/sources)", () => {
       photoCount: 1,
       videoCount: 0,
       amountIdr: 10_000,
-      breakdown: V2_BREAKDOWN,
+      breakdown: V4_BREAKDOWN,
     });
     // Newest issued_at, but void: the selection rule skips it.
     await seedQuote({
@@ -969,14 +969,14 @@ describe("album feed DTO (/api/me/sources)", () => {
       photoCount: 2,
       videoCount: 1,
       amountIdr: 50_000,
-      breakdown: V1_BREAKDOWN,
+      breakdown: V4_BREAKDOWN,
     });
 
     const unpaid = await album(superseded.id);
     // An UNPAID quote still yields stats and breakdown: the card shows price.
     expect(unpaid.status).toBe("awaiting_payment");
     expect(unpaid.stats).toEqual({ photoCount: 2, videoCount: 1, amountIdr: 50_000 });
-    expect(unpaid.breakdown).toMatchObject({ v: 1, photos: [1, 0, 0] });
+    expect(unpaid.breakdown).toMatchObject({ v: 4, photoCount: 3, videoCount: 1 });
 
     // A later paid quote supersedes the earlier issued one.
     const laterPaid = await newAlbum("Paid after issue");
@@ -994,12 +994,12 @@ describe("album feed DTO (/api/me/sources)", () => {
       photoCount: 7,
       videoCount: 3,
       amountIdr: 30_000,
-      breakdown: V2_BREAKDOWN,
+      breakdown: V4_BREAKDOWN_ALT,
     });
     const settled = await album(laterPaid.id);
     expect(settled.status).toBe("completed");
     expect(settled.stats).toEqual({ photoCount: 7, videoCount: 3, amountIdr: 30_000 });
-    expect(settled.breakdown).toMatchObject({ v: 2, photos: [2, 1, 0] });
+    expect(settled.breakdown).toMatchObject({ v: 4, photoCount: 7, videoCount: 3 });
   });
 
   it("degrades honestly when a quote froze no usable item breakdown", async () => {
@@ -1019,7 +1019,7 @@ describe("album feed DTO (/api/me/sources)", () => {
     expect(legacyRow.breakdown).toBeNull();
 
     // An unrecognized or malformed payload is absent detail, never a guess.
-    for (const breakdown of [JSON.stringify({ v: 3, photos: [1, 0, 0] }), "not json"]) {
+    for (const breakdown of [JSON.stringify({ v: 99, photoCount: 1 }), JSON.stringify({ v: 2, photos: [1, 0, 0] }), "not json"]) {
       const unreadable = await newAlbum("Unreadable breakdown");
       await seedQuote({
         sourceId: unreadable.id,
@@ -1044,6 +1044,60 @@ describe("album feed DTO (/api/me/sources)", () => {
     expect(row.title).toBe("Two shares");
     expect(row.shareLinks.map((s) => s.id)).toEqual([second, first]);
     expect(row.shareLinks[0].url).toMatch(/^https:\/\/photos\.app\.goo\.gl\//);
+  });
+
+  it("returns thorough format/resolution/duration breakdown for own quoted album and 404 for foreign album", async () => {
+    const detailed = await newAlbum("Detailed album");
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries
+         (source_link_id, drive_file_id, file_name, mime, bytes, width, height, duration_ms, drive_modified_time, metered_at)
+       VALUES
+         (?, 'f1', 'raw.nef', 'image/x-nikon-nef', 30000000, 6016, 4016, NULL, datetime('now'), datetime('now')),
+         (?, 'f2', 'jpg.jpg', 'image/jpeg', 2000000, 4000, 3000, NULL, datetime('now'), datetime('now')),
+         (?, 'f3', 'clip.mov', 'video/quicktime', 100000000, 1920, 1080, 45000, datetime('now'), datetime('now'))`,
+    ).bind(detailed.id, detailed.id, detailed.id).run();
+    await env.DB.prepare(
+      `INSERT INTO ledger_entries
+         (source_link_id, drive_file_id, file_name, mime, bytes, width, height, duration_ms, excluded, drive_modified_time, metered_at)
+       VALUES (?, 'f4', '.DS_Store', 'application/octet-stream', 6148, NULL, NULL, NULL, 1, datetime('now'), datetime('now'))`,
+    ).bind(detailed.id).run();
+    await env.DB.prepare(`UPDATE links SET ledger_revision = 3 WHERE id = ?`).bind(detailed.id).run();
+    await seedQuote({
+      sourceId: detailed.id,
+      status: "issued",
+      issuedAt: atHour(1),
+      photoCount: 2,
+      videoCount: 1,
+      amountIdr: 660,
+      breakdown: V4_BREAKDOWN,
+    });
+    await env.DB.prepare(`UPDATE quotes SET ledger_revision = 3 WHERE source_link_id = ?`).bind(detailed.id).run();
+
+    const ownRes = await SELF.fetch(`http://localhost/api/me/sources/${detailed.id}/breakdown`, {
+      headers: { cookie: customer.cookie },
+    });
+    expect(ownRes.status).toBe(200);
+    expect(await ownRes.json()).toEqual({
+      matchesQuote: true,
+      formats: [
+        { mime: "video/quicktime", kind: "video", count: 1, bytes: 100_000_000, totalDurationMs: 45_000 },
+        { mime: "image/x-nikon-nef", kind: "photo", count: 1, bytes: 30_000_000, totalDurationMs: 0 },
+        { mime: "image/jpeg", kind: "photo", count: 1, bytes: 2_000_000, totalDurationMs: 0 },
+      ],
+      photoResolutions: [
+        { tier: "standard", count: 1, bytes: 2_000_000 },
+        { tier: "high", count: 1, bytes: 30_000_000 },
+      ],
+      videoResolutions: [
+        { tier: "hd", count: 1, bytes: 100_000_000, totalDurationMs: 45_000 },
+      ],
+      excludedCount: 1,
+    });
+
+    const foreignRes = await SELF.fetch(`http://localhost/api/me/sources/${detailed.id}/breakdown`, {
+      headers: { cookie: otherCustomer.cookie },
+    });
+    expect(foreignRes.status).toBe(404);
   });
 });
 

@@ -50,6 +50,17 @@ export class ConflictError extends HttpError {
   }
 }
 
+/** Reads a request JSON body, returning a plain record or `null` on invalid/non-object payloads. */
+export async function readJsonBody(c: Context): Promise<Record<string, unknown> | null> {
+  try {
+    const raw: unknown = await c.req.json();
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    return raw as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export class ForbiddenError extends HttpError {
   constructor(message = "Forbidden") {
     super(403, message);

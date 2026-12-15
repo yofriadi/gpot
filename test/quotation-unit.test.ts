@@ -1,53 +1,54 @@
 import { describe, expect, it, vi } from "vitest";
 import { classifyDriveError, classifyFile, FILE_FIELDS, HttpDriveClient, isIgnoredSystemFile } from "../src/billing/drive";
 import { parseImageDimensions, probeImageDimensions } from "../src/billing/image-header";
-import { computeQuotePrice, parseItemBreakdown, bytesChargeIdr, PricingError, type RateCardPrices } from "../src/billing/pricing";
+import { computeQuotePrice, parseItemBreakdown, priceBytes, PricingError, type RateCardPrices } from "../src/billing/pricing";
 import { deriveQuotationState } from "../src/billing/quotation-state";
 
 const card: RateCardPrices = {
-  photoBucket1Idr: 12, photoBucket2Idr: 25, photoBucket3Idr: 50,
-  videoPerMinuteIdr: 1, videoCeilingPerGbIdr: 1, fixedJobFeeIdr: 0,
-  bytesFreeGb: 0, bytesBracket1Gb: 30, bytesBracket2Gb: 100, bytesBracket3Gb: 400,
-  bytesRate1Idr: 0, bytesRate2Idr: 0, bytesRate3Idr: 0, bytesRate4Idr: 0,
+  perGbIdr: 5_000,
+  minOrderIdr: 10_000,
 };
 
 describe("exact arithmetic and frozen explanation", () => {
-  it("stores sums of individually rounded/capped video charges, not rounded aggregate minutes", () => {
+  it("aggregates exact total billable bytes with a single ceil and validates frozen v4 breakdown", () => {
     const result = computeQuotePrice([
-      { mime: "video/mp4", width: 1920, height: 1080, durationMs: 60_000, bytes: 2_000_000_000 },
-      { mime: "video/mp4", width: 1920, height: 1080, durationMs: 60_000, bytes: 2_000_000_000 },
-      { mime: "video/mp4", width: 1920, height: 1080, durationMs: 60_000, bytes: 1 },
+      { mime: "image/jpeg", bytes: 250_000_000 },
+      { mime: "image/jpeg", bytes: 250_000_000 },
+      { mime: "video/mp4", bytes: 500_000_000 },
     ], card);
-    expect(result.breakdown.videoMinutes).toEqual([0, 3, 0]);
-    expect(result.breakdown.videoDurationIdr).toEqual([0, 6, 0]); // 2 + 2 + 2, not ceil(3×1.5)=5
-    expect(result.breakdown.videoChargedIdr).toEqual([0, 5, 0]);
-    expect(result.breakdown.videoCeilingBound).toBe(1);
-    expect(result.totals.itemsIdr).toBe(5);
+    expect(result.breakdown).toEqual({
+      v: 4,
+      rateCard: card,
+      photoCount: 2,
+      videoCount: 1,
+      photoBytes: 500_000_000,
+      videoBytes: 500_000_000,
+      totalBytes: 1_000_000_000,
+      bytesIdr: 5_000,
+    });
+    expect(result.totals.bytesIdr).toBe(5_000);
+    expect(result.totals.itemsIdr).toBe(0);
+    expect(result.totals.fixedFeeIdr).toBe(0);
+    expect(result.totals.amountIdr).toBe(5_000);
     expect(parseItemBreakdown(JSON.stringify(result.breakdown))).toEqual(result.breakdown);
-    const fourTierBreakdown = {
-      ...result.breakdown,
-      photos: [1, 2, 3, 4],
-      rateCard: { ...result.breakdown.rateCard, photoBucket4Idr: 100 },
-    };
-    expect(parseItemBreakdown(JSON.stringify(fourTierBreakdown))).toEqual(fourTierBreakdown);
-    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, photos: [1, 2, 3, 4] }))).toBeNull();
-    expect(parseItemBreakdown(JSON.stringify({ ...fourTierBreakdown, rateCard: { ...fourTierBreakdown.rateCard, photoBucket4Idr: -5 } }))).toBeNull();
-    expect(parseItemBreakdown(JSON.stringify({ ...fourTierBreakdown, rateCard: { ...fourTierBreakdown.rateCard, bytesBracket1Gb: 200, bytesBracket2Gb: 100 } }))).toBeNull();
-    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, videoChargedIdr: [0, 7, 0] }))).toBeNull();
+    // Rejects tampered charges, mismatched total bytes, negative rates, missing/legacy version
+    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, bytesIdr: 9_999 }))).toBeNull();
+    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, totalBytes: 999 }))).toBeNull();
+    expect(parseItemBreakdown(JSON.stringify({ ...result.breakdown, rateCard: { ...card, minOrderIdr: -5 } }))).toBeNull();
     expect(parseItemBreakdown(null)).toBeNull();
+    expect(parseItemBreakdown('{"v":3}')).toBeNull();
     expect(parseItemBreakdown('{"v":99}')).toBeNull();
   });
 
   it("keeps products above 2^53 exact when their final amount is safe", () => {
     const bytes = Number.MAX_SAFE_INTEGER;
     const rate = 123_457;
-    const wide = { ...card, bytesBracket1Gb: bytes, bytesBracket2Gb: bytes, bytesBracket3Gb: bytes, bytesRate1Idr: rate };
     const expected = Number((BigInt(bytes) * BigInt(rate) + 999_999_999n) / 1_000_000_000n);
-    expect(bytesChargeIdr(bytes, wide)).toBe(expected);
-    expect(() => bytesChargeIdr(bytes + 1, wide)).toThrow(PricingError);
+    expect(priceBytes(bytes, rate)).toBe(expected);
+    expect(() => priceBytes(bytes + 1, rate)).toThrow(PricingError);
     expect(() => computeQuotePrice([
-      { mime: "image/jpeg", width: 1, height: 1, durationMs: null, bytes },
-      { mime: "image/jpeg", width: 1, height: 1, durationMs: null, bytes: 1 },
+      { mime: "image/jpeg", bytes },
+      { mime: "image/jpeg", bytes: 1 },
     ], card)).toThrow(PricingError);
   });
 });
@@ -145,7 +146,7 @@ describe("image/RAW header dimension parser", () => {
     buf[p++] = 8; // precision
     buf[p++] = (height >> 8) & 0xff; buf[p++] = height & 0xff;
     buf[p++] = (width >> 8) & 0xff; buf[p++] = width & 0xff;
-    buf[p++] = 3; // components
+    buf[p] = 3; // components
     buf[total - 2] = 0xff; buf[total - 1] = 0xd9; // EOI
     return buf;
   }

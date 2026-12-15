@@ -20,11 +20,8 @@ import { drizzle } from "drizzle-orm/d1";
 import type { BatchItem } from "drizzle-orm/batch";
 import { parseValidatedOAuthOrigin } from "../routes/auth";
 import type { Env, SessionUser } from "../types";
-import { BillingError, quoteCoversLedgerSql } from "./quotes";
-import {
-  handleSeparateBackupWebhookEvent,
-  type SeparateBackupWebhookResult,
-} from "./separate-backup";
+import { BillingError, quoteCoversLedgerSql, quotePayableAmountSql } from "./quotes";
+import { effectivePaymentAmountIdr } from "./pricing";
 import {
   createSumoPodPayment,
   DEFAULT_SUMOPOD_PAY_METHOD,
@@ -73,8 +70,7 @@ export type WebhookHandlingResult =
   | { ok: true; outcome: "already_processed"; quoteId: number }
   | { ok: true; outcome: "paid"; quoteId: number; sourceLinkId: number }
   | { ok: true; outcome: "unapplied"; quoteId: number; sourceLinkId: number }
-  | { ok: true; outcome: "payment.failed" | "payment.expired"; quoteId: number }
-  | SeparateBackupWebhookResult;
+  | { ok: true; outcome: "payment.failed" | "payment.expired"; quoteId: number };
 
 function esc(value: string): string {
   return value.replace(/'/g, "''");
@@ -162,10 +158,11 @@ export async function initiateQuotePayment(
   // Must have an active issued quote that still covers the current ledger.
   const quote = await d1
     .prepare(
-      `SELECT q.id, q.amount_idr, q.status, q.issued_at,
+      `SELECT q.id, q.amount_idr, q.status, q.issued_at, rc.min_order_idr,
          (${quoteCoversLedgerSql("q", "l", "COALESCE(q.issued_at, q.created_at)")}) AS covers_ledger
        FROM quotes q
        JOIN links l ON l.id = q.source_link_id
+       JOIN rate_cards rc ON rc.version = q.rate_card_version
        WHERE q.source_link_id = ? AND q.status = 'issued'
        ORDER BY q.id DESC LIMIT 1`,
     )
@@ -175,6 +172,7 @@ export async function initiateQuotePayment(
       amount_idr: number;
       status: string;
       issued_at: string | null;
+      min_order_idr: number;
       covers_ledger: number;
     }>();
 
@@ -194,14 +192,16 @@ export async function initiateQuotePayment(
     throw new BillingError(409, "Zero-amount quotes cannot be paid online");
   }
 
-  // Reuse an active unexpired pending checkout link for this exact quote/amount.
+  const payableAmountIdr = effectivePaymentAmountIdr(quote.amount_idr, quote.min_order_idr);
+
+  // Reuse an active unexpired pending checkout link for this exact quote/payable amount.
   const existing = await d1
     .prepare(
       `SELECT * FROM payment_sessions
        WHERE quote_id = ? AND provider = 'sumopod' AND status = 'pending' AND amount_idr = ?
        ORDER BY id DESC LIMIT 1`,
     )
-    .bind(quote.id, quote.amount_idr)
+    .bind(quote.id, payableAmountIdr)
     .first<RawSession>();
 
   if (existing) {
@@ -222,7 +222,7 @@ export async function initiateQuotePayment(
   // SumoPod's `redirecturl` validator rejects non-HTTPS / localhost return URLs.
   // Only pass per-payment overrides when the origin is a public HTTPS origin;
   // otherwise omit them so SumoPod uses the project's configured defaults.
-  let isPublicHttpsOrigin = false;
+  let isPublicHttpsOrigin: boolean;
   try {
     const parsedReturn = new URL(returnOrigin);
     isPublicHttpsOrigin =
@@ -240,7 +240,7 @@ export async function initiateQuotePayment(
       env,
       {
         orderId,
-        amountIdr: quote.amount_idr,
+        amountIdr: payableAmountIdr,
         expiresInHours: 24,
         successReturnUrl: isPublicHttpsOrigin
           ? `${returnOrigin}/albums/${source.id}?payment=success`
@@ -259,7 +259,7 @@ export async function initiateQuotePayment(
     throw err;
   }
 
-  if (created.amountIdr !== quote.amount_idr) {
+  if (created.amountIdr !== payableAmountIdr) {
     throw new BillingError(502, "Payment gateway returned a mismatched amount");
   }
 
@@ -287,6 +287,8 @@ export async function initiateQuotePayment(
       providerPaymentId: created.paymentId,
       orderId: created.orderId,
       amountIdr: created.amountIdr,
+      quoteAmountIdr: quote.amount_idr,
+      minOrderApplied: payableAmountIdr !== quote.amount_idr,
       expiresAt: created.expiresAt,
     }),
   ] as unknown as Parameters<typeof d.batch>[0]);
@@ -330,8 +332,6 @@ export async function handleSumoPodWebhookEvent(
       .first<RawSession>());
 
   if (!session) {
-    const separateBackupResult = await handleSeparateBackupWebhookEvent(d1, event, nowMs);
-    if (separateBackupResult) return separateBackupResult;
     console.warn("[sumopod-webhook] ignoring unknown payment session", {
       eventType: event.eventType,
       paymentId: event.data.paymentId,
@@ -395,7 +395,7 @@ export async function handleSumoPodWebhookEvent(
     : `SumoPod ${session.provider_payment_id}`;
 
   // Atomic settlement batch (identical invariant chain to manual recordPayment):
-  //   [0] quotes: issued → paid (only if exact amount AND covers current ledger)
+  //   [0] quotes: issued → paid (only if exact effective payable amount AND covers current ledger)
   //   [1] payments: insert row (chains to [0] via changes() > 0)
   //   [2] links: open billing_ok gate (chains to [1])
   //   [3] audit_log: payment.record with last_insert_rowid() from [1] (chains to [2])
@@ -406,7 +406,8 @@ export async function handleSumoPodWebhookEvent(
       d.run(
         sql.raw(
           `UPDATE quotes SET status='paid', paid_at='${nowIso}'
-         WHERE id=${session.quote_id} AND status='issued' AND amount_idr=${session.amount_idr}
+         WHERE id=${session.quote_id} AND status='issued'
+           AND ${quotePayableAmountSql("quotes")}=${session.amount_idr}
            AND EXISTS (SELECT 1 FROM links l WHERE l.id=quotes.source_link_id
              AND ${quoteCoversLedgerSql("quotes", "l", "COALESCE(quotes.issued_at, quotes.created_at)")})`,
         ),

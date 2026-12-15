@@ -9,6 +9,7 @@ import {
   ForbiddenError,
   HttpError,
   NotFoundError,
+  readJsonBody,
   ValidationError,
 } from "../middleware/error";
 import type { Env, SessionUser } from "../types";
@@ -63,7 +64,7 @@ userRoutes.get("/", async (c) => {
 
 /** Create a customer. Duplicate emails are rejected; emails are immutable after this. */
 userRoutes.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = await readJsonBody(c);
   const email = parseEmail(body?.email);
   const name = parseName(body?.name);
   const actor = c.get("user")!;
@@ -101,7 +102,7 @@ userRoutes.patch("/:id", async (c) => {
   if (!Number.isInteger(id)) throw new ValidationError("Invalid user id");
   const target = await loadCustomerTarget(c.env, id);
 
-  const body = await c.req.json().catch(() => null);
+  const body = await readJsonBody(c);
   const name = parseName(body?.name);
   // A no-op rename must not rewrite updated_at or emit a user.edit audit row.
   if (name === target.name) throw new ValidationError("No fields to update");

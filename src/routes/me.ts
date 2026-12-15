@@ -5,9 +5,11 @@ import {
   ledgerEntries,
   links,
   quotes,
-  separateBackupDownloadRequests,
-  separateBackupOrders,
+  rateCards,
+  uploadProgress,
+  type UploadProgressRow,
 } from "../db/schema";
+import { toCustomerUploadProgress, type CustomerUploadProgress } from "../upload-progress";
 import { auditStatement } from "../audit";
 import {
   BillingError,
@@ -17,17 +19,9 @@ import {
   type CustomerBillingState,
 } from "../billing/quotes";
 import { initiateQuotePayment } from "../billing/payments";
-import {
-  createSeparateBackupDownloadRequest,
-  currentSeparateBackupRateCard,
-  effectiveDownloadStatus,
-  getCustomerSeparateBackupPreview,
-  initiateSeparateBackupPayment,
-  openSeparateBackupDownload,
-} from "../billing/separate-backup";
 import { stamp } from "../billing/time";
-import { parseItemBreakdown, type QuoteItemBreakdown } from "../billing/pricing";
-import { HttpError, ValidationError } from "../middleware/error";
+import { isBelowMinOrder, parseItemBreakdown, type QuoteItemBreakdown } from "../billing/pricing";
+import { ConflictError, HttpError, NotFoundError, readJsonBody, ValidationError } from "../middleware/error";
 import type { Env, SessionUser, SourceStatus } from "../types";
 import { kickSourceInspectionInBackground } from "./inspection";
 
@@ -155,6 +149,7 @@ interface QuoteSummary {
   photoCount: number;
   videoCount: number;
   amountIdr: number;
+  minOrderIdr: number;
   itemBreakdownJson: string | null;
 }
 
@@ -186,6 +181,8 @@ meRoutes.get("/sources", async (c) => {
       billingUnsettled: links.billingUnsettled,
       inspectionState: links.inspectionState,
       lastCompletedInspectionAt: links.lastCompletedInspectionAt,
+      archivedAt: links.archivedAt,
+      brokenLinkReportedAt: links.brokenLinkReportedAt,
       createdAt: links.createdAt,
     })
     .from(links)
@@ -234,9 +231,11 @@ meRoutes.get("/sources", async (c) => {
           photoCount: quotes.photoCount,
           videoCount: quotes.videoCount,
           amountIdr: quotes.amountIdr,
+          minOrderIdr: rateCards.minOrderIdr,
           itemBreakdownJson: quotes.itemBreakdownJson,
         })
         .from(quotes)
+        .innerJoin(rateCards, eq(quotes.rateCardVersion, rateCards.version))
         .where(
           and(
             inArray(quotes.sourceLinkId, sourceIds.slice(i, i + CHUNK)),
@@ -258,78 +257,6 @@ meRoutes.get("/sources", async (c) => {
   const latestQuoteBySource = new Map<number, QuoteSummary>();
   for (const q of quoteRows) {
     if (!latestQuoteBySource.has(q.sourceLinkId)) latestQuoteBySource.set(q.sourceLinkId, q);
-  }
-
-  // Paid/completed separate backup orders for this customer's sources (keyed by source_link_id).
-  const sbOrderRows: {
-    id: number;
-    sourceLinkId: number;
-    baseQuoteId: number;
-    status: string;
-    pricingMode: string;
-    amountIdr: number;
-    paidAt: string | null;
-    completedAt: string | null;
-  }[] = [];
-  for (let i = 0; i < sourceIds.length; i += CHUNK) {
-    sbOrderRows.push(
-      ...(await d
-        .select({
-          id: separateBackupOrders.id,
-          sourceLinkId: separateBackupOrders.sourceLinkId,
-          baseQuoteId: separateBackupOrders.baseQuoteId,
-          status: separateBackupOrders.status,
-          pricingMode: separateBackupOrders.pricingMode,
-          amountIdr: separateBackupOrders.amountIdr,
-          paidAt: separateBackupOrders.paidAt,
-          completedAt: separateBackupOrders.completedAt,
-        })
-        .from(separateBackupOrders)
-        .where(
-          and(
-            inArray(separateBackupOrders.sourceLinkId, sourceIds.slice(i, i + CHUNK)),
-            inArray(separateBackupOrders.status, ["paid", "completed"]),
-          ),
-        )
-        .orderBy(desc(separateBackupOrders.id))),
-    );
-  }
-  const hasCustomSeparateBackupCard = (await currentSeparateBackupRateCard(c.env.DB)) !== null;
-  const paidSbBySourceQuote = new Map<string, (typeof sbOrderRows)[number]>();
-  for (const o of sbOrderRows) {
-    const key = `${o.sourceLinkId}:${o.baseQuoteId}`;
-    if (!paidSbBySourceQuote.has(key)) paidSbBySourceQuote.set(key, o);
-  }
-
-  // Active download request status per paid/completed separate backup order.
-  const activeSbOrderIds = [...new Set([...paidSbBySourceQuote.values()].map((o) => o.id))];
-  const sbDownloadStatusByOrder = new Map<number, "requested" | "ready">();
-  if (activeSbOrderIds.length > 0) {
-    const nowStamp = stamp(Date.now());
-    for (let i = 0; i < activeSbOrderIds.length; i += CHUNK) {
-      const dlRows = await d
-        .select({
-          orderRowId: separateBackupDownloadRequests.orderRowId,
-          status: separateBackupDownloadRequests.status,
-          expiresAt: separateBackupDownloadRequests.expiresAt,
-        })
-        .from(separateBackupDownloadRequests)
-        .where(
-          and(
-            inArray(separateBackupDownloadRequests.orderRowId, activeSbOrderIds.slice(i, i + CHUNK)),
-            inArray(separateBackupDownloadRequests.status, ["requested", "ready"]),
-          ),
-        );
-      for (const r of dlRows) {
-        const eff = effectiveDownloadStatus(
-          { status: r.status, expiresAt: r.expiresAt },
-          nowStamp,
-        );
-        if (eff === "requested" || eff === "ready") {
-          sbDownloadStatusByOrder.set(r.orderRowId, eff);
-        }
-      }
-    }
   }
 
   // Only albums still in `preparing_quote` need ledger counts to explain whether
@@ -366,6 +293,29 @@ meRoutes.get("/sources", async (c) => {
     }
   }
 
+  const backingUpIds = sources
+    .filter((s) => {
+      const shares = sharesBySource.get(s.id) ?? [];
+      const latest = latestQuoteBySource.get(s.id) ?? null;
+      const billingState = deriveBillingState(
+        latest ? { status: latest.status } : null,
+        s.billingUnsettled === 1,
+      );
+      return deriveAlbumStatus(s.status, shares.length > 0, billingState) === "backing_up";
+    })
+    .map((s) => s.id);
+  const uploadProgressBySource = new Map<number, UploadProgressRow>();
+  for (let i = 0; i < backingUpIds.length; i += CHUNK) {
+    const rows = await d
+      .select()
+      .from(uploadProgress)
+      .where(inArray(uploadProgress.sourceLinkId, backingUpIds.slice(i, i + CHUNK)));
+    for (const r of rows) {
+      uploadProgressBySource.set(r.sourceLinkId, r);
+    }
+  }
+  const nowMs = Date.now();
+
   return c.json({
     sources: sources.map((s) => {
       const shares = sharesBySource.get(s.id) ?? [];
@@ -377,6 +327,13 @@ meRoutes.get("/sources", async (c) => {
       );
       const status = deriveAlbumStatus(s.status, shares.length > 0, billingState);
       const counts = ledgerBySource.get(s.id);
+      const progressRow = status === "backing_up" ? uploadProgressBySource.get(s.id) : undefined;
+      const belowMinOrder =
+        !cancelled &&
+        latest !== null &&
+        latest.status === "issued" &&
+        latest.amountIdr > 0 &&
+        isBelowMinOrder(latest.amountIdr, latest.minOrderIdr);
       return {
         id: s.id,
         // ALWAYS the source link's submitted title — share titles default to
@@ -395,40 +352,16 @@ meRoutes.get("/sources", async (c) => {
                 billable: counts?.billable ?? 0,
               })
             : null,
-        canPay: !cancelled && latest !== null && latest.status === "issued" && latest.amountIdr > 0,
-        separateBackup: (() => {
-          if (
-            cancelled ||
-            billingState !== "paid" ||
-            s.billingOk !== 1 ||
-            !latest ||
-            latest.amountIdr <= 0
-          ) {
-            return null;
-          }
-          const existing = paidSbBySourceQuote.get(`${s.id}:${latest.id}`);
-          if (existing) {
-            return {
-              status: existing.status === "completed" ? ("completed" as const) : ("paid" as const),
-              pricingMode: existing.pricingMode as "half_default" | "rate_card",
-              amountIdr: existing.amountIdr,
-              paidAt: existing.paidAt,
-              completedAt: existing.completedAt,
-              downloadStatus:
-                sbDownloadStatusByOrder.get(existing.id) ?? ("none" as const),
-            };
-          }
-          return {
-            status: "available" as const,
-            pricingMode: hasCustomSeparateBackupCard
-              ? ("rate_card" as const)
-              : ("half_default" as const),
-            amountIdr: null as number | null,
-            paidAt: null as string | null,
-            completedAt: null as string | null,
-            downloadStatus: "none" as const,
-          };
-        })(),
+        uploadProgress: progressRow ? toCustomerUploadProgress(progressRow, nowMs) : null,
+        canPay:
+          !cancelled &&
+          latest !== null &&
+          latest.status === "issued" &&
+          latest.amountIdr > 0,
+        belowMinOrder,
+        minOrderIdr: latest ? latest.minOrderIdr : null,
+        archivedAt: cancelled ? null : s.archivedAt,
+        brokenLinkReportedAt: cancelled ? null : s.brokenLinkReportedAt,
         shareLinks: cancelled ? [] : shares,
         // Frozen values of the latest issued quote: displayed counts always
         // match the displayed price. Null until a quote is issued.
@@ -454,7 +387,7 @@ meRoutes.get("/sources", async (c) => {
  */
 meRoutes.post("/sources", async (c) => {
   const user = c.get("user")!;
-  const body = await c.req.json().catch(() => null);
+  const body = await readJsonBody(c);
 
   const url = typeof body?.url === "string" ? body.url : "";
   let parsed: URL;
@@ -509,14 +442,156 @@ meRoutes.post("/sources", async (c) => {
       createdAt: row.createdAt,
       status: deriveAlbumStatus(row.status, false, billingState),
       quoteProgress: { stage: "queued" as const, pendingCount: 0, holdBound: null as string | null },
+      uploadProgress: null as CustomerUploadProgress | null,
       canPay: false,
-      separateBackup: null,
+      belowMinOrder: false,
+      minOrderIdr: null as number | null,
+      archivedAt: null as string | null,
+      brokenLinkReportedAt: null as string | null,
       shareLinks: [] as ShareLinkRef[],
       stats: null as { photoCount: number; videoCount: number; amountIdr: number } | null,
       breakdown: null as QuoteItemBreakdown | null,
     },
     201,
   );
+});
+
+/**
+ * Customer-scoped thorough media breakdown (formats, resolution tiers, total
+ * video duration, excluded file count) for one owned album when its metered
+ * ledger matches the latest issued quote's frozen `ledger_revision`.
+ */
+meRoutes.get("/sources/:id/breakdown", async (c) => {
+  const user = c.get("user")!;
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new ValidationError("source id must be a positive integer");
+  }
+  const d = db(c.env);
+  const source = await d
+    .select({ id: links.id, ledgerRevision: links.ledgerRevision })
+    .from(links)
+    .where(and(eq(links.id, id), eq(links.type, "source"), eq(links.customerId, user.id)))
+    .get();
+  if (!source) throw new NotFoundError("Album not found");
+
+  const latest = await d
+    .select({ ledgerRevision: quotes.ledgerRevision })
+    .from(quotes)
+    .where(
+      and(
+        eq(quotes.sourceLinkId, id),
+        ne(quotes.status, "void"),
+        sql`${quotes.issuedAt} IS NOT NULL`,
+      ),
+    )
+    .orderBy(desc(quotes.issuedAt), desc(quotes.id))
+    .limit(1)
+    .get();
+
+  if (!latest || latest.ledgerRevision === null || latest.ledgerRevision !== source.ledgerRevision) {
+    return c.json({
+      matchesQuote: false,
+      formats: [],
+      photoResolutions: [],
+      videoResolutions: [],
+      excludedCount: 0,
+    });
+  }
+
+  const [formatRes, photoRes, videoRes, excludedRes] = await c.env.DB.batch([
+    c.env.DB.prepare(
+      `SELECT mime,
+              COUNT(*) AS count,
+              COALESCE(SUM(COALESCE(bytes, 0)), 0) AS bytes,
+              COALESCE(SUM(COALESCE(duration_ms, 0)), 0) AS totalDurationMs
+       FROM ledger_entries
+       WHERE source_link_id = ? AND pending_metadata = 0 AND needs_review = 0 AND excluded = 0
+         AND (mime LIKE 'image/%' OR mime LIKE 'video/%')
+       GROUP BY mime
+       ORDER BY bytes DESC, count DESC, mime ASC`,
+    ).bind(id),
+    c.env.DB.prepare(
+      `SELECT CASE
+                WHEN width * height <= 4000000 THEN 'small'
+                WHEN width * height <= 14000000 THEN 'standard'
+                WHEN width * height <= 36000000 THEN 'high'
+                ELSE 'ultra'
+              END AS tier,
+              COUNT(*) AS count,
+              COALESCE(SUM(COALESCE(bytes, 0)), 0) AS bytes
+       FROM ledger_entries
+       WHERE source_link_id = ? AND pending_metadata = 0 AND needs_review = 0 AND excluded = 0
+         AND mime LIKE 'image/%' AND width IS NOT NULL AND height IS NOT NULL
+       GROUP BY tier`,
+    ).bind(id),
+    c.env.DB.prepare(
+      `SELECT CASE
+                WHEN MIN(width, height) <= 720 THEN 'sd'
+                WHEN MIN(width, height) < 2160 THEN 'hd'
+                ELSE 'uhd'
+              END AS tier,
+              COUNT(*) AS count,
+              COALESCE(SUM(COALESCE(bytes, 0)), 0) AS bytes,
+              COALESCE(SUM(COALESCE(duration_ms, 0)), 0) AS totalDurationMs
+       FROM ledger_entries
+       WHERE source_link_id = ? AND pending_metadata = 0 AND needs_review = 0 AND excluded = 0
+         AND mime LIKE 'video/%' AND width IS NOT NULL AND height IS NOT NULL
+       GROUP BY tier`,
+    ).bind(id),
+    c.env.DB.prepare(
+      `SELECT COUNT(*) AS count FROM ledger_entries WHERE source_link_id = ? AND excluded = 1`,
+    ).bind(id),
+  ]);
+
+  const photoTierOrder = { small: 0, standard: 1, high: 2, ultra: 3 } as const;
+  const videoTierOrder = { sd: 0, hd: 1, uhd: 2 } as const;
+
+  const formats = (
+    formatRes.results as { mime: string; count: number; bytes: number; totalDurationMs: number }[]
+  ).map((r) => ({
+    mime: r.mime,
+    kind: (r.mime.startsWith("video/") ? "video" : "photo") as "photo" | "video",
+    count: Number(r.count ?? 0),
+    bytes: Number(r.bytes ?? 0),
+    totalDurationMs: Number(r.totalDurationMs ?? 0),
+  }));
+
+  const photoResolutions = (
+    photoRes.results as { tier: keyof typeof photoTierOrder; count: number; bytes: number }[]
+  )
+    .map((r) => ({
+      tier: r.tier,
+      count: Number(r.count ?? 0),
+      bytes: Number(r.bytes ?? 0),
+    }))
+    .sort((a, b) => photoTierOrder[a.tier] - photoTierOrder[b.tier]);
+
+  const videoResolutions = (
+    videoRes.results as {
+      tier: keyof typeof videoTierOrder;
+      count: number;
+      bytes: number;
+      totalDurationMs: number;
+    }[]
+  )
+    .map((r) => ({
+      tier: r.tier,
+      count: Number(r.count ?? 0),
+      bytes: Number(r.bytes ?? 0),
+      totalDurationMs: Number(r.totalDurationMs ?? 0),
+    }))
+    .sort((a, b) => videoTierOrder[a.tier] - videoTierOrder[b.tier]);
+
+  const excludedRow = excludedRes.results[0] as { count?: number } | undefined;
+
+  return c.json({
+    matchesQuote: true,
+    formats,
+    photoResolutions,
+    videoResolutions,
+    excludedCount: Number(excludedRow?.count ?? 0),
+  });
 });
 
 /**
@@ -547,137 +622,124 @@ meRoutes.post("/sources/:id/pay", async (c) => {
 });
 
 /**
- * Returns the separate backup add-on quote breakdown (half of paid album quote
- * by default, or using admin's separate backup rate card when configured) or
- * the frozen paid separate backup details if already added.
+ * Customer reports that their delivered Google Photos album link is broken or
+ * unavailable so the operator can re-upload from the included separate backup
+ * and update the share link.
  */
-meRoutes.get("/sources/:id/separate-backup", async (c) => {
+meRoutes.post("/sources/:id/report-broken", async (c) => {
   const user = c.get("user")!;
   const id = Number(c.req.param("id"));
   if (!Number.isInteger(id) || id <= 0) {
     throw new ValidationError("source id must be a positive integer");
   }
-  try {
-    const preview = await getCustomerSeparateBackupPreview(c.env.DB, id, user.id);
-    return c.json(preview);
-  } catch (err) {
-    if (err instanceof BillingError) throw new HttpError(err.status, err.message);
-    throw err;
-  }
-});
-
-/**
- * Initiates (or reuses an unexpired) SumoPod Managed Payment checkout link for
- * this customer's album's separate backup add-on.
- */
-meRoutes.post("/sources/:id/separate-backup/pay", async (c) => {
-  const user = c.get("user")!;
-  const id = Number(c.req.param("id"));
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new ValidationError("source id must be a positive integer");
-  }
-  const body = await c.req.json().catch(() => null);
-  let expectedAmountIdr: number | undefined;
-  if (body?.expected_amount_idr !== undefined && body?.expected_amount_idr !== null) {
-    if (
-      typeof body.expected_amount_idr !== "number" ||
-      !Number.isSafeInteger(body.expected_amount_idr) ||
-      body.expected_amount_idr <= 0
-    ) {
-      throw new ValidationError("expected_amount_idr must be a positive integer");
+  const body = await readJsonBody(c);
+  let note: string | null = null;
+  if (body?.note !== undefined && body?.note !== null && body.note !== "") {
+    if (typeof body.note !== "string") {
+      throw new ValidationError("note must be a string");
     }
-    expectedAmountIdr = body.expected_amount_idr;
+    const trimmed = body.note.trim();
+    if (trimmed.length > 500) {
+      throw new ValidationError("note must be at most 500 chars");
+    }
+    note = trimmed.length > 0 ? trimmed : null;
   }
-  try {
-    const initiated = await initiateSeparateBackupPayment(
-      c.env.DB,
-      c.env,
-      id,
-      user,
-      new URL(c.req.url).origin,
-      expectedAmountIdr,
-      Date.now(),
-    );
-    return c.json(initiated, initiated.reused ? 200 : 201);
-  } catch (err) {
-    if (err instanceof BillingError) throw new HttpError(err.status, err.message);
-    throw err;
-  }
-});
 
-/**
- * Customer triggers a download request for an archived (`completed`) separate
- * backup. Subject to single-active-request and 30-day rolling-window limits
- * (or per-order admin bonus credits).
- */
-meRoutes.post("/sources/:id/separate-backup/downloads", async (c) => {
-  const user = c.get("user")!;
-  const id = Number(c.req.param("id"));
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new ValidationError("source id must be a positive integer");
+  const d = db(c.env);
+  const source = await d
+    .select({
+      id: links.id,
+      status: links.status,
+      billingUnsettled: links.billingUnsettled,
+      brokenLinkReportedAt: links.brokenLinkReportedAt,
+    })
+    .from(links)
+    .where(and(eq(links.id, id), eq(links.type, "source"), eq(links.customerId, user.id)))
+    .get();
+  if (!source) throw new NotFoundError("Album not found");
+  if (source.status === "cancelled") {
+    throw new ConflictError("Cancelled albums cannot report broken links");
   }
-  const body = await c.req.json().catch(() => null);
-  try {
-    const result = await createSeparateBackupDownloadRequest(
-      c.env.DB,
-      id,
-      user.id,
-      body?.note,
-      Date.now(),
-    );
-    return c.json(result, 201);
-  } catch (err) {
-    if (err instanceof BillingError) throw new HttpError(err.status, err.message);
-    throw err;
+  if (source.brokenLinkReportedAt !== null) {
+    throw new ConflictError("A broken link report is already pending for this album");
   }
-});
 
-/**
- * Authenticated, click-tracked redirect to a fulfilled temporary separate
- * backup download URL. Enforces live expiry and increments download count
- * without proxying file bytes through the Worker.
- */
-meRoutes.get("/sources/:id/separate-backup/downloads/:requestId/open", async (c) => {
-  const user = c.get("user")!;
-  const id = Number(c.req.param("id"));
-  const requestId = Number(c.req.param("requestId"));
-  if (!Number.isInteger(id) || id <= 0) {
-    throw new ValidationError("source id must be a positive integer");
+  const share = await d
+    .select({ id: links.id })
+    .from(links)
+    .where(and(eq(links.type, "gp_share"), eq(links.sourceLinkId, id)))
+    .limit(1)
+    .get();
+  if (!share) {
+    throw new ConflictError("Album does not have a Google Photos link yet");
   }
-  if (!Number.isInteger(requestId) || requestId <= 0) {
-    throw new ValidationError("download request id must be a positive integer");
+
+  const latestQuote = await d
+    .select({ status: quotes.status })
+    .from(quotes)
+    .where(
+      and(
+        eq(quotes.sourceLinkId, id),
+        ne(quotes.status, "void"),
+        ne(quotes.status, "draft"),
+        sql`${quotes.issuedAt} IS NOT NULL`,
+      ),
+    )
+    .orderBy(desc(quotes.issuedAt), desc(quotes.id))
+    .limit(1)
+    .get();
+  const billingState = deriveBillingState(
+    latestQuote ? { status: latestQuote.status } : null,
+    source.billingUnsettled === 1,
+  );
+  if (deriveAlbumStatus(source.status, true, billingState) === "awaiting_payment") {
+    throw new ConflictError("Please complete payment before reporting a broken link");
   }
-  try {
-    const { downloadUrl } = await openSeparateBackupDownload(
-      c.env.DB,
-      id,
-      requestId,
-      user.id,
-      Date.now(),
-    );
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: downloadUrl,
-        "Cache-Control": "no-store",
-        "Referrer-Policy": "no-referrer",
-      },
+
+  const reportedAt = stamp(Date.now());
+  const update = d
+    .update(links)
+    .set({
+      brokenLinkReportedAt: reportedAt,
+      brokenLinkReportNote: note,
+      updatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        eq(links.id, id),
+        eq(links.type, "source"),
+        eq(links.customerId, user.id),
+        ne(links.status, "cancelled"),
+        sql`${links.brokenLinkReportedAt} IS NULL`,
+      ),
+    )
+    .returning({
+      brokenLinkReportedAt: links.brokenLinkReportedAt,
+      brokenLinkReportNote: links.brokenLinkReportNote,
     });
-  } catch (err) {
-    if (err instanceof BillingError) {
-      if (err.status === 410 && c.req.header("accept")?.includes("text/html")) {
-        return new Response(null, {
-          status: 302,
-          headers: {
-            Location: `/albums/${id}?download=expired`,
-            "Cache-Control": "no-store",
-          },
-        });
-      }
-      throw new HttpError(err.status, err.message);
-    }
-    throw err;
+  const audit = auditStatement(d, user, {
+    action: "link.broken_report",
+    entityType: "link",
+    entityId: id,
+    detail: { id, note },
+    onlyWhenChanged: true,
+  });
+
+  const results = await d.batch([update, audit]);
+  const updated = (
+    results[0] as unknown as {
+      brokenLinkReportedAt: string | null;
+      brokenLinkReportNote: string | null;
+    }[]
+  )[0];
+  if (!updated) {
+    throw new ConflictError("A broken link report is already pending for this album");
   }
+
+  return c.json(
+    { reportedAt: updated.brokenLinkReportedAt, note: updated.brokenLinkReportNote },
+    201,
+  );
 });
 
 /**

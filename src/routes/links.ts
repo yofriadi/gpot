@@ -1,22 +1,21 @@
 import { Hono } from "hono";
-import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
   ledgerEntries,
   links,
   quotes,
-  separateBackupDownloadRequests,
-  separateBackupOrders,
+  uploadProgress,
   users,
   type LinkRow,
 } from "../db/schema";
 import { auditStatement } from "../audit";
+import { setSourceArchivedState } from "../archive";
 import { stamp } from "../billing/inspection";
 import { deriveQuotationState, type QuotationState } from "../billing/quotation-state";
 import { holdBoundIso } from "../billing/quotes";
-import { effectiveDownloadStatus } from "../billing/separate-backup";
 import { requireAdmin } from "../middleware/auth";
-import { ConflictError, HttpError, NotFoundError, ValidationError } from "../middleware/error";
+import { ConflictError, HttpError, NotFoundError, readJsonBody, ValidationError } from "../middleware/error";
 import type { Env, LinkType, SessionUser, SourceStatus } from "../types";
 import { kickSourceInspectionInBackground } from "./inspection";
 
@@ -184,7 +183,8 @@ linkRoutes.get("/", async (c) => {
           sourceLinkId: links.sourceLinkId,
         })
         .from(links)
-        .where(and(eq(links.type, "gp_share"), inArray(links.sourceLinkId, part)))),
+        .where(and(eq(links.type, "gp_share"), inArray(links.sourceLinkId, part)))
+        .orderBy(desc(links.id))),
     );
   }
 
@@ -239,65 +239,6 @@ linkRoutes.get("/", async (c) => {
     const cur = latestNonVoidBySource.get(q.sourceLinkId);
     if (!cur || q.id > cur.id)
       latestNonVoidBySource.set(q.sourceLinkId, { id: q.id, status: q.status });
-  }
-  const sbOrderRows: { id: number; sourceLinkId: number; baseQuoteId: number; status: string }[] = [];
-  for (const part of chunk(sourceIds)) {
-    sbOrderRows.push(
-      ...(await db(c.env)
-        .select({
-          id: separateBackupOrders.id,
-          sourceLinkId: separateBackupOrders.sourceLinkId,
-          baseQuoteId: separateBackupOrders.baseQuoteId,
-          status: separateBackupOrders.status,
-        })
-        .from(separateBackupOrders)
-        .where(
-          and(
-            inArray(separateBackupOrders.sourceLinkId, part),
-            inArray(separateBackupOrders.status, ["paid", "completed"]),
-          ),
-        )
-        .orderBy(desc(separateBackupOrders.id))),
-    );
-  }
-  const sbOrderBySourceQuote = new Map<string, { id: number; status: "paid" | "completed" }>();
-  for (const o of sbOrderRows) {
-    const key = `${o.sourceLinkId}:${o.baseQuoteId}`;
-    if (!sbOrderBySourceQuote.has(key)) {
-      sbOrderBySourceQuote.set(key, {
-        id: o.id,
-        status: o.status === "completed" ? "completed" : "paid",
-      });
-    }
-  }
-  const activeSbOrderIds = [...new Set([...sbOrderBySourceQuote.values()].map((o) => o.id))];
-  const sbDownloadStatusByOrder = new Map<number, "requested" | "ready">();
-  if (activeSbOrderIds.length > 0) {
-    const nowStamp = stamp(Date.now());
-    for (const part of chunk(activeSbOrderIds)) {
-      const dlRows = await db(c.env)
-        .select({
-          orderRowId: separateBackupDownloadRequests.orderRowId,
-          status: separateBackupDownloadRequests.status,
-          expiresAt: separateBackupDownloadRequests.expiresAt,
-        })
-        .from(separateBackupDownloadRequests)
-        .where(
-          and(
-            inArray(separateBackupDownloadRequests.orderRowId, part),
-            inArray(separateBackupDownloadRequests.status, ["requested", "ready"]),
-          ),
-        );
-      for (const r of dlRows) {
-        const eff = effectiveDownloadStatus(
-          { status: r.status, expiresAt: r.expiresAt },
-          nowStamp,
-        );
-        if (eff === "requested" || eff === "ready") {
-          sbDownloadStatusByOrder.set(r.orderRowId, eff);
-        }
-      }
-    }
   }
   // Shared display precedence; recovery drafts are internal state.
   const quotationBySource = new Map<number, QuotationState | null>();
@@ -356,15 +297,9 @@ linkRoutes.get("/", async (c) => {
       row.type === "source" && quotationBySource.get(row.id) === "holding"
         ? holdBoundIso(row.lastCompletedInspectionAt)
         : null,
-    separateBackupStatus:
-      row.type === "source" && latestNonVoidBySource.has(row.id)
-        ? (sbOrderBySourceQuote.get(`${row.id}:${latestNonVoidBySource.get(row.id)!.id}`)?.status ?? null)
-        : null,
-    separateBackupDownloadStatus: (() => {
-      if (row.type !== "source" || !latestNonVoidBySource.has(row.id)) return null;
-      const ord = sbOrderBySourceQuote.get(`${row.id}:${latestNonVoidBySource.get(row.id)!.id}`);
-      return ord ? (sbDownloadStatusByOrder.get(ord.id) ?? null) : null;
-    })(),
+    archivedAt: row.type === "source" ? row.archivedAt : null,
+    brokenLinkReportedAt: row.type === "source" ? row.brokenLinkReportedAt : null,
+    brokenLinkReportNote: row.type === "source" ? row.brokenLinkReportNote : null,
     // Source rows list the gp_share links that back them up (spec: traceability).
     shareLinks: sharesBySource.get(row.id) ?? [],
     createdAt: row.createdAt,
@@ -379,13 +314,167 @@ linkRoutes.get("/", async (c) => {
 });
 
 /**
+ * Lists all active customer broken-link reports globally (oldest first, FIFO)
+ * so operators can prioritize re-uploads from separate backup regardless of
+ * pagination or filters on the main links table.
+ */
+linkRoutes.get("/broken-reports", async (c) => {
+  const d = db(c.env);
+  const rows = await d
+    .select({
+      id: links.id,
+      title: links.title,
+      customerId: links.customerId,
+      brokenLinkReportedAt: links.brokenLinkReportedAt,
+      brokenLinkReportNote: links.brokenLinkReportNote,
+    })
+    .from(links)
+    .where(
+      and(
+        eq(links.type, "source"),
+        ne(links.status, "cancelled"),
+        sql`${links.brokenLinkReportedAt} IS NOT NULL`,
+      ),
+    )
+    .orderBy(asc(links.brokenLinkReportedAt), asc(links.id));
+
+  if (rows.length === 0) return c.json({ reports: [] });
+
+  const CHUNK = 50;
+  const customerIds = [
+    ...new Set(rows.map((r) => r.customerId).filter((v): v is number => v !== null)),
+  ];
+  const sourceIds = rows.map((r) => r.id);
+
+  const customerRows: { id: number; name: string; email: string }[] = [];
+  for (let i = 0; i < customerIds.length; i += CHUNK) {
+    customerRows.push(
+      ...(await d
+        .select({ id: users.id, name: users.name, email: users.email })
+        .from(users)
+        .where(inArray(users.id, customerIds.slice(i, i + CHUNK)))),
+    );
+  }
+  const shareRows: { id: number; url: string; sourceLinkId: number | null }[] = [];
+  for (let i = 0; i < sourceIds.length; i += CHUNK) {
+    shareRows.push(
+      ...(await d
+        .select({ id: links.id, url: links.url, sourceLinkId: links.sourceLinkId })
+        .from(links)
+        .where(
+          and(eq(links.type, "gp_share"), inArray(links.sourceLinkId, sourceIds.slice(i, i + CHUNK))),
+        )
+        .orderBy(desc(links.id))),
+    );
+  }
+
+  const customersById = new Map(customerRows.map((u) => [u.id, u]));
+  const primaryShareBySource = new Map<number, { id: number; url: string }>();
+  for (const s of shareRows) {
+    if (s.sourceLinkId !== null && !primaryShareBySource.has(s.sourceLinkId)) {
+      primaryShareBySource.set(s.sourceLinkId, { id: s.id, url: s.url });
+    }
+  }
+
+  return c.json({
+    reports: rows.map((r) => {
+      const cust = r.customerId !== null ? customersById.get(r.customerId) : undefined;
+      return {
+        sourceLinkId: r.id,
+        sourceTitle: r.title,
+        customerId: r.customerId,
+        customerName: cust?.name ?? null,
+        customerEmail: cust?.email ?? null,
+        reportedAt: r.brokenLinkReportedAt!,
+        note: r.brokenLinkReportNote,
+        primaryShareLink: primaryShareBySource.get(r.id) ?? null,
+      };
+    }),
+  });
+});
+
+/** Marks or unmarks a source as archived in separate backup storage. */
+linkRoutes.post("/:id/archive", async (c) => {
+  const id = parseId(c.req.param("id"), "link id");
+  const body = await readJsonBody(c);
+  let archived = true;
+  if (body?.archived !== undefined) {
+    if (typeof body.archived !== "boolean") {
+      throw new ValidationError("archived must be a boolean");
+    }
+    archived = body.archived;
+  }
+
+  const updated = await setSourceArchivedState(c.env, {
+    sourceId: id,
+    archived,
+    actor: c.get("user")!,
+    via: "admin",
+  });
+  return c.json(updated);
+});
+
+/** Dismisses/resolves an active broken-link report without replacing the share URL. */
+linkRoutes.post("/:id/resolve-broken-report", async (c) => {
+  const id = parseId(c.req.param("id"), "link id");
+  const source = await resolveSourceLink(c.env, id);
+  if (source.brokenLinkReportedAt === null) {
+    throw new ConflictError("No active broken link report for this source");
+  }
+  const body = await readJsonBody(c);
+  let note: string | null = null;
+  if (body?.note !== undefined && body?.note !== null && body.note !== "") {
+    if (typeof body.note !== "string") {
+      throw new ValidationError("note must be a string");
+    }
+    const trimmed = body.note.trim();
+    if (trimmed.length > 500) {
+      throw new ValidationError("note must be at most 500 chars");
+    }
+    note = trimmed.length > 0 ? trimmed : null;
+  }
+
+  const actor = c.get("user")!;
+  const d = db(c.env);
+  const update = d
+    .update(links)
+    .set({
+      brokenLinkReportedAt: null,
+      brokenLinkReportNote: null,
+      updatedAt: sql`datetime('now')`,
+    })
+    .where(
+      and(
+        eq(links.id, id),
+        eq(links.type, "source"),
+        sql`${links.brokenLinkReportedAt} IS NOT NULL`,
+      ),
+    )
+    .returning({ id: links.id });
+  const audit = auditStatement(d, actor, {
+    action: "link.broken_report_resolve",
+    entityType: "link",
+    entityId: id,
+    detail: { id, reason: "admin_dismissed", note },
+    onlyWhenChanged: true,
+  });
+
+  const results = await d.batch([update, audit]);
+  const updated = (results[0] as unknown as { id: number }[])[0];
+  if (!updated) {
+    throw new ConflictError("No active broken link report for this source");
+  }
+  return c.json({ id, resolved: true });
+});
+
+/**
  * Create a link. Source links require a customer and start at `backing_up`;
  * creating a `gp_share` traced to a source auto-advances that source
  * `backing_up → backed_up` in the same batch with a `link.status_change`
  * audit row (idempotent — a cancelled source is never resurrected).
  */
 linkRoutes.post("/", async (c) => {
-  const body = await c.req.json().catch(() => null);
+  const body = await readJsonBody(c);
   const type = parseType(body?.type);
   const url = parseUrl(body?.url);
 
@@ -463,6 +552,31 @@ linkRoutes.post("/", async (c) => {
         onlyWhenChanged: true,
       }),
     );
+    // Delivering a new Google Photos share link also resolves any pending broken-link report.
+    statements.push(
+      d
+        .update(links)
+        .set({
+          brokenLinkReportedAt: null,
+          brokenLinkReportNote: null,
+          updatedAt: sql`datetime('now')`,
+        })
+        .where(
+          and(
+            eq(links.id, sourceLinkId!),
+            sql`${links.brokenLinkReportedAt} IS NOT NULL`,
+          ),
+        ),
+      auditStatement(d, actor, {
+        action: "link.broken_report_resolve",
+        entityType: "link",
+        entityId: sourceLinkId!,
+        detail: { id: sourceLinkId, reason: "new_share_link" },
+        onlyWhenChanged: true,
+      }),
+    );
+    // Delivering a share link completes the upload; clear any transient progress row.
+    statements.push(d.delete(uploadProgress).where(eq(uploadProgress.sourceLinkId, sourceLinkId!)));
   }
 
   // No unique constraints on links: any batch failure here is a real error
@@ -523,7 +637,7 @@ linkRoutes.patch("/:id", async (c) => {
   const existing = await db(c.env).select().from(links).where(eq(links.id, id)).get();
   if (!existing) throw new NotFoundError("Link not found");
 
-  const body = await c.req.json().catch(() => null);
+  const body = await readJsonBody(c);
   const updates: Record<string, unknown> = {};
   const detail: Record<string, unknown> = { id };
   let urlReset = false;
@@ -683,6 +797,34 @@ linkRoutes.patch("/:id", async (c) => {
         onlyWhenChanged: true,
       }),
       d.delete(ledgerEntries).where(and(eq(ledgerEntries.sourceLinkId, id), sql`changes() > 0`)),
+    );
+  }
+  // Replacing a gp_share link's URL automatically resolves any active broken-link
+  // report on its parent source (only if the share URL actually updated above).
+  if (existing.type === "gp_share" && typeof updates.url === "string" && existing.sourceLinkId !== null) {
+    const newShareUrl = updates.url;
+    statements.push(
+      d
+        .update(links)
+        .set({
+          brokenLinkReportedAt: null,
+          brokenLinkReportNote: null,
+          updatedAt: sql`datetime('now')`,
+        })
+        .where(
+          and(
+            eq(links.id, existing.sourceLinkId),
+            sql`${links.brokenLinkReportedAt} IS NOT NULL`,
+            sql`EXISTS (SELECT 1 FROM links s WHERE s.id = ${id} AND s.url = ${newShareUrl})`,
+          ),
+        ),
+      auditStatement(d, actor, {
+        action: "link.broken_report_resolve",
+        entityType: "link",
+        entityId: existing.sourceLinkId,
+        detail: { id: existing.sourceLinkId, shareLinkId: id, reason: "share_url_updated" },
+        onlyWhenChanged: true,
+      }),
     );
   }
 
