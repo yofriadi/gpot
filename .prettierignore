@@ -1,6 +1,8 @@
 node_modules/
-frontend/node_modules/
-frontend/dist/
+dist/
+.tanstack/
 .wrangler/
+.cloudflare/
+.agents/
 migrations/
 pnpm-lock.yaml

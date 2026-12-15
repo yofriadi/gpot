@@ -8,6 +8,7 @@ export default tseslint.config(
       "dist/**",
       "worker-configuration.d.ts",
       ".wrangler/**",
+      ".cloudflare/**",
       "migrations/**",
     ],
   },
@@ -19,7 +20,8 @@ export default tseslint.config(
       globals: {
         console: "readonly",
         process: "readonly",
-        // Node 18+ globals used by scripts/capture-refresh-token.mjs.
+        // Node 18+ globals used by scripts/capture-refresh-token.mjs and scripts/gpot-upload.mjs.
+        AbortSignal: "readonly",
         URL: "readonly",
         URLSearchParams: "readonly",
         fetch: "readonly",
