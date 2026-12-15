@@ -1,8 +1,6 @@
 # Billing & Metering — Operations Runbook
 
-Operational guide for the Drive-inspection billing system (OpenSpec change `add-billing-and-metering`). Covers OAuth setup, secret rotation, the global pause flag, inspection troubleshooting, and manual payment correction.
-
-**Automatic-quotation deployment is blocked pending task 11.1.** Do not apply the revision migration while the unmodified previous worker can write billing data, or roll back to that writer afterward. It creates quotes without revision snapshots and can cause payment rejection or duplicate billing on roll-forward. A drained-write/restricted-rollback plan or a revision-aware compatibility release must be approved and verified first; the inspection OAuth pause alone does not stop billing API writes.
+Operational guide for the Drive-inspection billing system. Covers OAuth setup, secret rotation, the global pause flag, inspection troubleshooting, manual/online payment operations, and release/cutover gates.
 
 ---
 
@@ -79,7 +77,7 @@ When Drive **rejects the admin OAuth token**, the inspection engine sets the KV 
 1. Fix the underlying cause (rotate the token — §2).
 2. In the admin UI, click **Clear pause** on the banner. This deletes the KV flag and audits `inspection.pause_cleared`.
 
-The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). It is also clearable via `wrangler kv:key delete --binding=SESSIONS inspection:paused`.
+The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). It is also clearable via `wrangler kv key delete --binding SESSIONS inspection:paused`.
 
 A rejected metadata-only poll releases its lease back to **idle** under this global pause. Clearing it lets cron resume polling/pricing without another tree pass or restarting the 24-hour hold. A failed real tree pass still needs **Retry**. Retry preserves the original cursor when the latest failure audit identifies metadata-only work. If folder resolution failed before a requested tree pass could claim its lease, Retry resolves the folder and performs that pass; an empty checkpoint is not treated as metadata-only evidence.
 
@@ -135,11 +133,11 @@ No-change inspections on issued or paid-and-current sources do not calculate a n
 
 ---
 
-## 5. Manual payment correction (QRIS, v1)
+## 5. Manual payment correction (QRIS)
 
-Payments are recorded **manually** by the admin against an issued quote.
+Payments are recorded **manually** by the admin against an issued quote (or settled automatically via SumoPod Managed Payment in §8).
 
-> **Pricing note (byte-based pricing v4):** since migration `migrations/0009_v4_rate_card.sql`, quotes price at the **v4 rate card** (v3's rates halved: photos 12/25/50, video Rp 20/min, ceiling Rp 1.500/GB, brackets Rp 6.000/3.000/2.000/750 per GB) — amount = items + bytes (fixed fee removed; the panel and payment dialog show this breakdown; the total is what must be paid). The v3 card (photos 25/50/100, Rp 40/min, brackets 12.000/6.000/4.000/1.500, migration 0008), the v2 card (fee 50.000, 15 GB free band, migration 0005), and the v1 zero-fill remain as pinned history. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price, plus break-even months) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full knob table, derivations, the boundary-invariant rule, worked examples, and the break-even table: **[docs/pricing-reference.md](./pricing-reference.md)**.
+> **Pricing note (single flat per-GB model):** quotes price at the active rate card (seeded v1 default in `migrations/0000_init.sql`: **Rp 5.000/GB**, minimum online payment **Rp 10.000**) — `amount = bytes_idr = ceil(per_gb_idr × total_bytes / 10⁹)`. The quote panel shows the **Google One tier reference** (cheapest covering plan's monthly price vs the one-time price) — display-only, never part of the charged amount. If Google reprices, update `GOOGLE_ONE_TIERS` in `src/billing/google-cost.ts`. Full formula, minimum-order rules, and worked examples: **[docs/pricing-reference.md](./pricing-reference.md)**.
 
 **Normal flow (automatic quotation):**
 
@@ -183,25 +181,13 @@ All billing events (quote create/issue/void/stale, payments, gate set/clear) are
 
 ---
 
-## 7. Sign-in cutover (email code → Google OAuth)
+## 7. Production release & Google OAuth verification gates
 
-OpenSpec change `replace-otp-with-google-auth` deletes the email-code flow — the
-one-time-code store, the Resend transport, and the setup guide that documented
-them — and routes all sign-in through Google OAuth. Two migrations carry it:
-
-| Migration                                 | Contents                                             |
-| ----------------------------------------- | ---------------------------------------------------- |
-| `migrations/0015_add_user_google_sub.sql` | additive: `users.google_sub` + unique index          |
-| `migrations/0016_drop_login_codes.sql`    | destructive: drops `login_code_sends`, `login_codes` |
-
-**Never reverse the order, and never run 0016 against a database whose Worker
-still writes login codes.** The split exists so 0015 can ship in a release that
-is still able to read the old columns, while 0016 is the one-way step.
+Database schema and seed history are consolidated into `migrations/0000_init.sql` and `migrations/0001_upload_progress.sql`. Before deploying a release to production (`https://gpot.web.id`):
 
 ### 7.1 Blocking gates (abort on any failure)
 
-1. **Remote schema parity with `0014`.** Confirm the remote database is exactly
-   at the `0014` baseline before applying 0015/0016:
+1. **Remote schema parity.** Confirm the remote database migration state and foreign-key integrity:
 
    ```sh
    pnpm exec wrangler d1 migrations list gpot --remote
@@ -211,31 +197,19 @@ is still able to read the old columns, while 0016 is the one-way step.
    pnpm exec wrangler d1 execute gpot --remote --command "PRAGMA foreign_key_check;"
    ```
 
-   Any drift (a column or index that only exists remotely, a `d1_migrations`
-   row out of step with the actual schema) must be resolved first — the local
-   replay proves 0015/0016 against `0014`, nothing else.
+   If migrating an existing environment whose `d1_migrations` history predates the consolidated `0000_init.sql` / `0001_upload_progress.sql` baseline, recreate or reconcile the remote D1 database intentionally before running `pnpm run db:migrate:remote`.
 
-2. **User-email audit.** List every existing row and confirm its email belongs
-   to the human who should own it:
+2. **User-email & admin audit.** Confirm the admin account is seeded (`docs/admin-setup.md`) and existing rows belong to the expected owners:
 
    ```sh
    pnpm exec wrangler d1 execute gpot --remote --command \
-     "SELECT id, email, name, role FROM users ORDER BY id;"
+     "SELECT id, email, name, role, google_sub FROM users ORDER BY id;"
    ```
 
-   Resolve any address that is not a Google account the customer actually
-   controls _before_ the cutover, because the first sign-in with that address
-   claims the row (§7.4).
+   Resolve any address that is not a Google account the customer actually controls _before_ opening traffic, because the first sign-in with that address claims the row (§7.4).
 
-3. **Dedicated sign-in-only GCP project.** In a project separate from the Drive
-   inspection client (§1.1): OAuth consent screen **In production**, and a Web
-   Client with `https://gpot.web.id/api/auth/google/callback` registered (plus a
-   dev client with `http://localhost:5173/api/auth/google/callback` in the same
-   sign-in project). Consent scopes: `openid email profile` only.
-4. **Secrets.** `wrangler secret put APP_ORIGIN` (`https://gpot.web.id`),
-   `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`. Sign-in fails closed
-   (302 → `/login?error=auth_failed`) if any is missing or empty; `APP_ORIGIN`
-   never falls back to the request `Host`.
+3. **Dedicated sign-in-only GCP project.** In a project separate from the Drive inspection client (§1.1): OAuth consent screen **In production**, and a Web Client with `https://gpot.web.id/api/auth/google/callback` registered (plus a dev client with `http://localhost:5173/api/auth/google/callback` in the same sign-in project). Consent scopes: `openid email profile` only.
+4. **Secrets.** Ensure all required Worker secrets are set (`wrangler secret put APP_ORIGIN` = `https://gpot.web.id`, `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SUMOPOD_PAY_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` / `SUMOPOD_WEBHOOK_TOKEN`, and optionally `UPLOAD_PROGRESS_TOKEN`). Sign-in fails closed (302 → `/login?error=auth_failed`) if `APP_ORIGIN` or Google auth secrets are missing or empty; `APP_ORIGIN` never falls back to the request `Host`.
 
 ### 7.2 Quiesce every writer before backup
 
@@ -285,12 +259,12 @@ The destructive step and the backup must both see a frozen database.
 ### 7.4 Apply and deploy
 
 ```sh
-pnpm run db:migrate:remote   # 0015 then 0016
+pnpm run db:migrate:remote
+pnpm run db:seed:remote   # once on a fresh database, before admin Google sign-in
 pnpm run deploy
 ```
 
-Then re-verify the post-migration schema (`users.google_sub` present, unique
-index present, both login-code tables gone) and the §7.3 row counts.
+Then re-verify the post-migration schema and the §7.3 row counts.
 `wrangler deploy --dry-run` is a syntax/bundling check only: it does not prove
 the remote secrets, the Google consent status, or the redirect registration.
 
@@ -318,20 +292,18 @@ In a real browser, signed out:
    cancellation copy; force a bad state → `/login?error=auth_failed`.
 5. Verify `/api/auth/login/request-code` and `/api/auth/login/verify` now 404.
 
-Then restore the recorded `inspection:paused` value, lift the maintenance rule,
-and delete `RESEND_API_KEY` once the rollback window closes.
+Then restore the recorded `inspection:paused` value and lift the maintenance rule.
 
 ### 7.6 After release: forward-fix, or reconciled rollback
 
-- **Default is a forward-fix.** 0016 is destructive; re-creating the dropped
-  tables restores _schema_, never the in-flight codes. Ship a corrective deploy
+- **Default is a forward-fix.** Ship a corrective deploy
   (new migration + `pnpm run deploy`) instead of replaying history.
-- **A rollback is only valid if it is reconciled.** Restore the pre-cutover
+- **A rollback is only valid if it is reconciled.** Restore the pre-release
   export / Time Travel bookmark _and_ redeploy the matching Worker, then diff
   `users`, `links`, `ledger_entries`, `quotes`, `payments`, and `audit_log`
   against the §7.3 counts and reconcile every difference by hand. Rolling back
-  the code without the data (or the reverse) leaves rows whose `google_sub`
-  bindings no longer match the deployed code path.
+  the code without the data (or the reverse) can leave rows or schema out of
+  step with the deployed code path.
 
 ---
 
@@ -365,21 +337,19 @@ If a customer completes an older payment link after its quote became `stale` (le
 
 ---
 
-## 9. Separate Backup Downloads & Rate Limits
+## 9. Included Separate Backup & Broken-Link Recovery
 
-Once a customer's separate backup order is marked **Archived** (`separate_backup_orders.status = 'completed'`), customers can trigger a download request from the album's Separate Backup modal (`POST /api/me/sources/:id/separate-backup/downloads`).
+Every backup is priced under a single unified rate card that covers both Google Photos delivery and an internal separate backup copy maintained by the operator.
 
-### 9.1 Trigger limitations (code defaults + per-order override)
+### 9.1 Archiving workflow
 
-- **Single active request**: At most one `requested` or unexpired `ready` download can exist per separate backup order (enforced by SQL guard and the `separate_backup_download_requests_one_active` partial unique index).
-- **Rolling window**: **1 download request per 30 days** (`SEPARATE_BACKUP_DOWNLOAD_WINDOW_DAYS = 30`, `SEPARATE_BACKUP_DOWNLOAD_MAX_PER_WINDOW = 1`).
-- **Cancelled requests**: Requests cancelled by an operator (`cancelled`) do not consume rolling quota (and automatically refund a bonus credit if one was used).
-- **Per-order override credits**: Operators can click **Grant +1 download** in the album's Billing panel (`POST /api/billing/separate-backup/:orderId/download-credits`) to allow an immediate extra request without altering the 30-day rolling reset timer.
+1. After backing up a shoot to Google Photos and storing its separate backup copy in independent storage, click **Mark archived** on the source row in the Admin **Links** tab (`POST /api/links/:id/archive`).
+2. Sources marked archived display an `archived` badge in the Links table and record a `link.archive_mark` audit entry. Clicking **Unmark archived** clears the flag (`link.archive_unmark`).
 
-### 9.2 Operator fulfillment workflow
+### 9.2 Customer broken-link report & re-backup recovery
 
-1. Pending customer download requests appear globally in an amber queue banner at the top of the Admin **Links** tab (`GET /api/billing/separate-backup/downloads`) and as a `download requested` badge on the album row.
-2. Restore/upload the compressed archive to a temporary HTTPS location (e.g., Google Drive, Backblaze B2, R2, or temporary file share).
-3. Click **Fulfill** → enter the temporary `https://` download URL, choose an expiry (`1–30` days, default `7`), and optionally add a note for the customer (such as archive password or multi-part instructions).
-4. Customers open the link via `GET /api/me/sources/:id/separate-backup/downloads/:requestId/open`, which validates live expiry, records `download_count` and `last_downloaded_at`, writes a `separate_backup.download_open` audit row, and issues a `302` redirect with `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
-5. Operators can update the link/expiry, revoke an active link early (**Revoke link**), or cancel a pending request (**Cancel request**) from the same panel.
+1. If a delivered Google Photos album link stops working, the customer clicks **Report broken link** on `/albums/:id` (`POST /api/me/sources/:id/report-broken`) with an optional note.
+2. Active reports appear globally in an amber **Broken Google Photos link reports** banner at the top of the Admin **Links** tab (`GET /api/links/broken-reports`) and as a `broken link reported` badge on the album row.
+3. Re-upload the album to Google Photos from the separate backup archive, then click **Replace link** on the banner or row and paste the new `https://` Google Photos URL (`PATCH /api/links/:shareId`).
+4. Replacing the share URL preserves the old → new URL history in `audit_log` (`link.edit`), atomically clears the broken-link report (`link.broken_report_resolve`), and immediately updates the **Open in Google Photos** button on the customer's album page.
+5. If the existing link is actually healthy, click **Dismiss** (`POST /api/links/:id/resolve-broken-report`) to clear the report without modifying the URL.

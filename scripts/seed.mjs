@@ -4,8 +4,8 @@
  * already exists (there is exactly one admin — design D6).
  *
  * Usage:
- *   npm run seed                       # local D1 (wrangler --local)
- *   npm run seed:remote                # production D1
+ *   pnpm run db:seed                   # local D1 (wrangler --local)
+ *   pnpm run db:seed:remote            # production D1
  *   node scripts/seed.mjs --local --email a@b.c --name "Admin"
  *   node scripts/seed.mjs --local --persist-to /tmp/gpot-seed-check \
  *     --email a@b.c --name "Admin"     # isolated local D1 state dir
