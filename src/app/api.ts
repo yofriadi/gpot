@@ -1,35 +1,8 @@
 import { normalizeBillingPanel, type BillingPanelPayload } from "./billing-panel";
 import type { QuoteItemBreakdown } from "../billing/pricing";
 import type { QuotationState } from "../billing/quotation-state";
-import type {
-  AdminSeparateBackupDownloadRequestDTO,
-  AdminSeparateBackupPanelDTO,
-  PendingSeparateBackupDownloadDTO,
-  SeparateBackupBreakdown,
-  SeparateBackupDownloadQuotaDTO,
-  SeparateBackupDownloadRequestDTO,
-  SeparateBackupOrderDTO,
-  SeparateBackupPaymentSessionDTO,
-  SeparateBackupPreview,
-  SeparateBackupRateCardDTO,
-} from "../billing/separate-backup";
 export type { QuoteItemBreakdown } from "../billing/pricing";
 export type { QuotationState } from "../billing/quotation-state";
-export type {
-  AdminSeparateBackupDownloadRequestDTO,
-  AdminSeparateBackupPanelDTO,
-  PendingSeparateBackupDownloadDTO,
-  SeparateBackupBreakdown,
-  SeparateBackupCustomerDownloadsDTO,
-  SeparateBackupDownloadBlockedReason,
-  SeparateBackupDownloadQuotaDTO,
-  SeparateBackupDownloadRequestDTO,
-  SeparateBackupDownloadStatus,
-  SeparateBackupOrderDTO,
-  SeparateBackupPaymentSessionDTO,
-  SeparateBackupPreview,
-  SeparateBackupRateCardDTO,
-} from "../billing/separate-backup";
 
 export interface Me {
   id: number;
@@ -78,8 +51,9 @@ export interface LinkRow {
   pendingCount?: number;
   needsReviewCount?: number;
   holdBound?: string | null;
-  separateBackupStatus?: "paid" | "completed" | null;
-  separateBackupDownloadStatus?: "requested" | "ready" | null;
+  archivedAt?: string | null;
+  brokenLinkReportedAt?: string | null;
+  brokenLinkReportNote?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -132,13 +106,30 @@ export interface QuoteProgress {
   holdBound: string | null;
 }
 
-export interface AlbumSeparateBackupSummary {
-  status: "available" | "paid" | "completed";
-  pricingMode: "half_default" | "rate_card";
-  amountIdr: number | null;
-  paidAt: string | null;
-  completedAt: string | null;
-  downloadStatus?: "none" | "requested" | "ready";
+export interface UploadProgress {
+  status: "running" | "completed";
+  percent: number;
+  totalItems: number;
+  completedItems: number;
+  failedItems: number;
+  totalBytes: number;
+  completedBytes: number;
+  bytesPerSec: number | null;
+  etaSeconds: number | null;
+  startedAt: string;
+  updatedAt: string;
+  stale: boolean;
+}
+
+export interface BrokenLinkReportDTO {
+  sourceLinkId: number;
+  sourceTitle: string;
+  customerId: number | null;
+  customerName: string | null;
+  customerEmail: string | null;
+  reportedAt: string;
+  note: string | null;
+  primaryShareLink: { id: number; url: string } | null;
 }
 
 export interface Album {
@@ -148,13 +139,49 @@ export interface Album {
   createdAt: string;
   status: "preparing_quote" | "backing_up" | "awaiting_payment" | "completed" | "cancelled";
   quoteProgress?: QuoteProgress | null;
-  /** True when an active issued quote with positive amount is payable online. */
+  uploadProgress?: UploadProgress | null;
+  /** True when an active issued quote is payable online (raised to minOrderIdr if belowMinOrder). */
   canPay: boolean;
-  /** Present once the album's base quote is paid (eligible for or has separate backup). */
-  separateBackup?: AlbumSeparateBackupSummary | null;
+  /** True when an active issued quote is below its pinned rate card's minimum order amount (payment uses minOrderIdr). */
+  belowMinOrder?: boolean;
+  /** Pinned rate card's minimum order amount in IDR (0 = no minimum); null before quoting. */
+  minOrderIdr?: number | null;
+  /** Timestamp when the separate backup archive was confirmed completed (null until archived or when cancelled). */
+  archivedAt?: string | null;
+  /** Set when the customer has an active broken Google Photos link report pending. */
+  brokenLinkReportedAt?: string | null;
   shareLinks: ShareLinkRef[];
   stats: { photoCount: number; videoCount: number; amountIdr: number } | null;
   breakdown: QuoteItemBreakdown | null;
+}
+
+export interface FormatBreakdownEntry {
+  mime: string;
+  kind: "photo" | "video";
+  count: number;
+  bytes: number;
+  totalDurationMs: number;
+}
+
+export interface PhotoResolutionEntry {
+  tier: "small" | "standard" | "high" | "ultra";
+  count: number;
+  bytes: number;
+}
+
+export interface VideoResolutionEntry {
+  tier: "sd" | "hd" | "uhd";
+  count: number;
+  bytes: number;
+  totalDurationMs: number;
+}
+
+export interface AlbumMediaBreakdown {
+  matchesQuote: boolean;
+  formats: FormatBreakdownEntry[];
+  photoResolutions: PhotoResolutionEntry[];
+  videoResolutions: VideoResolutionEntry[];
+  excludedCount: number;
 }
 
 export interface InitiatedPayment {
@@ -172,21 +199,8 @@ export interface InitiatedPayment {
 
 export interface RateCard {
   version: number;
-  photoBucket1Idr: number;
-  photoBucket2Idr: number;
-  photoBucket3Idr: number;
-  photoBucket4Idr?: number | null;
-  videoPerMinuteIdr: number;
-  videoCeilingPerGbIdr: number;
-  fixedJobFeeIdr?: number;
-  bytesFreeGb?: number;
-  bytesBracket1Gb?: number;
-  bytesBracket2Gb?: number;
-  bytesBracket3Gb?: number;
-  bytesRate1Idr?: number;
-  bytesRate2Idr?: number;
-  bytesRate3Idr?: number;
-  bytesRate4Idr?: number;
+  perGbIdr: number;
+  minOrderIdr: number;
   createdAt: string;
 }
 
@@ -294,14 +308,6 @@ export interface BillingPanel {
   latestIssuedQuote: QuoteRow | null;
   payments: PaymentRow[];
   paymentSessions: PaymentSessionRow[];
-  separateBackup: {
-    activeOrder: SeparateBackupOrderDTO | null;
-    orders: SeparateBackupOrderDTO[];
-    preview: SeparateBackupBreakdown | null;
-    downloadQuota: SeparateBackupDownloadQuotaDTO | null;
-    downloadRequests: AdminSeparateBackupDownloadRequestDTO[];
-  };
-  separateBackupPaymentSessions: SeparateBackupPaymentSessionDTO[];
   warnings: { needsReview: number; excluded: number; pending: number };
   /** Derived state; null means unavailable from an older worker, not never inspected. */
   quotation: {
@@ -412,30 +418,34 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+  brokenLinkReports: () =>
+    request<{ reports: BrokenLinkReportDTO[] }>("/api/links/broken-reports"),
+  setSourceArchived: (sourceId: number, archived: boolean) =>
+    request<{ id: number; archivedAt: string | null }>(`/api/links/${sourceId}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived }),
+    }),
+  resolveBrokenLinkReport: (sourceId: number, note?: string) =>
+    request<{ id: number; resolved: true }>(`/api/links/${sourceId}/resolve-broken-report`, {
+      method: "POST",
+      body: JSON.stringify(note ? { note } : {}),
+    }),
 
   mySources: () => request<{ sources: Album[] }>("/api/me/sources"),
+  albumBreakdown: (sourceId: number) =>
+    request<AlbumMediaBreakdown>(`/api/me/sources/${sourceId}/breakdown`),
   submitSource: (payload: { url: string; title: string; description?: string }) =>
     request<Album>("/api/me/sources", { method: "POST", body: JSON.stringify(payload) }),
   createPayment: (sourceId: number) =>
     request<InitiatedPayment>(`/api/me/sources/${sourceId}/pay`, { method: "POST" }),
-  separateBackupPreview: (sourceId: number) =>
-    request<SeparateBackupPreview>(`/api/me/sources/${sourceId}/separate-backup`),
-  createSeparateBackupPayment: (sourceId: number, expectedAmountIdr?: number) =>
-    request<InitiatedPayment>(`/api/me/sources/${sourceId}/separate-backup/pay`, {
-      method: "POST",
-      body:
-        expectedAmountIdr !== undefined
-          ? JSON.stringify({ expected_amount_idr: expectedAmountIdr })
-          : undefined,
-    }),
-  requestSeparateBackupDownload: (sourceId: number, note?: string) =>
-    request<{
-      request: SeparateBackupDownloadRequestDTO;
-      quota: SeparateBackupDownloadQuotaDTO;
-    }>(`/api/me/sources/${sourceId}/separate-backup/downloads`, {
-      method: "POST",
-      body: JSON.stringify(note ? { note } : {}),
-    }),
+  reportBrokenLink: (sourceId: number, note?: string) =>
+    request<{ reportedAt: string | null; note: string | null }>(
+      `/api/me/sources/${sourceId}/report-broken`,
+      {
+        method: "POST",
+        body: JSON.stringify(note ? { note } : {}),
+      },
+    ),
   audit: (before?: number) =>
     request<{ entries: AuditEntry[]; nextCursor: number | null }>(
       `/api/audit${before ? `?before=${before}` : ""}`,
@@ -444,81 +454,14 @@ export const api = {
   // ---- Billing & inspection (add-billing-and-metering) ---------------------
   rateCards: () => request<{ rateCards: RateCard[] }>("/api/billing/rate-cards"),
   createRateCard: (payload: {
-    photo_bucket_1_idr: number;
-    photo_bucket_2_idr: number;
-    photo_bucket_3_idr: number;
-    photo_bucket_4_idr?: number;
-    video_per_minute_idr: number;
-    video_ceiling_per_gb_idr: number;
-    fixed_job_fee_idr?: number;
-    bytes_free_gb?: number;
-    bytes_bracket_1_gb?: number;
-    bytes_bracket_2_gb?: number;
-    bytes_bracket_3_gb?: number;
-    bytes_rate_1_idr?: number;
-    bytes_rate_2_idr?: number;
-    bytes_rate_3_idr?: number;
-    bytes_rate_4_idr?: number;
+    per_gb_idr: number;
+    min_order_idr: number;
   }) =>
     request<RateCard>("/api/billing/rate-cards", {
       method: "POST",
       body: JSON.stringify(payload),
     }),
 
-  separateBackupRateCards: () =>
-    request<{ rateCards: SeparateBackupRateCardDTO[] }>("/api/billing/separate-backup-rate-cards"),
-  createSeparateBackupRateCard: (payload: {
-    photo_bucket_1_idr: number;
-    photo_bucket_2_idr: number;
-    photo_bucket_3_idr: number;
-    photo_bucket_4_idr: number;
-    video_per_minute_idr: number;
-    video_ceiling_per_gb_idr: number;
-  }) =>
-    request<SeparateBackupRateCardDTO>("/api/billing/separate-backup-rate-cards", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  recordSeparateBackupPayment: (sourceId: number, amountIdr: number, note?: string) =>
-    request<{ orderId: number; sourceLinkId: number; amountIdr: number; paidAt: string }>(
-      `/api/billing/sources/${sourceId}/separate-backup/payments`,
-      { method: "POST", body: JSON.stringify({ amount_idr: amountIdr, note }) },
-    ),
-  completeSeparateBackup: (orderId: number) =>
-    request<{ id: number; status: "completed"; completedAt: string }>(
-      `/api/billing/separate-backup/${orderId}/complete`,
-      { method: "POST" },
-    ),
-  pendingSeparateBackupDownloads: () =>
-    request<{ requests: PendingSeparateBackupDownloadDTO[] }>(
-      "/api/billing/separate-backup/downloads",
-    ),
-  fulfillSeparateBackupDownload: (
-    requestId: number,
-    payload: { download_url: string; expires_in_days?: number; note?: string },
-  ) =>
-    request<AdminSeparateBackupDownloadRequestDTO>(
-      `/api/billing/separate-backup/downloads/${requestId}/fulfill`,
-      { method: "POST", body: JSON.stringify(payload) },
-    ),
-  expireSeparateBackupDownload: (requestId: number, note?: string) =>
-    request<{ id: number; status: "expired" }>(
-      `/api/billing/separate-backup/downloads/${requestId}/expire`,
-      { method: "POST", body: JSON.stringify(note !== undefined ? { note } : {}) },
-    ),
-  cancelSeparateBackupDownload: (requestId: number, note?: string) =>
-    request<{ id: number; status: "cancelled"; refundedBonusCredit: boolean }>(
-      `/api/billing/separate-backup/downloads/${requestId}/cancel`,
-      { method: "POST", body: JSON.stringify(note !== undefined ? { note } : {}) },
-    ),
-  grantSeparateBackupDownloadCredit: (orderId: number, count = 1, note?: string) =>
-    request<{ orderId: number; extraDownloadCredits: number }>(
-      `/api/billing/separate-backup/${orderId}/download-credits`,
-      { method: "POST", body: JSON.stringify({ count, ...(note ? { note } : {}) }) },
-    ),
-
-  separateBackupPanel: (sourceId: number) =>
-    request<AdminSeparateBackupPanelDTO>(`/api/billing/sources/${sourceId}/separate-backup`),
   billingPanel: (sourceId: number) =>
     request<BillingPanelPayload>(`/api/billing/sources/${sourceId}/panel`).then(normalizeBillingPanel),
   reviewList: (sourceId: number) =>

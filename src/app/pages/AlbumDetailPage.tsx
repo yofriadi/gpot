@@ -1,18 +1,20 @@
 import { ILLUSTRATION_BACKGROUNDS, ILLUSTRATION_SHAPES, seededRandom } from "../lib/illustration";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { IconChevronDown, IconClock, IconDownload, IconShieldCheck } from "@tabler/icons-react";
-import type { Album, SeparateBackupPreview } from "../api";
+import { FormEvent, useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { IconShieldCheck } from "@tabler/icons-react";
+import type { Album, AlbumMediaBreakdown, UploadProgress } from "../api";
 import { ApiError, api } from "../api";
-import type { AlbumDownloadNotice, AlbumPaymentReturn } from "../routes/albums.$id";
+import type { AlbumPaymentReturn } from "../routes/albums.$id";
 import { readAlbums, writeAlbums } from "../albums-cache";
 import { LanguageSwitcher } from "../components/LanguageSwitcher";
-import { useI18n } from "../i18n";
+import { useI18n, type Messages } from "../i18n";
 import { useAlbumRevalidation } from "../use-album-revalidation";
 import { albumSurfaceTransition, albumTitleTransition } from "../view-transition";
 import { cn } from "@/lib/utils";
-import { Badge } from "@/components/ui/badge";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Field, FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { ScrollRegion } from "@/components/ui/scroll-region";
 import { ErrorState, LoadingState } from "@/components/ui/state-view";
 import { fullDateLabel } from "@/components/ui/sticky-month-header";
@@ -34,11 +36,9 @@ import { fullDateLabel } from "@/components/ui/sticky-month-header";
 export function AlbumDetailPage({
   id,
   paymentReturn,
-  downloadNotice,
 }: {
   id: string;
   paymentReturn?: AlbumPaymentReturn;
-  downloadNotice?: AlbumDownloadNotice;
 }) {
   const { t } = useI18n();
   // See `albums-cache.ts`: the cache is navigation continuity, not a source of
@@ -109,9 +109,7 @@ export function AlbumDetailPage({
     ? albums?.find((a) => a.id === numericId)
     : undefined;
   const awaitingPaymentConfirmation =
-    (paymentReturn === "success" && currentAlbum?.status === "awaiting_payment") ||
-    (paymentReturn === "separate_backup_success" &&
-      currentAlbum?.separateBackup?.status === "available");
+    paymentReturn === "success" && currentAlbum?.status === "awaiting_payment";
 
   // The submission kick can quote a folder seconds after the POST, and a
   // SumoPod webhook can land seconds after return; see `use-album-revalidation.ts`.
@@ -177,7 +175,6 @@ export function AlbumDetailPage({
     <AlbumDetailView
       album={album}
       paymentReturn={paymentReturn}
-      downloadNotice={downloadNotice}
       onChanged={silentReload}
     />
   );
@@ -215,12 +212,157 @@ function NotFoundView() {
 // The PRNG and palettes live in `lib/illustration.ts`, shared with the
 // no-albums empty state (design D2 of add-empty-state-example-flow).
 
+const HERO_EXPANDED_RATIO = 0.38; // matches h-[38dvh]
+const HERO_COLLAPSED_RATIO = 0.1;
+const HERO_MIN_HEIGHT_PX = 56;
+const HERO_MAX_COLLAPSED_HEIGHT_PX = 80;
+
+export interface HeroShrinkMetrics {
+  maxHeight: number;
+  minHeight: number;
+  collapseRange: number;
+  height: number;
+  marginBottom: number;
+  blobScale: number;
+  stuck: boolean;
+}
+
+/**
+ * Pure scroll-linked hero sizing math: keeps `height + marginBottom === maxHeight`
+ * so the scroller's `scrollHeight` stays invariant as the hero collapses.
+ */
+export function computeHeroShrink(
+  viewportHeight: number,
+  scrollTop: number,
+): HeroShrinkMetrics {
+  if (viewportHeight <= 0) {
+    return {
+      maxHeight: 0,
+      minHeight: 0,
+      collapseRange: 0,
+      height: 0,
+      marginBottom: 0,
+      blobScale: 1,
+      stuck: false,
+    };
+  }
+  const maxHeight = Math.round(viewportHeight * HERO_EXPANDED_RATIO);
+  const minHeight = Math.min(
+    maxHeight,
+    Math.round(
+      Math.min(
+        HERO_MAX_COLLAPSED_HEIGHT_PX,
+        Math.max(HERO_MIN_HEIGHT_PX, viewportHeight * HERO_COLLAPSED_RATIO),
+      ),
+    ),
+  );
+  const collapseRange = Math.max(0, maxHeight - minHeight);
+  const clampedScroll = Math.max(0, scrollTop);
+  const collapsed = Math.min(collapseRange, clampedScroll);
+  const height = maxHeight - collapsed;
+  const blobScale = collapsed === 0 ? 1 : Math.sqrt(height / maxHeight);
+
+  return {
+    maxHeight,
+    minHeight,
+    collapseRange,
+    height,
+    marginBottom: collapsed,
+    blobScale,
+    stuck: collapseRange > 0 && clampedScroll > collapseRange,
+  };
+}
+
+/**
+ * Drives the sticky hero's 1:1 shrink-on-scroll directly on the DOM nodes so
+ * scrolling never triggers React re-renders or shifts the scroller's scrollHeight.
+ */
+function useShrinkingHero(albumId: number) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const heroRef = useRef<HTMLDivElement>(null);
+  const blobsRef = useRef<SVGGElement>(null);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    const scroller = scrollRef.current;
+    const hero = heroRef.current;
+    if (!root || !scroller || !hero) return;
+
+    const motionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+
+    let viewportHeight = root.clientHeight;
+
+    const apply = () => {
+      const metrics = computeHeroShrink(viewportHeight, scroller.scrollTop);
+      if (metrics.maxHeight <= 0) return;
+
+      if (metrics.marginBottom === 0) {
+        hero.style.height = "";
+        hero.style.marginBottom = "";
+      } else {
+        hero.style.height = `${metrics.height}px`;
+        hero.style.marginBottom = `${metrics.marginBottom}px`;
+      }
+
+      if (metrics.stuck) {
+        hero.dataset.stuck = "true";
+      } else {
+        delete hero.dataset.stuck;
+      }
+
+      const blobs = blobsRef.current;
+      if (blobs) {
+        if (metrics.marginBottom === 0 || motionQuery?.matches) {
+          blobs.removeAttribute("transform");
+        } else {
+          blobs.setAttribute(
+            "transform",
+            `translate(50 35) scale(${metrics.blobScale.toFixed(4)}) translate(-50 -35)`,
+          );
+        }
+      }
+    };
+
+    const sync = () => {
+      viewportHeight = root.clientHeight;
+      apply();
+    };
+
+    scroller.scrollTop = 0;
+    sync();
+
+    scroller.addEventListener("scroll", apply, { passive: true });
+    motionQuery?.addEventListener("change", apply);
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(sync) : null;
+    observer?.observe(root);
+
+    return () => {
+      scroller.removeEventListener("scroll", apply);
+      motionQuery?.removeEventListener("change", apply);
+      observer?.disconnect();
+    };
+  }, [albumId]);
+
+  return { rootRef, scrollRef, heroRef, blobsRef };
+}
+
 /**
  * Full-bleed top area (~38% of the viewport height): a deterministic
  * M3-toned SVG illustration derived from the album id — same id, same
  * artwork. Real album photos are not Worker-fetchable (deferred, backlog).
  */
-function AlbumIllustration({ id }: { id: number }) {
+function AlbumIllustration({
+  id,
+  blobsRef,
+}: {
+  id: number;
+  blobsRef?: Ref<SVGGElement>;
+}) {
   const rand = seededRandom(id * 2654435761);
   const background = ILLUSTRATION_BACKGROUNDS[id % ILLUSTRATION_BACKGROUNDS.length];
   const blobs = Array.from({ length: 5 }, (_, i) => ({
@@ -235,26 +377,21 @@ function AlbumIllustration({ id }: { id: number }) {
       aria-hidden="true"
       viewBox="0 0 100 70"
       preserveAspectRatio="xMidYMid slice"
-      // Shared element: the "new" half of the container transform from the
-      // tapped album card. The name is namespaced by album id and must be
-      // unique in the document — see `view-transition.ts`. Scaling the group
-      // scales the rendered bitmap, so the artwork does not re-rasterize
-      // crisply until the transition ends; acceptable for a decorative
-      // illustration, and the reason the title is its own pair.
-      style={albumSurfaceTransition(id)}
-      className="h-[38dvh] w-full shrink-0"
+      className="h-full w-full"
     >
       <rect x="0" y="0" width="100" height="70" className={cn(background)} />
-      {blobs.map((b, i) => (
-        <circle
-          key={i}
-          cx={b.cx}
-          cy={b.cy}
-          r={b.r}
-          fillOpacity={b.opacity}
-          className={b.fill}
-        />
-      ))}
+      <g ref={blobsRef}>
+        {blobs.map((b, i) => (
+          <circle
+            key={i}
+            cx={b.cx}
+            cy={b.cy}
+            r={b.r}
+            fillOpacity={b.opacity}
+            className={b.fill}
+          />
+        ))}
+      </g>
     </svg>
   );
 }
@@ -262,10 +399,6 @@ function AlbumIllustration({ id }: { id: number }) {
 // ---------------------------------------------------------------------------
 // Price breakdown
 // ---------------------------------------------------------------------------
-
-const PHOTO_TIERS_3 = ["≤12MP", "12–50MP", ">50MP"] as const;
-const PHOTO_TIERS_4 = ["≤4MP", "4–14MP", "14–36MP", ">36MP"] as const;
-const VIDEO_TIERS = ["≤720p", "721–2159px", "≥2160px"] as const;
 
 /** Same GB formatting the admin panel renders (billing-panel). */
 function formatBytesGb(bytes: number): string {
@@ -275,17 +408,105 @@ function formatBytesGb(bytes: number): string {
   const fraction = (value % scale).toString().padStart(9, "0").replace(/0+$/, "");
   return `${value / scale}${fraction ? `.${fraction}` : ""} GB`;
 }
+function formatCompactBytes(bytes: number): string {
+  if (!Number.isSafeInteger(bytes) || bytes < 0) return "—";
+  if (bytes >= 1_000_000_000) {
+    return `${Number((bytes / 1_000_000_000).toFixed(2))} GB`;
+  }
+  if (bytes >= 1_000_000) {
+    return `${Number((bytes / 1_000_000).toFixed(1))} MB`;
+  }
+  if (bytes >= 1_000) {
+    return `${Math.round(bytes / 1_000)} KB`;
+  }
+  return `${bytes} B`;
+}
+function formatDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "";
+  const totalSec = Math.round(ms / 1000);
+  const hours = Math.floor(totalSec / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
+  return `${seconds}s`;
+}
+const MIME_LABELS: Record<string, string> = {
+  "image/jpeg": "JPEG",
+  "image/png": "PNG",
+  "image/heic": "HEIC",
+  "image/heif": "HEIF",
+  "image/webp": "WebP",
+  "image/gif": "GIF",
+  "image/tiff": "TIFF",
+  "image/x-nikon-nef": "Nikon RAW (NEF)",
+  "image/x-canon-cr2": "Canon RAW (CR2)",
+  "image/x-canon-cr3": "Canon RAW (CR3)",
+  "image/x-sony-arw": "Sony RAW (ARW)",
+  "image/x-adobe-dng": "Adobe DNG",
+  "image/dng": "Adobe DNG",
+  "image/x-fuji-raf": "Fujifilm RAW (RAF)",
+  "image/x-olympus-orf": "Olympus RAW (ORF)",
+  "image/x-pentax-pef": "Pentax RAW (PEF)",
+  "video/mp4": "MP4",
+  "video/quicktime": "QuickTime (MOV)",
+};
+function formatMimeLabel(mime: string): string {
+  return MIME_LABELS[mime.toLowerCase()] ?? mime.replace(/^(image|video)\/(x-)?/i, "").toUpperCase();
+}
+function ceilStorageCharge(bytes: number, perGbIdr: number): number {
+  if (!Number.isSafeInteger(bytes) || bytes <= 0 || perGbIdr <= 0) return 0;
+  return Number((BigInt(perGbIdr) * BigInt(bytes) + 999_999_999n) / 1_000_000_000n);
+}
 function formatIdr(amount: number): string {
+  if (amount < 0) return `-${formatIdr(-amount)}`;
   return `Rp ${amount.toLocaleString("id-ID")}`;
 }
+function formatPercent(part: number, total: number): string {
+  if (total <= 0 || part <= 0) return "0%";
+  const pct = (part / total) * 100;
+  return pct >= 10 || Number.isInteger(pct) ? `${Math.round(pct)}%` : `${pct.toFixed(1)}%`;
+}
 
-function BreakdownRow({ label, charge }: { label: string; charge?: number }) {
+function BreakdownSectionLabel({ children }: { children: string }) {
+  return (
+    <p className="pt-3 pb-1 text-[11px] font-medium tracking-wide text-muted-foreground/80 uppercase first:pt-0">
+      {children}
+    </p>
+  );
+}
+
+function BreakdownRow({
+  label,
+  sublabel,
+  value,
+  charge,
+  emphasize = false,
+}: {
+  label: string;
+  sublabel?: string;
+  value?: string;
+  charge?: number;
+  emphasize?: boolean;
+}) {
   return (
     <div className="flex items-baseline justify-between gap-4 py-1.5">
-      <span className="text-sm">{label}</span>
-      {charge !== undefined && (
-        <span className="text-sm font-medium whitespace-nowrap">{formatIdr(charge)}</span>
-      )}
+      <div className="min-w-0">
+        <span className={cn("text-sm", emphasize && "font-medium text-foreground")}>{label}</span>
+        {sublabel && <p className="text-xs text-muted-foreground">{sublabel}</p>}
+      </div>
+      {charge !== undefined ? (
+        <span
+          className={cn(
+            "text-sm whitespace-nowrap",
+            emphasize ? "font-semibold text-foreground" : "font-medium",
+          )}
+        >
+          {formatIdr(charge)}
+        </span>
+      ) : value !== undefined ? (
+        <span className="text-sm text-muted-foreground whitespace-nowrap">{value}</span>
+      ) : null}
     </div>
   );
 }
@@ -311,13 +532,20 @@ function PriceBreakdownSkeleton() {
 /**
  * Price breakdown from the latest issued quote's frozen item breakdown (the
  * same data the admin panel shows), in the independently scrollable region.
- * States: v2 → per-tier counts + charges; v1 → tier counts with a honesty
- * caption; no breakdown → quote-total counts with the same caption; no issued
- * quote → actionable notices for `attention_needed` / `nothing_to_bill`, or a
- * skeleton while inspection/quoting is in progress (status lives on the action button).
+ * States: v4 → photo/video size counts + total storage charge; no breakdown →
+ * quote-total counts with an honesty caption; no issued quote → actionable
+ * notices for `attention_needed` / `nothing_to_bill`, or a skeleton while
+ * inspection/quoting is in progress (status lives on the action button).
  */
-function PriceBreakdown({ album }: { album: Album }) {
-  const { t } = useI18n();
+function PriceBreakdown({
+  album,
+  mediaBreakdown,
+}: {
+  album: Album;
+  mediaBreakdown?: AlbumMediaBreakdown | null;
+}) {
+  const { t, localeTag } = useI18n();
+  const bd = t.portal.detail.breakdown;
 
   if (!album.stats) {
     const progress = album.quoteProgress;
@@ -336,67 +564,168 @@ function PriceBreakdown({ album }: { album: Album }) {
 
   const detail = album.breakdown;
 
-  if (detail?.v === 2) {
-    const card = detail.rateCard;
-    const is4 = detail.photos.length === 4;
-    const tiers = is4 ? PHOTO_TIERS_4 : PHOTO_TIERS_3;
-    const photoUnit = is4
-      ? [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr, card.photoBucket4Idr ?? 0]
-      : [card.photoBucket1Idr, card.photoBucket2Idr, card.photoBucket3Idr];
-    return (
-      <div className="divide-y divide-border/40">
-        {detail.photos.map((count, i) =>
-          count > 0 ? (
-            <BreakdownRow
-              key={`photo-${i}`}
-              label={`${t.common.photosCount(count)} ${tiers[i]}`}
-              charge={count * photoUnit[i]}
-            />
-          ) : null,
-        )}
-        {detail.videos.map((count, i) =>
-          count > 0 ? (
-            <BreakdownRow
-              key={`video-${i}`}
-              label={`${t.common.videosCount(count)} ${VIDEO_TIERS[i]} (${detail.videoMinutes[i]} ${t.common.minuteShort})`}
-              charge={detail.videoChargedIdr[i]}
-            />
-          ) : null,
-        )}
-        {detail.bytesBrackets && detail.bytesBrackets.some((b) => b > 0) && (
-          <BreakdownRow
-            label={t.portal.detail.bytesPerBracket(
-              detail.bytesBrackets.map(formatBytesGb).join(" / "),
-            )}
-          />
-        )}
-      </div>
-    );
-  }
+  if (detail?.v === 4) {
+    const hasBoth = detail.photoCount > 0 && detail.videoCount > 0;
+    const rate = detail.rateCard.perGbIdr;
+    const photoCharge = ceilStorageCharge(detail.photoBytes, rate);
+    const videoCharge = ceilStorageCharge(detail.videoBytes, rate);
+    const roundingDelta = detail.bytesIdr - (photoCharge + videoCharge);
+    const showMinOrderPayable =
+      detail.rateCard.minOrderIdr > 0 &&
+      detail.bytesIdr > 0 &&
+      detail.bytesIdr < detail.rateCard.minOrderIdr;
 
-  if (detail) {
-    // v1: quantities were frozen, per-item charges were not.
+    const totalVideoDurationMs = mediaBreakdown?.matchesQuote
+      ? mediaBreakdown.formats
+          .filter((f) => f.kind === "video")
+          .reduce((sum, f) => sum + f.totalDurationMs, 0)
+      : 0;
+    const videoDurationText = formatDuration(totalVideoDurationMs);
+
+    const photoSubParts: string[] = [];
+    if (detail.photoCount > 0) {
+      photoSubParts.push(bd.avgSizePerFile(formatCompactBytes(Math.round(detail.photoBytes / detail.photoCount))));
+      if (hasBoth) photoSubParts.push(formatPercent(detail.photoBytes, detail.totalBytes));
+    }
+
+    const videoSubParts: string[] = [];
+    if (detail.videoCount > 0) {
+      videoSubParts.push(bd.avgSizePerFile(formatCompactBytes(Math.round(detail.videoBytes / detail.videoCount))));
+      if (videoDurationText) videoSubParts.push(videoDurationText);
+      if (hasBoth) videoSubParts.push(formatPercent(detail.videoBytes, detail.totalBytes));
+    }
+
+    const hasFormats = Boolean(mediaBreakdown?.matchesQuote && mediaBreakdown.formats.length > 0);
+    const hasResolutions = Boolean(
+      mediaBreakdown?.matchesQuote &&
+        (mediaBreakdown.photoResolutions.length > 0 || mediaBreakdown.videoResolutions.length > 0),
+    );
+
     return (
-      <div className="space-y-1 text-sm">
-        <p>{t.portal.detail.legacyPhotosLine(detail.photos[0], detail.photos[1], detail.photos[2])}</p>
-        <p>
-          {t.portal.detail.legacyVideosLine(
-            detail.videos[0],
-            detail.videoMinutes[0],
-            detail.videos[1],
-            detail.videoMinutes[1],
-            detail.videos[2],
-            detail.videoMinutes[2],
+      <div className="space-y-1 pb-2">
+        <BreakdownSectionLabel>{bd.mediaHeading}</BreakdownSectionLabel>
+        <div className="divide-y divide-border/40">
+          {detail.photoCount > 0 && (
+            <BreakdownRow
+              label={t.common.photosCount(detail.photoCount)}
+              sublabel={photoSubParts.join(" · ")}
+              value={formatBytesGb(detail.photoBytes)}
+            />
           )}
-        </p>
-        <p className="pt-2 text-xs text-muted-foreground">
-          {t.portal.detail.perItemNotRecorded}
-        </p>
+          {detail.videoCount > 0 && (
+            <BreakdownRow
+              label={t.common.videosCount(detail.videoCount)}
+              sublabel={videoSubParts.join(" · ")}
+              value={formatBytesGb(detail.videoBytes)}
+            />
+          )}
+        </div>
+
+        {hasFormats && mediaBreakdown && (
+          <>
+            <BreakdownSectionLabel>{bd.formatsHeading}</BreakdownSectionLabel>
+            <div className="divide-y divide-border/40">
+              {mediaBreakdown.formats.map((f) => {
+                const countText =
+                  f.kind === "video"
+                    ? t.common.videosCount(f.count)
+                    : t.common.photosCount(f.count);
+                const dur = f.kind === "video" ? formatDuration(f.totalDurationMs) : "";
+                const avg = formatCompactBytes(Math.round(f.bytes / Math.max(1, f.count)));
+                const sub = [countText, dur, bd.avgSizePerFile(avg)].filter(Boolean).join(" · ");
+                const share =
+                  mediaBreakdown.formats.length > 1
+                    ? ` (${formatPercent(f.bytes, detail.totalBytes)})`
+                    : "";
+                return (
+                  <BreakdownRow
+                    key={f.mime}
+                    label={formatMimeLabel(f.mime)}
+                    sublabel={sub}
+                    value={`${formatCompactBytes(f.bytes)}${share}`}
+                  />
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {hasResolutions && mediaBreakdown && (
+          <>
+            <BreakdownSectionLabel>{bd.resolutionsHeading}</BreakdownSectionLabel>
+            <div className="divide-y divide-border/40">
+              {mediaBreakdown.photoResolutions.map((r) => (
+                <BreakdownRow
+                  key={`photo-${r.tier}`}
+                  label={bd.photoTiers[r.tier]}
+                  sublabel={t.common.photosCount(r.count)}
+                  value={formatCompactBytes(r.bytes)}
+                />
+              ))}
+              {mediaBreakdown.videoResolutions.map((r) => {
+                const dur = formatDuration(r.totalDurationMs);
+                const sub = [t.common.videosCount(r.count), dur].filter(Boolean).join(" · ");
+                return (
+                  <BreakdownRow
+                    key={`video-${r.tier}`}
+                    label={bd.videoTiers[r.tier]}
+                    sublabel={sub}
+                    value={formatCompactBytes(r.bytes)}
+                  />
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        <BreakdownSectionLabel>{bd.chargesHeading}</BreakdownSectionLabel>
+        <div className="divide-y divide-border/40">
+          <BreakdownRow
+            label={bd.storageRateLabel}
+            value={bd.storageRateValue(formatIdr(rate))}
+          />
+          {hasBoth && (
+            <>
+              <BreakdownRow
+                label={bd.photoStorageLine(formatCompactBytes(detail.photoBytes), formatIdr(rate))}
+                charge={photoCharge}
+              />
+              <BreakdownRow
+                label={bd.videoStorageLine(formatCompactBytes(detail.videoBytes), formatIdr(rate))}
+                charge={videoCharge}
+              />
+              {roundingDelta !== 0 && (
+                <BreakdownRow label={bd.roundingAdjustment} charge={roundingDelta} />
+              )}
+            </>
+          )}
+          <BreakdownRow
+            label={t.portal.detail.storageChargeLine(
+              formatBytesGb(detail.totalBytes),
+              formatIdr(rate),
+            )}
+            charge={detail.bytesIdr}
+            emphasize
+          />
+          {showMinOrderPayable && (
+            <BreakdownRow
+              label={bd.minOrderPayableLabel}
+              charge={detail.rateCard.minOrderIdr}
+              emphasize
+            />
+          )}
+        </div>
+
+        {mediaBreakdown?.matchesQuote && mediaBreakdown.excludedCount > 0 && (
+          <p className="pt-2 text-xs text-muted-foreground" data-locale={localeTag}>
+            {bd.excludedFilesNote(mediaBreakdown.excludedCount)}
+          </p>
+        )}
       </div>
     );
   }
 
-  // Legacy pre-freeze quote: only the quote totals are known.
+  // Fallback when no frozen breakdown JSON was recorded: only quote totals are known.
   return (
     <div className="space-y-1 text-sm">
       <p>
@@ -414,7 +743,7 @@ function PriceBreakdown({ album }: { album: Album }) {
 
 type AlbumAction =
   | { kind: "open"; url: string }
-  | { kind: "pay"; payable: boolean }
+  | { kind: "pay"; state: "ready" | "updating" }
   | { kind: "cancelled" }
   | { kind: "progress"; status: "preparing_quote" | "backing_up" };
 
@@ -423,7 +752,8 @@ type AlbumAction =
  * Keys off share presence, billing settlement, and cancellation:
  *  - cancelled → disabled (cancelled albums expose no share URLs)
  *  - payment due → "Pay" (initiates SumoPod checkout when `canPay` is true,
- *    or disabled "Updating quote…" while a stale quote awaits re-pricing)
+ *    with a minimum-payment note below when `belowMinOrder` is true, or
+ *    disabled "Updating quote…" while a stale quote awaits re-pricing)
  *  - share delivered (completed, or delivered-but-not-quoted) → open Google
  *    Photos at the primary (latest) share URL
  *  - preparing_quote → non-link "Checking & preparing quote…" progress state
@@ -431,12 +761,46 @@ type AlbumAction =
  */
 function albumAction(album: Album): AlbumAction {
   if (album.status === "cancelled") return { kind: "cancelled" };
-  if (album.status === "awaiting_payment") return { kind: "pay", payable: album.canPay };
+  if (album.status === "awaiting_payment") {
+    return { kind: "pay", state: album.canPay ? "ready" : "updating" };
+  }
   if (album.shareLinks.length > 0) return { kind: "open", url: album.shareLinks[0].url };
   return {
     kind: "progress",
     status: album.status === "preparing_quote" ? "preparing_quote" : "backing_up",
   };
+}
+
+function formatUploadEta(etaSeconds: number, t: Messages): string {
+  if (etaSeconds < 60) return t.portal.detail.uploadEtaLessThanMinute;
+  const totalMinutes = Math.round(etaSeconds / 60);
+  if (totalMinutes < 60) return t.portal.detail.uploadEtaMinutes(totalMinutes);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return minutes > 0
+    ? t.portal.detail.uploadEtaHoursMinutes(hours, minutes)
+    : t.portal.detail.uploadEtaHours(hours);
+}
+
+function formatUploadProgressCaption(progress: UploadProgress, t: Messages): string | null {
+  if (progress.status === "completed") {
+    return progress.totalItems > 0
+      ? t.portal.detail.uploadFinishingNote(progress.completedItems, progress.totalItems)
+      : t.portal.detail.uploadFinishingGenericNote;
+  }
+  const parts: string[] = [];
+  if (progress.etaSeconds !== null && !progress.stale) {
+    parts.push(formatUploadEta(progress.etaSeconds, t));
+  }
+  if (progress.totalItems > 0) {
+    parts.push(t.portal.detail.uploadFilesProgress(progress.completedItems, progress.totalItems));
+  }
+  if (progress.totalBytes > 0) {
+    parts.push(
+      `${formatCompactBytes(progress.completedBytes)} / ${formatCompactBytes(progress.totalBytes)}`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 const PILL =
@@ -445,28 +809,20 @@ const PILL =
 function AlbumActionButton({
   album,
   paymentReturn,
-  onPayError,
+  paying,
+  isBelowMinOrder,
+  hasUploadProgressNote,
+  onPayClick,
 }: {
   album: Album;
   paymentReturn?: AlbumPaymentReturn;
-  onPayError: (message: string | null) => void;
+  paying: boolean;
+  isBelowMinOrder: boolean;
+  hasUploadProgressNote: boolean;
+  onPayClick: () => void;
 }) {
   const { t } = useI18n();
-  const [paying, setPaying] = useState(false);
   const action = albumAction(album);
-
-  async function startPayment() {
-    if (paying) return;
-    setPaying(true);
-    onPayError(null);
-    try {
-      const res = await api.createPayment(album.id);
-      window.location.assign(res.paymentUrl);
-    } catch (err) {
-      onPayError(err instanceof ApiError ? err.message : t.portal.detail.paymentStartError);
-      setPaying(false);
-    }
-  }
 
   switch (action.kind) {
     case "open":
@@ -497,7 +853,7 @@ function AlbumActionButton({
         </a>
       );
     case "pay":
-      if (!action.payable) {
+      if (action.state === "updating") {
         return (
           <Button
             disabled
@@ -522,7 +878,8 @@ function AlbumActionButton({
       return (
         <Button
           disabled={paying}
-          onClick={() => void startPayment()}
+          aria-describedby={isBelowMinOrder ? "below-min-order-note" : undefined}
+          onClick={onPayClick}
           className={cn(PILL, "bg-primary text-primary-foreground shadow-lg")}
         >
           {paying ? t.portal.detail.actionPaying : t.portal.detail.actionPay}
@@ -552,6 +909,34 @@ function AlbumActionButton({
         return (
           <Button disabled className={cn(PILL, "bg-muted text-muted-foreground")}>
             {t.portal.detail.actionNothingToBill}
+          </Button>
+        );
+      }
+      if (action.status === "backing_up" && album.uploadProgress) {
+        const progress = album.uploadProgress;
+        const pct = Math.min(100, Math.max(0, Math.round(progress.percent)));
+        const isFinishing = progress.status === "completed";
+        return (
+          <Button
+            disabled
+            aria-live="polite"
+            aria-describedby={hasUploadProgressNote ? "upload-progress-note" : undefined}
+            className={cn(
+              PILL,
+              "relative overflow-hidden bg-tertiary-container text-on-tertiary-container",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              data-slot="upload-progress-fill"
+              style={{ width: `${pct}%` }}
+              className="pointer-events-none absolute inset-y-0 left-0 bg-on-tertiary-container/15 transition-[width] duration-(--duration-page) ease-(--ease-out)"
+            />
+            <span className={cn("relative z-10 tabular-nums", pct === 0 && !isFinishing && "animate-pulse")}>
+              {isFinishing
+                ? t.portal.detail.actionFinishingBackup
+                : t.portal.detail.actionBackingUpPercent(pct)}
+            </span>
           </Button>
         );
       }
@@ -586,335 +971,81 @@ function AlbumActionButton({
   }
 }
 
-// ---------------------------------------------------------------------------
-// Separate backup add-on modal & ghost trigger
-// ---------------------------------------------------------------------------
-
-function formatUtcStamp(value: string | null | undefined, localeTag: string): string | null {
-  if (!value) return null;
-  const iso = /^\d{4}-\d{2}-\d{2} /.test(value) ? `${value.replace(" ", "T")}Z` : value;
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString(localeTag);
+function formatArchivedDate(iso: string, localeTag: string): string | null {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  return new Intl.DateTimeFormat(localeTag, { dateStyle: "medium" }).format(ms);
 }
 
-function SeparateBackupModal({
+// ---------------------------------------------------------------------------
+// Broken-link report modal (triggers admin re-backup from separate backup)
+// ---------------------------------------------------------------------------
+
+function ReportBrokenLinkDialog({
   albumId,
-  initialStatus,
   onClose,
-  onChanged,
+  onReported,
 }: {
   albumId: number;
-  initialStatus?: "available" | "paid" | "completed";
   onClose: () => void;
-  onChanged?: () => void;
+  onReported: () => void;
 }) {
-  const { t, localeTag } = useI18n();
-  const sb = t.portal.detail.separateBackup;
-  const [preview, setPreview] = useState<SeparateBackupPreview | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [paying, setPaying] = useState(false);
-  const [payError, setPayError] = useState<string | null>(null);
-  const [requestingDownload, setRequestingDownload] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
-  const [guaranteeOpen, setGuaranteeOpen] = useState(false);
+  const { t } = useI18n();
+  const bl = t.portal.detail.brokenLink;
+  const [note, setNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const loadPreview = useCallback(() => {
-    setLoading(true);
-    setLoadError(null);
-    api
-      .separateBackupPreview(albumId)
-      .then((res) => {
-        setPreview(res);
-      })
-      .catch((err) => {
-        setLoadError(err instanceof ApiError ? err.message : sb.loadError);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [albumId, sb.loadError]);
-
-  useEffect(() => {
-    loadPreview();
-  }, [loadPreview]);
-
-  async function startSeparateBackupPayment() {
-    if (paying || !preview || !preview.canPay) return;
-    setPaying(true);
-    setPayError(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError(null);
     try {
-      const res = await api.createSeparateBackupPayment(albumId, preview.amountIdr);
-      window.location.assign(res.paymentUrl);
+      await api.reportBrokenLink(albumId, note.trim() || undefined);
+      onReported();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
-        loadPreview();
+        onReported();
+        return;
       }
-      setPayError(err instanceof ApiError ? err.message : sb.payStartError);
-      setPaying(false);
+      setError(err instanceof ApiError ? err.message : bl.submitError);
+      setSubmitting(false);
     }
   }
-
-  async function submitDownloadRequest() {
-    if (requestingDownload) return;
-    setRequestingDownload(true);
-    setDownloadError(null);
-    try {
-      await api.requestSeparateBackupDownload(albumId);
-      loadPreview();
-      onChanged?.();
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 409 || err.status === 429)) {
-        loadPreview();
-        onChanged?.();
-      }
-      setDownloadError(err instanceof ApiError ? err.message : sb.downloadRequestError);
-    } finally {
-      setRequestingDownload(false);
-    }
-  }
-
-  const currentStatus = preview?.status ?? initialStatus ?? "available";
-  const isAdded = currentStatus === "paid" || currentStatus === "completed";
-  const modalTitle =
-    currentStatus === "completed"
-      ? sb.modalTitleCompleted
-      : currentStatus === "paid"
-        ? sb.modalTitleAdded
-        : sb.modalTitle;
-
-  const formattedPaidAt = formatUtcStamp(preview?.paidAt, localeTag);
-  const downloads = preview?.downloads ?? null;
-  const activeDownload = downloads?.activeRequest ?? null;
-  const downloadQuota = downloads?.quota ?? null;
-  const pastDownloads = (downloads?.recentRequests ?? [])
-    .filter((r) => r.id !== activeDownload?.id)
-    .slice(0, 3);
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()} className="sm:max-w-md">
+    <Dialog
+      open
+      onOpenChange={(open) => !open && onClose()}
+      className="sm:max-w-md"
+      aria-describedby={error ? "report-broken-error" : undefined}
+    >
       <DialogHeader>
-        <div className="flex flex-wrap items-center gap-2 pr-8">
-          <DialogTitle>{modalTitle}</DialogTitle>
-          {preview?.status === "paid" && <Badge variant="secondary">{sb.badgePaid}</Badge>}
-        </div>
-        <DialogDescription>{sb.subtitle}</DialogDescription>
+        <DialogTitle>{bl.dialogTitle}</DialogTitle>
+        <DialogDescription>{bl.dialogDescription}</DialogDescription>
       </DialogHeader>
-
-      {loading && (
-        <div className="space-y-2" aria-busy="true">
-          <p className="text-xs text-muted-foreground">{sb.loadingBreakdown}</p>
-          <PriceBreakdownSkeleton />
-        </div>
-      )}
-
-      {!loading && loadError && (
-        <div className="space-y-3">
-          <p role="alert" className="text-sm text-destructive">
-            {loadError}
-          </p>
-          <Button variant="outline" size="sm" onClick={loadPreview}>
-            {t.common.retry}
+      <form onSubmit={submit} className="space-y-4">
+        <Field describedById={error ? "report-broken-error" : undefined} invalid={Boolean(error)}>
+          <Label htmlFor="report-broken-note">{bl.noteLabel}</Label>
+          <Input
+            id="report-broken-note"
+            maxLength={500}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder={bl.notePlaceholder}
+          />
+        </Field>
+        <FieldError id="report-broken-error">{error}</FieldError>
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            {t.common.cancel}
+          </Button>
+          <Button type="submit" disabled={submitting}>
+            {submitting ? bl.submittingButton : bl.submitButton}
           </Button>
         </div>
-      )}
-
-      {!loading && preview && (
-        <div className="space-y-4">
-          <div className="flex items-baseline justify-between gap-4">
-            <span className="text-sm font-medium text-foreground">{sb.totalLabel}</span>
-            <span className="font-heading text-base font-semibold text-foreground">
-              {formatIdr(preview.amountIdr)}
-            </span>
-          </div>
-
-          {preview.status === "paid" && (
-            <div className="rounded-2xl border border-border/70 bg-muted/30 p-3.5 text-xs text-muted-foreground">
-              {sb.downloadArchivingWait}
-            </div>
-          )}
-
-          {preview.status === "completed" && downloadQuota && (
-            <div className="space-y-3 rounded-2xl border border-border/80 bg-card p-3.5">
-              <p className="text-xs font-medium tracking-wide text-muted-foreground uppercase">
-                {sb.downloadSectionHeading}
-              </p>
-
-              {activeDownload?.status === "ready" && activeDownload.openPath ? (
-                <div className="space-y-2">
-                  <div className="flex items-center gap-2 text-foreground">
-                    <IconDownload className="size-4 shrink-0 text-primary" />
-                    <p className="text-xs font-semibold">{sb.downloadReadyTitle}</p>
-                  </div>
-                  {activeDownload.expiresAt && (
-                    <p className="text-xs text-muted-foreground">
-                      {sb.downloadExpiresAt(
-                        formatUtcStamp(activeDownload.expiresAt, localeTag) ??
-                          activeDownload.expiresAt,
-                      )}
-                    </p>
-                  )}
-                  {activeDownload.operatorNote && (
-                    <p className="rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs text-foreground/85">
-                      <span className="font-medium">{sb.downloadOperatorNoteLabel}</span>{" "}
-                      {activeDownload.operatorNote}
-                    </p>
-                  )}
-                  <div className="flex flex-col items-center gap-2 pt-1">
-                    <a
-                      href={activeDownload.openPath}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      data-slot="separate-backup-download-link"
-                      className={cn(
-                        buttonVariants({ size: "lg" }),
-                        "h-11 rounded-full px-7 text-sm font-medium",
-                      )}
-                    >
-                      {sb.downloadReadyButton}
-                    </a>
-                    <p className="text-center text-xs text-muted-foreground">
-                      {sb.downloadLimitSummary(downloadQuota.maxPerWindow, downloadQuota.windowDays)}
-                    </p>
-                  </div>
-                </div>
-              ) : activeDownload?.status === "requested" ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center gap-2 text-foreground">
-                    <IconClock className="size-4 shrink-0 text-amber-600 dark:text-amber-500" />
-                    <p className="text-xs font-semibold">{sb.downloadPendingTitle}</p>
-                  </div>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {sb.downloadPendingBody}
-                  </p>
-                  <p className="text-[11px] text-muted-foreground/80">
-                    {sb.downloadRequestedOn(
-                      formatUtcStamp(activeDownload.createdAt, localeTag) ??
-                        activeDownload.createdAt,
-                    )}
-                  </p>
-                </div>
-              ) : downloadQuota.canRequest ? (
-                <div className="space-y-2.5">
-                  {downloadQuota.extraDownloadCredits > 0 && (
-                    <p className="text-center text-xs font-medium text-primary">
-                      {sb.downloadExtraCreditNotice(downloadQuota.extraDownloadCredits)}
-                    </p>
-                  )}
-                  {downloadError && (
-                    <p role="alert" className="text-center text-xs text-destructive">
-                      {downloadError}
-                    </p>
-                  )}
-                  <div className="flex flex-col items-center gap-2">
-                    <Button
-                      type="button"
-                      size="lg"
-                      disabled={requestingDownload}
-                      onClick={() => void submitDownloadRequest()}
-                      className="h-11 rounded-full px-7 text-sm font-medium"
-                    >
-                      {requestingDownload ? sb.downloadRequestingButton : sb.downloadRequestButton}
-                    </Button>
-                    <p className="text-center text-xs text-muted-foreground">
-                      {sb.downloadLimitSummary(downloadQuota.maxPerWindow, downloadQuota.windowDays)}
-                    </p>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-foreground">
-                    {sb.downloadRateLimitedTitle}
-                  </p>
-                  <p className="text-xs leading-relaxed text-muted-foreground">
-                    {sb.downloadRateLimitedBody(
-                      downloadQuota.maxPerWindow,
-                      downloadQuota.windowDays,
-                      formatUtcStamp(downloadQuota.nextAvailableAt, localeTag),
-                    )}
-                  </p>
-                </div>
-              )}
-
-              {pastDownloads.length > 0 && (
-                <div className="border-t border-border/60 pt-2">
-                  <p className="mb-1 text-[11px] font-medium text-muted-foreground">
-                    {sb.downloadHistoryHeading}
-                  </p>
-                  <ul className="space-y-1">
-                    {pastDownloads.map((item) => (
-                      <li
-                        key={item.id}
-                        className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground"
-                      >
-                        <span>{formatUtcStamp(item.createdAt, localeTag) ?? item.createdAt}</span>
-                        <Badge variant="outline" className="text-[10px]">
-                          {sb.downloadStatuses[item.status] ?? item.status}
-                        </Badge>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-border/70 bg-muted/40 p-3.5">
-            <button
-              type="button"
-              aria-expanded={guaranteeOpen}
-              onClick={() => setGuaranteeOpen((open) => !open)}
-              className="flex w-full items-center justify-between gap-2 text-left text-foreground"
-            >
-              <span className="flex items-center gap-2">
-                <IconShieldCheck className="size-4 shrink-0 text-primary" />
-                <span className="text-xs font-semibold">{sb.guaranteeTitle}</span>
-              </span>
-              <IconChevronDown
-                className={cn(
-                  "size-4 shrink-0 text-muted-foreground transition-transform",
-                  guaranteeOpen && "rotate-180",
-                )}
-              />
-            </button>
-            {guaranteeOpen && (
-              <div className="mt-2 space-y-1.5">
-                <p className="text-xs leading-relaxed text-foreground/85">{sb.guaranteeBody}</p>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
-                  {sb.guaranteeDisclaimer}
-                </p>
-              </div>
-            )}
-          </div>
-
-          {payError && (
-            <p role="alert" className="text-xs text-destructive">
-              {payError}
-            </p>
-          )}
-
-          {formattedPaidAt && (
-            <p className="text-xs text-muted-foreground">{sb.paidOn(formattedPaidAt)}</p>
-          )}
-
-          {!isAdded && (
-            <div className="flex justify-end gap-2 pt-1">
-              <Button type="button" variant="outline" onClick={onClose}>
-                {t.common.cancel}
-              </Button>
-              {preview.canPay && (
-                <Button
-                  type="button"
-                  disabled={paying}
-                  onClick={() => void startSeparateBackupPayment()}
-                >
-                  {paying ? sb.payingButton : sb.payButton(formatIdr(preview.amountIdr))}
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+      </form>
     </Dialog>
   );
 }
@@ -923,115 +1054,170 @@ function SeparateBackupModal({
 // View
 // ---------------------------------------------------------------------------
 
-function AlbumDetailView({
+export function AlbumDetailView({
   album,
   paymentReturn,
-  downloadNotice,
   onChanged,
+  mediaBreakdown: initialMediaBreakdown,
 }: {
   album: Album;
   paymentReturn?: AlbumPaymentReturn;
-  downloadNotice?: AlbumDownloadNotice;
   onChanged: () => void;
+  mediaBreakdown?: AlbumMediaBreakdown | null;
 }) {
   const { t, localeTag } = useI18n();
-  const sb = t.portal.detail.separateBackup;
+  const bl = t.portal.detail.brokenLink;
+  const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
-  const [separateBackupOpen, setSeparateBackupOpen] = useState(false);
-  const separateBackup = album.separateBackup ?? null;
-  return (
-    <div className="relative flex h-dvh flex-col bg-background">
-      <AlbumIllustration id={album.id} />
+  const [reportBrokenOpen, setReportBrokenOpen] = useState(false);
+  const [fetchedMediaBreakdown, setFetchedMediaBreakdown] = useState<AlbumMediaBreakdown | null>(
+    null,
+  );
+  const hasQuotedBreakdown = Boolean(album.stats && album.breakdown?.v === 4);
+  const quoteAmountIdr = album.stats?.amountIdr ?? null;
+  const quoteTotalBytes = album.breakdown?.totalBytes ?? null;
 
-      <div className="max-h-[40dvh] shrink-0 overflow-y-auto px-6 pt-4">
-        {/* Date left, total price right — latest issued quote amount. */}
-        <div className="flex items-baseline justify-between gap-4">
-          <p className="text-sm text-muted-foreground">
-            {fullDateLabel(album.createdAt, localeTag)}
-          </p>
-          {album.stats && (
-            <p className="font-heading text-lg font-semibold text-foreground">
-              {formatIdr(album.stats.amountIdr)}
+  useEffect(() => {
+    if (initialMediaBreakdown !== undefined || !hasQuotedBreakdown) return;
+    let cancelled = false;
+    api
+      .albumBreakdown(album.id)
+      .then((res) => {
+        if (!cancelled) setFetchedMediaBreakdown(res);
+      })
+      .catch(() => {
+        // Non-fatal: quote-level breakdown still renders without ledger format details.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [album.id, hasQuotedBreakdown, quoteAmountIdr, quoteTotalBytes, initialMediaBreakdown]);
+
+  const mediaBreakdown =
+    initialMediaBreakdown !== undefined ? initialMediaBreakdown : fetchedMediaBreakdown;
+  const action = albumAction(album);
+  const canOpenAlbum = action.kind === "open";
+  const minOrderIdr = album.minOrderIdr ?? album.breakdown?.rateCard.minOrderIdr ?? 0;
+  const isBelowMinOrder =
+    action.kind === "pay" &&
+    action.state === "ready" &&
+    Boolean(album.belowMinOrder) &&
+    minOrderIdr > 0;
+  const uploadProgressCaption =
+    action.kind === "progress" && action.status === "backing_up" && album.uploadProgress
+      ? formatUploadProgressCaption(album.uploadProgress, t)
+      : null;
+  const hasBrokenReport = Boolean(album.brokenLinkReportedAt);
+  const archivedDateLabel =
+    album.status !== "cancelled" && album.archivedAt
+      ? formatArchivedDate(album.archivedAt, localeTag)
+      : null;
+
+  async function startPayment() {
+    if (paying) return;
+    setPaying(true);
+    setPayError(null);
+    try {
+      const res = await api.createPayment(album.id);
+      window.location.assign(res.paymentUrl);
+    } catch (err) {
+      setPayError(err instanceof ApiError ? err.message : t.portal.detail.paymentStartError);
+      setPaying(false);
+    }
+  }
+
+  const { rootRef, scrollRef, heroRef, blobsRef } = useShrinkingHero(album.id);
+
+  return (
+    <div ref={rootRef} className="relative flex h-dvh flex-col bg-background">
+      {/* Only this region scrolls — the rest of the page fits one screen.
+          The sticky hero shrinks 1:1 with scroll inside it so the breakdown
+          gains viewport room without altering scrollHeight. */}
+      <ScrollRegion
+        ref={scrollRef}
+        className="min-h-0 flex-1 pb-2"
+        role="region"
+        tabIndex={0}
+        aria-label={album.title}
+      >
+        <div
+          ref={heroRef}
+          data-slot="album-hero"
+          // Shared element: the "new" half of the container transform from the
+          // tapped album card. The name is namespaced by album id and must be
+          // unique in the document — see `view-transition.ts`. Scaling the group
+          // scales the rendered bitmap, so the artwork does not re-rasterize
+          // crisply until the transition ends; acceptable for a decorative
+          // illustration, and the reason the title is its own pair.
+          style={albumSurfaceTransition(album.id)}
+          className="sticky top-0 z-10 h-[38dvh] w-full shrink-0 overflow-hidden transition-shadow duration-(--duration-fast) ease-(--ease-out) data-[stuck=true]:shadow-sm"
+        >
+          <AlbumIllustration id={album.id} blobsRef={blobsRef} />
+        </div>
+
+        <div className="px-6 pt-4">
+          {/* Date left, total price right — latest issued quote amount. */}
+          <div className="flex items-baseline justify-between gap-4">
+            <p className="text-sm text-muted-foreground">
+              {fullDateLabel(album.createdAt, localeTag)}
+            </p>
+            {album.stats && (
+              <p className="font-heading text-lg font-semibold text-foreground">
+                {formatIdr(album.stats.amountIdr)}
+              </p>
+            )}
+          </div>
+          {/* Shared element: the "new" half of the title morph from the album
+              card. Same id-namespaced naming convention as the card side. */}
+          <h1
+            style={albumTitleTransition(album.id)}
+            className="pt-1 font-heading text-2xl font-semibold text-foreground"
+          >
+            {album.title}
+          </h1>
+          {album.description && (
+            <p className="pt-1 text-sm leading-snug whitespace-pre-line text-foreground/80">
+              {album.description}
             </p>
           )}
         </div>
-        {/* Shared element: the "new" half of the title morph from the album
-            card. Same id-namespaced naming convention as the card side. */}
-        <h1
-          style={albumTitleTransition(album.id)}
-          className="pt-1 font-heading text-2xl font-semibold text-foreground"
-        >
-          {album.title}
-        </h1>
-        {album.description && (
-          <p className="pt-1 text-sm leading-snug whitespace-pre-line text-foreground/80">
-            {album.description}
-          </p>
-        )}
-      </div>
 
-      {/* Only this region scrolls — the rest of the page fits one screen. */}
-      <ScrollRegion
-        className="mt-4 min-h-0 flex-1 px-6 pb-1"
-        role="region"
-        tabIndex={0}
-        aria-label={t.portal.detail.priceBreakdown}
-      >
-        {(album.stats ||
-          (album.quoteProgress?.stage !== "attention_needed" &&
-            album.quoteProgress?.stage !== "nothing_to_bill")) && (
-          <p className="pb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-            {t.portal.detail.priceBreakdown}
-          </p>
-        )}
-        <PriceBreakdown album={album} />
-        {separateBackup && separateBackup.status !== "completed" && (
-          <div className="mt-8 flex flex-col items-center gap-1 pt-6 text-center">
-            {separateBackup.status === "available" ? (
-              paymentReturn === "separate_backup_success" ? (
-                <p
-                  role="status"
-                  aria-live="polite"
-                  className="inline-flex animate-pulse items-center justify-center text-xs font-medium text-muted-foreground/75"
-                >
-                  {sb.ghostConfirming}
-                </p>
-              ) : (
-                <>
-                  <p className="max-w-xs text-xs leading-relaxed text-muted-foreground/65">
-                    {sb.safetyNote}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSeparateBackupOpen(true)}
-                    className="h-auto py-1.5 text-primary hover:text-primary"
-                  >
-                    {separateBackup.pricingMode === "half_default"
-                      ? sb.ghostAddHalf
-                      : sb.ghostAddCustom}
-                  </Button>
-                  {paymentReturn === "separate_backup_cancelled" && (
-                    <p role="status" className="pt-1 text-xs text-muted-foreground/70">
-                      {sb.cancelledNote}
-                    </p>
-                  )}
-                </>
-              )
-            ) : (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setSeparateBackupOpen(true)}
-                className="h-auto py-1.5 text-muted-foreground/75 hover:text-foreground"
-              >
-                {sb.ghostPaid}
-              </Button>
-            )}
-          </div>
-        )}
+        <section
+          className="mt-4 px-6"
+          aria-label={t.portal.detail.priceBreakdown}
+        >
+          {(album.stats ||
+            (album.quoteProgress?.stage !== "attention_needed" &&
+              album.quoteProgress?.stage !== "nothing_to_bill")) && (
+            <p className="pb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+              {t.portal.detail.priceBreakdown}
+            </p>
+          )}
+          <PriceBreakdown album={album} mediaBreakdown={mediaBreakdown} />
+          {album.status !== "cancelled" && album.archivedAt ? (
+            <div
+              data-slot="separate-backup-completed"
+              className="mt-6 flex flex-col items-center gap-1 text-center"
+            >
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-secondary-container px-3 py-1 text-xs font-medium text-on-secondary-container">
+                <IconShieldCheck aria-hidden="true" className="size-3.5 shrink-0" />
+                {t.portal.detail.separateBackupCompleted}
+              </span>
+              <p className="text-xs leading-relaxed text-muted-foreground/80">
+                {archivedDateLabel
+                  ? t.portal.detail.separateBackupCompletedAt(archivedDateLabel)
+                  : t.portal.detail.separateBackupCompletedFallbackNote}
+              </p>
+            </div>
+          ) : (
+            album.status !== "cancelled" &&
+            (album.stats || canOpenAlbum) && (
+              <p className="mt-6 text-center text-xs leading-relaxed text-muted-foreground/75">
+                {t.portal.detail.dualBackupNote}
+              </p>
+            )
+          )}
+        </section>
       </ScrollRegion>
 
       {/* Safe-area bottom padding clears the home indicator now that
@@ -1047,43 +1233,68 @@ function AlbumDetailView({
             {t.portal.detail.paymentCancelledNote}
           </p>
         )}
-        {downloadNotice === "expired" && separateBackup?.status === "completed" && (
-          <p role="status" className="px-2 text-center text-xs text-muted-foreground">
-            {sb.downloadExpiredNotice}
-          </p>
-        )}
-        <div className="flex flex-col items-center gap-2.5 px-2">
-          {separateBackup?.status === "completed" && (
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setSeparateBackupOpen(true)}
-              className="h-11 rounded-full px-6 font-heading text-sm font-medium"
-            >
-              {separateBackup.downloadStatus === "ready"
-                ? sb.actionDownloadReady
-                : separateBackup.downloadStatus === "requested"
-                  ? sb.actionDownloadRequested
-                  : sb.actionActive}
-            </Button>
-          )}
+        <div className="flex flex-col items-center gap-2 px-2">
           <AlbumActionButton
             album={album}
             paymentReturn={paymentReturn}
-            onPayError={setPayError}
+            paying={paying}
+            isBelowMinOrder={isBelowMinOrder && paymentReturn !== "success"}
+            hasUploadProgressNote={Boolean(uploadProgressCaption)}
+            onPayClick={() => void startPayment()}
           />
+          {uploadProgressCaption && (
+            <p
+              id="upload-progress-note"
+              role="status"
+              aria-live="polite"
+              className="max-w-xs text-center text-xs leading-relaxed text-muted-foreground tabular-nums"
+            >
+              {uploadProgressCaption}
+            </p>
+          )}
+          {isBelowMinOrder && paymentReturn !== "success" && (
+            <p
+              id="below-min-order-note"
+              role="status"
+              className="max-w-xs text-center text-xs leading-relaxed text-muted-foreground"
+            >
+              {t.portal.detail.belowMinOrderNote(formatIdr(minOrderIdr))}
+            </p>
+          )}
+          {canOpenAlbum &&
+            (hasBrokenReport ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="max-w-xs text-center text-xs leading-relaxed text-muted-foreground"
+              >
+                {bl.reportedNotice}
+              </p>
+            ) : (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setReportBrokenOpen(true)}
+                className="h-auto py-1 text-xs text-muted-foreground hover:text-foreground"
+              >
+                {bl.triggerButton}
+              </Button>
+            ))}
         </div>
         <div className="flex justify-start">
           <LanguageSwitcher />
         </div>
       </div>
 
-      {separateBackupOpen && (
-        <SeparateBackupModal
+      {reportBrokenOpen && (
+        <ReportBrokenLinkDialog
           albumId={album.id}
-          initialStatus={separateBackup?.status}
-          onClose={() => setSeparateBackupOpen(false)}
-          onChanged={onChanged}
+          onClose={() => setReportBrokenOpen(false)}
+          onReported={() => {
+            setReportBrokenOpen(false);
+            onChanged();
+          }}
         />
       )}
     </div>

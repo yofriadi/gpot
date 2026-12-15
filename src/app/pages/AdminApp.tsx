@@ -1,9 +1,10 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { IconHistory, IconLink, IconReceipt, IconUsers } from "@tabler/icons-react";
 import type {
   AuditEntry,
+  BrokenLinkReportDTO,
   LinkRow,
   Me,
-  PendingSeparateBackupDownloadDTO,
   SourceStatus,
   UserRow,
 } from "../api";
@@ -21,9 +22,7 @@ import {
   InspectionControls,
   InspectionPauseBanner,
   RateCardEditor,
-  SeparateBackupRateCardEditor,
 } from "../components/billing";
-import { SeparateBackupDialog } from "../components/separate-backup";
 import { useI18n } from "../i18n";
 
 export interface AdminSearchParams {
@@ -42,7 +41,22 @@ interface Props {
 
 type Tab = "links" | "users" | "ratecard" | "audit";
 
+const ADMIN_TABS: readonly { key: Tab; icon: typeof IconLink }[] = [
+  { key: "links", icon: IconLink },
+  { key: "users", icon: IconUsers },
+  { key: "ratecard", icon: IconReceipt },
+  { key: "audit", icon: IconHistory },
+];
+
 const STATUS_FLOW: SourceStatus[] = ["backing_up", "backed_up", "cancelled"];
+
+function MobileCellLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground md:hidden">
+      {children}
+    </span>
+  );
+}
 
 export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
   const [tab, setTab] = useState<Tab>("links");
@@ -50,20 +64,25 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
 
   return (
     // `viewport-fit=cover` is a document-level meta (see `routes/__root.tsx`),
-    // so it applies here too — and this page manages no insets of its own. The
-    // padding keeps the last audit row and the "Load more links" control off the
-    // home indicator. Resolves to 0 where `env()` is 0, so desktop is unchanged.
-    <div className="min-h-screen bg-muted/40 pb-[max(4rem,calc(env(safe-area-inset-bottom)+3.5rem))]">
+    // so it applies here too — and this page manages no insets of its own. On
+    // mobile (< md) extra bottom padding clears the fixed bottom navigation bar
+    // and home indicator; desktop keeps its existing spacing.
+    <div className="min-h-dvh overflow-x-clip bg-muted/40 pb-[calc(5.5rem+env(safe-area-inset-bottom))] md:pb-[max(4rem,calc(env(safe-area-inset-bottom)+3.5rem))]">
       <header className="border-b border-border bg-card">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2 px-4 py-4">
-          <h1 className="text-lg font-semibold text-foreground">{t.admin.headerTitle}</h1>
-          <div className="flex items-center gap-3">
-            <span className="text-sm text-muted-foreground">{me.name}</span>
-            <SignOutButton onDone={onLogout} />
+        <div className="mx-auto flex max-w-5xl items-start justify-between gap-3 px-4 py-4 md:flex-wrap md:items-center md:gap-2">
+          <h1 className="min-w-0 text-lg font-semibold text-foreground">{t.admin.headerTitle}</h1>
+          <div className="flex shrink-0 flex-col items-end gap-2 md:flex-row md:items-center md:gap-3">
+            <div className="flex items-center gap-2 md:gap-3">
+              <span className="max-w-[9rem] truncate text-sm text-muted-foreground md:max-w-none">
+                {me.name}
+              </span>
+              <SignOutButton onDone={onLogout} />
+            </div>
+            <LanguageSwitcher className="md:hidden" />
           </div>
         </div>
-        <div className="mx-auto flex max-w-5xl gap-1 px-4">
-          {(["links", "users", "ratecard", "audit"] as Tab[]).map((tabKey) => (
+        <div className="mx-auto hidden max-w-5xl gap-1 px-4 md:flex">
+          {ADMIN_TABS.map(({ key: tabKey }) => (
             <Button
               key={tabKey}
               variant="ghost"
@@ -79,22 +98,54 @@ export function AdminApp({ me, onLogout, search, onSearchChange }: Props) {
           ))}
         </div>
       </header>
-      <main className="mx-auto max-w-5xl px-4 py-8">
+      <main className="mx-auto max-w-5xl px-4 py-5 md:py-8">
         <div className="mb-4">
           <InspectionPauseBanner />
         </div>
         {tab === "links" && <LinksTab urlSearch={search} onUrlSearchChange={onSearchChange} />}
         {tab === "users" && <UsersTab />}
-        {tab === "ratecard" && (
-          <div className="space-y-10">
-            <RateCardEditor />
-            <hr className="border-border" />
-            <SeparateBackupRateCardEditor />
-          </div>
-        )}
+        {tab === "ratecard" && <RateCardEditor />}
         {tab === "audit" && <AuditTab />}
       </main>
-      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40">
+      <nav
+        aria-label={t.admin.headerTitle}
+        className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
+      >
+        <div className="mx-auto grid h-16 max-w-5xl grid-cols-4">
+          {ADMIN_TABS.map(({ key: tabKey, icon: Icon }) => {
+            const active = tab === tabKey;
+            return (
+              <button
+                key={tabKey}
+                type="button"
+                aria-current={active ? "page" : undefined}
+                onClick={() => setTab(tabKey)}
+                className="flex flex-col items-center justify-center gap-0.5 px-1 text-center outline-none transition-[color,scale] duration-(--duration-press) ease-(--ease-out) active:scale-[0.97]"
+              >
+                <span
+                  className={
+                    active
+                      ? "flex h-7 w-14 items-center justify-center rounded-full bg-secondary text-secondary-foreground transition-colors duration-(--duration-press) ease-(--ease-out)"
+                      : "flex h-7 w-14 items-center justify-center rounded-full text-muted-foreground transition-colors duration-(--duration-press) ease-(--ease-out)"
+                  }
+                >
+                  <Icon className="size-4.5" stroke={1.85} />
+                </span>
+                <span
+                  className={
+                    active
+                      ? "max-w-full truncate text-[11px] font-semibold leading-tight text-foreground"
+                      : "max-w-full truncate text-[11px] font-medium leading-tight text-muted-foreground"
+                  }
+                >
+                  {t.admin.tabs[tabKey]}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-4 z-40 hidden md:block">
         <LanguageSwitcher className="bg-background/85 shadow-sm backdrop-blur-md" />
       </div>
     </div>
@@ -135,9 +186,9 @@ function UsersTab() {
         <p className="text-sm text-muted-foreground">{t.common.loading}</p>
       )}
       {users !== null && (
-        <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
+        <div className="md:overflow-hidden md:rounded-xl md:border md:border-border md:bg-card">
+          <table className="block w-full text-left text-sm md:table">
+            <thead className="hidden border-b border-border text-xs uppercase tracking-wide text-muted-foreground md:table-header-group">
               <tr>
                 <th className="px-4 py-3">{t.admin.users.colEmail}</th>
                 <th className="px-4 py-3">{t.admin.users.colName}</th>
@@ -145,13 +196,25 @@ function UsersTab() {
                 <th className="px-4 py-3" />
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block space-y-3 md:table-row-group md:space-y-0">
               {users.map((u) => (
-                <tr key={u.id} className="border-b border-border/60 last:border-0">
-                  <td className="px-4 py-3 text-foreground">{u.email}</td>
-                  <td className="px-4 py-3 text-foreground/80">{u.name}</td>
-                  <td className="px-4 py-3 text-muted-foreground">{u.createdAt}</td>
-                  <td className="px-4 py-3 text-right">
+                <tr
+                  key={u.id}
+                  className="block space-y-2.5 rounded-xl border border-border bg-card p-4 md:table-row md:space-y-0 md:rounded-none md:border-0 md:border-b md:border-border/60 md:bg-transparent md:p-0 md:last:border-0"
+                >
+                  <td className="grid grid-cols-[5.5rem_1fr] items-baseline gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.users.colEmail}</MobileCellLabel>
+                    <span className="min-w-0 break-all text-foreground">{u.email}</span>
+                  </td>
+                  <td className="grid grid-cols-[5.5rem_1fr] items-baseline gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.users.colName}</MobileCellLabel>
+                    <span className="min-w-0 break-words text-foreground/80">{u.name}</span>
+                  </td>
+                  <td className="grid grid-cols-[5.5rem_1fr] items-baseline gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.users.colCreated}</MobileCellLabel>
+                    <span className="min-w-0 text-muted-foreground">{u.createdAt}</span>
+                  </td>
+                  <td className="flex justify-end border-t border-border/60 pt-3 md:table-cell md:border-t-0 md:px-4 md:py-3 md:text-right">
                     <Button variant="outline" onClick={() => setEditing(u)}>
                       {t.admin.users.editName}
                     </Button>
@@ -159,8 +222,8 @@ function UsersTab() {
                 </tr>
               ))}
               {users.length === 0 && (
-                <tr>
-                  <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
+                <tr className="block rounded-xl border border-border bg-card md:table-row md:rounded-none md:border-0 md:bg-transparent">
+                  <td colSpan={4} className="block px-4 py-6 text-center text-muted-foreground md:table-cell">
                     {t.admin.users.empty}
                   </td>
                 </tr>
@@ -371,12 +434,18 @@ function LinksTab({
   const [addingShareFor, setAddingShareFor] = useState<LinkRow | null>(null);
   // Source whose billing panel (quote/payment/review) is open.
   const [billingSource, setBillingSource] = useState<{ id: number; title: string } | null>(null);
-  // Source whose separate backup management dialog (archive/download links) is open.
-  const [separateBackupSource, setSeparateBackupSource] = useState<{
-    id: number;
-    title: string;
+  // Source whose primary GP share link is being replaced (e.g. after re-backup).
+  const [replacingShare, setReplacingShare] = useState<{
+    sourceId: number;
+    sourceTitle: string;
+    shareId: number;
+    currentUrl: string;
+    hasBrokenReport: boolean;
+    brokenReportNote: string | null;
   } | null>(null);
-  const [pendingDownloads, setPendingDownloads] = useState<PendingSeparateBackupDownloadDTO[]>([]);
+  const [brokenReports, setBrokenReports] = useState<BrokenLinkReportDTO[]>([]);
+  const [archivingId, setArchivingId] = useState<number | null>(null);
+  const [dismissingReportId, setDismissingReportId] = useState<number | null>(null);
 
   // Request-generation guard: a slow response for stale filters must never
   // overwrite the newest result. Filters live in a ref so that ANY caller —
@@ -412,23 +481,52 @@ function LinksTab({
       });
   };
 
-  const loadPendingDownloads = () => {
+  const loadBrokenReports = () => {
     api
-      .pendingSeparateBackupDownloads()
-      .then((r) => setPendingDownloads(r.requests))
+      .brokenLinkReports()
+      .then((r) => setBrokenReports(r.reports))
       .catch(() => {});
   };
 
+  async function toggleArchive(link: LinkRow) {
+    if (archivingId !== null) return;
+    setArchivingId(link.id);
+    setError(null);
+    try {
+      await api.setSourceArchived(link.id, !link.archivedAt);
+      load();
+    } catch (err) {
+      setError(msg(err, t.common.somethingWentWrong));
+    } finally {
+      setArchivingId(null);
+    }
+  }
+
+  async function dismissBrokenReport(sourceId: number) {
+    if (dismissingReportId !== null) return;
+    setDismissingReportId(sourceId);
+    setError(null);
+    try {
+      await api.resolveBrokenLinkReport(sourceId);
+      load();
+      loadBrokenReports();
+    } catch (err) {
+      setError(msg(err, t.common.somethingWentWrong));
+    } finally {
+      setDismissingReportId(null);
+    }
+  }
+
   useEffect(() => {
-    // A silent failure here would leave the customer picker and the
-    // customer picker empty with no explanation — surface it instead.
+    // A silent failure here would leave the customer picker empty with no
+    // explanation — surface it instead.
     api
       .users()
       .then((r) => setUsers(r.users))
       .catch((e) =>
         setError(failedLoadCustomersRef.current(msg(e, fallbackErrorRef.current))),
       );
-    loadPendingDownloads();
+    loadBrokenReports();
   }, []);
 
   useEffect(() => {
@@ -446,53 +544,65 @@ function LinksTab({
         <Button onClick={() => setAddingLink(true)}>{t.admin.links.addLink}</Button>
       </div>
 
-      {pendingDownloads.length > 0 && (
+      {brokenReports.length > 0 && (
         <div
           className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4"
           role="region"
-          aria-label={t.admin.links.pendingDownloadsHeading(pendingDownloads.length)}
+          aria-label={t.admin.links.brokenReportsHeading(brokenReports.length)}
         >
           <p className="text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-            {t.admin.links.pendingDownloadsHeading(pendingDownloads.length)}
+            {t.admin.links.brokenReportsHeading(brokenReports.length)}
           </p>
           <ul className="space-y-1.5">
-            {pendingDownloads.map((req) => (
+            {brokenReports.map((rep) => (
               <li
-                key={req.id}
+                key={rep.sourceLinkId}
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card px-3 py-2 text-xs"
               >
-                <div className="min-w-0 space-y-0.5">
+                <div className="min-w-0 flex-1 space-y-0.5">
                   <p className="font-medium text-foreground">
-                    {req.sourceTitle}{" "}
+                    {rep.sourceTitle}{" "}
                     <span className="font-normal text-muted-foreground">
-                      · {req.customerName ?? req.customerEmail ?? `#${req.customerId}`}
+                      · {rep.customerName ?? rep.customerEmail ?? (rep.customerId ? `#${rep.customerId}` : "—")}
                     </span>
-                    {req.usedBonusCredit && (
-                      <Badge variant="outline" className="ml-1.5 text-[10px]">
-                        {t.admin.links.pendingDownloadsBonusTag}
-                      </Badge>
-                    )}
                   </p>
-                  {req.customerNote && (
-                    <p className="text-muted-foreground">{req.customerNote}</p>
-                  )}
+                  {rep.note && <p className="break-words text-muted-foreground">{rep.note}</p>}
                 </div>
-                <Button
-                  size="xs"
-                  variant="secondary"
-                  onClick={() =>
-                    setSeparateBackupSource({ id: req.sourceLinkId, title: req.sourceTitle })
-                  }
-                >
-                  {t.admin.links.pendingDownloadsManage}
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {rep.primaryShareLink && (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      onClick={() =>
+                        setReplacingShare({
+                          sourceId: rep.sourceLinkId,
+                          sourceTitle: rep.sourceTitle,
+                          shareId: rep.primaryShareLink!.id,
+                          currentUrl: rep.primaryShareLink!.url,
+                          hasBrokenReport: true,
+                          brokenReportNote: rep.note,
+                        })
+                      }
+                    >
+                      {t.admin.links.replaceLinkAction}
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={dismissingReportId === rep.sourceLinkId}
+                    onClick={() => void dismissBrokenReport(rep.sourceLinkId)}
+                  >
+                    {t.admin.links.dismissBrokenReportAction}
+                  </Button>
+                </div>
               </li>
             ))}
           </ul>
         </div>
       )}
 
-      <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-4">
+      <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-card p-4 md:flex md:flex-wrap md:items-end">
         <Field>
           <Label htmlFor="status-filter">{t.admin.links.filterStatus}</Label>
           <NativeSelect
@@ -530,9 +640,9 @@ function LinksTab({
         <p className="text-sm text-muted-foreground">{t.common.loading}</p>
       )}
       {links !== null && (
-        <div className="overflow-x-auto rounded-xl border border-border bg-card">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
+        <div className="md:overflow-x-auto md:rounded-xl md:border md:border-border md:bg-card">
+          <table className="block w-full text-left text-sm md:table">
+            <thead className="hidden border-b border-border text-xs uppercase tracking-wide text-muted-foreground md:table-header-group">
               <tr>
                 <th className="px-4 py-3">{t.admin.links.colSource}</th>
                 <th className="px-4 py-3">{t.admin.links.colStatus}</th>
@@ -541,116 +651,120 @@ function LinksTab({
                 <th className="px-4 py-3" />
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block space-y-3 md:table-row-group md:space-y-0">
               {links.map((link) => (
-                <tr key={link.id} className="border-b border-border/60 align-top last:border-0">
-                  <td className="px-4 py-3">
-                    <a
-                      href={link.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="font-medium text-foreground underline decoration-border underline-offset-2"
-                    >
-                      {link.title}
-                    </a>
-                    <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
-                    {link.description && (
-                      <p className="mt-1 text-xs text-muted-foreground">{link.description}</p>
-                    )}
-                    {link.type === "source" && (
-                      <InspectionControls sourceId={link.id} url={link.url} onChanged={load} />
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <Badge
-                      variant={link.status === "cancelled" ? "outline" : undefined}
-                      className={
-                        link.status === "cancelled"
-                          ? "text-destructive border-destructive/40"
-                          : undefined
-                      }
-                    >
-                      {t.admin.statuses[link.status ?? "backing_up"]}
-                    </Badge>
-                    {link.type === "source" && link.billingUnsettled && (
-                      <Badge variant="outline" className="ml-1 border-amber-500/40 text-amber-600">
-                        {t.admin.links.unsettledBadge}
-                      </Badge>
-                    )}
-                    {link.type === "source" && link.quotationState && (
-                      <Badge
-                        variant="outline"
-                        className={
-                          link.quotationState === "holding" || link.quotationState === "awaiting_review"
-                            ? "ml-1 border-amber-500/40 text-amber-600"
-                            : link.quotationState === "awaiting_updated_quote" ||
-                                link.quotationState === "awaiting_quote"
-                              ? "ml-1 border-sky-500/40 text-sky-600"
-                              : "ml-1"
-                        }
+                <tr
+                  key={link.id}
+                  className="block space-y-3 rounded-xl border border-border bg-card p-4 align-top md:table-row md:space-y-0 md:rounded-none md:border-0 md:border-b md:border-border/60 md:bg-transparent md:p-0 md:last:border-0"
+                >
+                  <td className="flex min-w-0 flex-col gap-1 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.links.colSource}</MobileCellLabel>
+                    <div>
+                      <a
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="font-medium text-foreground underline decoration-border underline-offset-2"
                       >
-                        {t.admin.quotationStates[link.quotationState]}
-                      </Badge>
-                    )}
-                    {link.type === "source" &&
-                      link.quotationState === "holding" &&
-                      (link.pendingCount ?? 0) > 0 && (
-                        <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
-                          {t.admin.links.holdingDetail(
-                            link.pendingCount!,
-                            link.holdBound ? new Date(link.holdBound).toLocaleString(localeTag) : null,
-                          )}
-                        </p>
+                        {link.title}
+                      </a>
+                      <p className="mt-0.5 break-all text-xs text-muted-foreground/70">{link.url}</p>
+                      {link.description && (
+                        <p className="mt-1 text-xs text-muted-foreground">{link.description}</p>
                       )}
-                    {link.type === "source" &&
-                      link.quotationState === "awaiting_review" &&
-                      (link.needsReviewCount ?? 0) > 0 && (
-                        <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
-                          {t.admin.links.awaitingReviewDetail(link.needsReviewCount!)}
-                        </p>
+                      {link.type === "source" && (
+                        <InspectionControls sourceId={link.id} url={link.url} onChanged={load} />
                       )}
-                    {link.type === "source" && link.separateBackupStatus && (
-                      <Badge
-                        variant={link.separateBackupStatus === "completed" ? "default" : "secondary"}
-                        className="ml-1"
-                      >
-                        {link.separateBackupStatus === "completed"
-                          ? t.admin.links.separateBackupCompletedBadge
-                          : t.admin.links.separateBackupPaidBadge}
-                      </Badge>
-                    )}
-                    {link.type === "source" && link.separateBackupDownloadStatus && (
-                      <Badge
-                        variant={
-                          link.separateBackupDownloadStatus === "requested"
-                            ? "outline"
-                            : "secondary"
-                        }
-                        className={
-                          link.separateBackupDownloadStatus === "requested"
-                            ? "ml-1 border-amber-500/40 text-amber-600"
-                            : "ml-1"
-                        }
-                      >
-                        {link.separateBackupDownloadStatus === "requested"
-                          ? t.admin.links.separateBackupDownloadRequestedBadge
-                          : t.admin.links.separateBackupDownloadReadyBadge}
-                      </Badge>
-                    )}
-                    {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
-                      <Badge
-                        variant="outline"
-                        className="ml-1 border-destructive/40 text-destructive"
-                      >
-                        {t.admin.links.gateBadge}
-                      </Badge>
-                    )}
+                    </div>
                   </td>
-                  <td className="px-4 py-3 text-foreground/80">
-                    {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
+                  <td className="flex min-w-0 flex-col gap-1 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.links.colStatus}</MobileCellLabel>
+                    <div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge
+                          variant={link.status === "cancelled" ? "outline" : undefined}
+                          className={
+                            link.status === "cancelled"
+                              ? "border-destructive/40 text-destructive"
+                              : undefined
+                          }
+                        >
+                          {t.admin.statuses[link.status ?? "backing_up"]}
+                        </Badge>
+                        {link.type === "source" && link.billingUnsettled && (
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-600">
+                            {t.admin.links.unsettledBadge}
+                          </Badge>
+                        )}
+                        {link.type === "source" && link.quotationState && (
+                          <Badge
+                            variant="outline"
+                            className={
+                              link.quotationState === "holding" || link.quotationState === "awaiting_review"
+                                ? "border-amber-500/40 text-amber-600"
+                                : link.quotationState === "awaiting_updated_quote" ||
+                                    link.quotationState === "awaiting_quote"
+                                  ? "border-sky-500/40 text-sky-600"
+                                  : undefined
+                            }
+                          >
+                            {t.admin.quotationStates[link.quotationState]}
+                          </Badge>
+                        )}
+                        {link.type === "source" && link.archivedAt && (
+                          <Badge
+                            variant="secondary"
+                            title={new Date(link.archivedAt).toLocaleString(localeTag)}
+                          >
+                            {t.admin.links.archivedBadge}
+                          </Badge>
+                        )}
+                        {link.type === "source" && link.brokenLinkReportedAt && (
+                          <Badge variant="outline" className="border-amber-500/40 text-amber-600">
+                            {t.admin.links.brokenLinkReportedBadge}
+                          </Badge>
+                        )}
+                        {link.type === "source" && link.status === "cancelled" && !link.billingOk && (
+                          <Badge variant="outline" className="border-destructive/40 text-destructive">
+                            {t.admin.links.gateBadge}
+                          </Badge>
+                        )}
+                      </div>
+                      {link.type === "source" &&
+                        link.quotationState === "holding" &&
+                        (link.pendingCount ?? 0) > 0 && (
+                          <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+                            {t.admin.links.holdingDetail(
+                              link.pendingCount!,
+                              link.holdBound ? new Date(link.holdBound).toLocaleString(localeTag) : null,
+                            )}
+                          </p>
+                        )}
+                      {link.type === "source" &&
+                        link.quotationState === "awaiting_review" &&
+                        (link.needsReviewCount ?? 0) > 0 && (
+                          <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+                            {t.admin.links.awaitingReviewDetail(link.needsReviewCount!)}
+                          </p>
+                        )}
+                      {link.type === "source" &&
+                        link.brokenLinkReportedAt &&
+                        link.brokenLinkReportNote && (
+                          <p className="mt-1 text-xs text-amber-600 dark:text-amber-500">
+                            {link.brokenLinkReportNote}
+                          </p>
+                        )}
+                    </div>
                   </td>
-                  <td className="px-4 py-3">
-                    <ul className="space-y-1">
+                  <td className="flex min-w-0 flex-col gap-1 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.links.colCustomer}</MobileCellLabel>
+                    <span className="min-w-0 break-words text-foreground/80">
+                      {link.customer ? `${link.customer.name} (${link.customer.email})` : "—"}
+                    </span>
+                  </td>
+                  <td className="flex min-w-0 flex-col gap-2 md:table-cell md:gap-1 md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.links.colDeliverables}</MobileCellLabel>
+                    <ul className="flex flex-wrap items-center gap-3 pt-0.5 md:block md:space-y-1 md:pt-0">
                       {link.shareLinks.map((s) => (
                         <li key={s.id}>
                           <a
@@ -672,39 +786,60 @@ function LinksTab({
                       ))}
                       {link.status !== "cancelled" && link.shareLinks.length === 0 && (
                         <li>
-                          <Button variant="ghost" size="sm" onClick={() => setAddingShareFor(link)}>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-3.5 md:h-7 md:px-3"
+                            onClick={() => setAddingShareFor(link)}
+                          >
                             {t.admin.links.addGpShareLink}
                           </Button>
                         </li>
                       )}
-                      {link.type === "source" && link.separateBackupStatus && (
+                      {link.status !== "cancelled" && link.shareLinks.length > 0 && (
                         <li>
                           <Button
                             size="sm"
                             variant="outline"
                             className={
-                              link.separateBackupDownloadStatus === "requested"
-                                ? "border-amber-500/40 bg-amber-500/10 text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
-                                : undefined
+                              link.brokenLinkReportedAt
+                                ? "h-8 border-amber-500/40 bg-amber-500/10 px-3.5 text-amber-700 hover:bg-amber-500/20 md:h-7 md:px-3 dark:text-amber-400"
+                                : "h-8 px-3.5 md:h-7 md:px-3"
                             }
                             onClick={() =>
-                              setSeparateBackupSource({ id: link.id, title: link.title })
+                              setReplacingShare({
+                                sourceId: link.id,
+                                sourceTitle: link.title,
+                                shareId: link.shareLinks[0].id,
+                                currentUrl: link.shareLinks[0].url,
+                                hasBrokenReport: Boolean(link.brokenLinkReportedAt),
+                                brokenReportNote: link.brokenLinkReportNote ?? null,
+                              })
                             }
                           >
-                            {link.separateBackupDownloadStatus === "requested"
-                              ? t.admin.links.separateBackupFulfillAction
-                              : link.separateBackupDownloadStatus === "ready"
-                                ? t.admin.links.separateBackupManageLinkAction
-                                : link.separateBackupStatus === "paid"
-                                  ? t.admin.links.separateBackupArchiveAction
-                                  : t.admin.links.separateBackupManageAction}
+                            {t.admin.links.replaceLinkAction}
+                          </Button>
+                        </li>
+                      )}
+                      {link.type === "source" && link.status !== "cancelled" && (
+                        <li>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-8 px-3.5 md:h-7 md:px-3"
+                            disabled={archivingId === link.id}
+                            onClick={() => void toggleArchive(link)}
+                          >
+                            {link.archivedAt
+                              ? t.admin.links.unmarkArchivedAction
+                              : t.admin.links.markArchivedAction}
                           </Button>
                         </li>
                       )}
                     </ul>
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex flex-wrap justify-end gap-1">
+                  <td className="block border-t border-border/60 pt-3 md:table-cell md:border-t-0 md:px-4 md:py-3 md:text-right">
+                    <div className="flex flex-wrap justify-start gap-2 md:justify-end md:gap-1">
                       {link.status !== "cancelled" && link.shareLinks.length === 0 && (
                         <StatusCancel link={link} onDone={load} onError={(m) => setError(m)} />
                       )}
@@ -721,8 +856,8 @@ function LinksTab({
                 </tr>
               ))}
               {links.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                <tr className="block rounded-xl border border-border bg-card md:table-row md:rounded-none md:border-0 md:bg-transparent">
+                  <td colSpan={5} className="block px-4 py-6 text-center text-muted-foreground md:table-cell">
                     {t.admin.links.empty}
                   </td>
                 </tr>
@@ -793,6 +928,18 @@ function LinksTab({
           onDone={() => {
             setAddingShareFor(null);
             load();
+            loadBrokenReports();
+          }}
+        />
+      )}
+      {replacingShare && (
+        <ReplaceShareDialog
+          target={replacingShare}
+          onClose={() => setReplacingShare(null)}
+          onDone={() => {
+            setReplacingShare(null);
+            load();
+            loadBrokenReports();
           }}
         />
       )}
@@ -803,18 +950,6 @@ function LinksTab({
           onClose={() => setBillingSource(null)}
           onChanged={() => {
             load();
-            loadPendingDownloads();
-          }}
-        />
-      )}
-      {separateBackupSource && (
-        <SeparateBackupDialog
-          sourceId={separateBackupSource.id}
-          title={separateBackupSource.title}
-          onClose={() => setSeparateBackupSource(null)}
-          onChanged={() => {
-            load();
-            loadPendingDownloads();
           }}
         />
       )}
@@ -1155,6 +1290,121 @@ function AddShareDialog({
   );
 }
 
+/**
+ * Replace an album's Google Photos share link URL (e.g. after re-uploading
+ * from the separate backup). Updating the share link URL atomically clears
+ * any pending broken-link report and audits the old → new URL.
+ */
+function ReplaceShareDialog({
+  target,
+  onClose,
+  onDone,
+}: {
+  target: {
+    sourceId: number;
+    sourceTitle: string;
+    shareId: number;
+    currentUrl: string;
+    hasBrokenReport: boolean;
+    brokenReportNote: string | null;
+  };
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState(target.currentUrl);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.updateLink(target.shareId, { url: url.trim() });
+      onDone();
+    } catch (err) {
+      setError(msg(err, t.common.somethingWentWrong));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissOnly() {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.resolveBrokenLinkReport(target.sourceId);
+      onDone();
+    } catch (err) {
+      setError(msg(err, t.common.somethingWentWrong));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      aria-describedby={error ? "replace-share-error" : undefined}
+    >
+      <DialogHeader>
+        <DialogTitle>{t.admin.links.replaceShareTitle(target.sourceTitle)}</DialogTitle>
+      </DialogHeader>
+      <form onSubmit={submit} className="space-y-4">
+        <div className="space-y-1 rounded-lg bg-muted/40 p-3">
+          <p className="text-xs uppercase tracking-wide text-muted-foreground/70">
+            {t.admin.links.currentShareLabel}
+          </p>
+          <p className="break-all text-xs text-muted-foreground">{target.currentUrl}</p>
+          {target.hasBrokenReport && target.brokenReportNote && (
+            <p className="pt-1 text-xs text-amber-700 dark:text-amber-400">
+              {t.admin.links.brokenReportCustomerNote(target.brokenReportNote)}
+            </p>
+          )}
+        </div>
+        <Field describedById={error ? "replace-share-error" : undefined} invalid={Boolean(error)}>
+          <Label htmlFor="replace-share-url">{t.admin.links.newGooglePhotosUrlLabel}</Label>
+          <Input
+            id="replace-share-url"
+            required
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://photos.app.goo.gl/…"
+          />
+        </Field>
+        <FieldError id="replace-share-error">{error}</FieldError>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {target.hasBrokenReport ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() => void dismissOnly()}
+            >
+              {t.admin.links.dismissBrokenReportAction}
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" onClick={onClose}>
+              {t.common.cancel}
+            </Button>
+            <Button type="submit" disabled={busy}>
+              {t.common.save}
+            </Button>
+          </div>
+        </div>
+      </form>
+    </Dialog>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Audit
 // ---------------------------------------------------------------------------
@@ -1204,9 +1454,9 @@ function AuditTab() {
         <p className="text-sm text-muted-foreground">{t.common.loading}</p>
       )}
       {entries !== null && (
-        <div className="overflow-hidden rounded-xl border border-border bg-card">
-          <table className="w-full text-left text-sm">
-            <thead className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
+        <div className="md:overflow-hidden md:rounded-xl md:border md:border-border md:bg-card">
+          <table className="block w-full text-left text-sm md:table">
+            <thead className="hidden border-b border-border text-xs uppercase tracking-wide text-muted-foreground md:table-header-group">
               <tr>
                 <th className="px-4 py-3">{t.admin.audit.colWhen}</th>
                 <th className="px-4 py-3">{t.admin.audit.colActor}</th>
@@ -1215,31 +1465,51 @@ function AuditTab() {
                 <th className="px-4 py-3">{t.admin.audit.colDetail}</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="block space-y-3 md:table-row-group md:space-y-0">
               {entries.map((e) => (
-                <tr key={e.id} className="border-b border-border/60 align-top last:border-0">
-                  <td className="whitespace-nowrap px-4 py-3 text-muted-foreground">
-                    {e.createdAt}
+                <tr
+                  key={e.id}
+                  className="block space-y-2.5 rounded-xl border border-border bg-card p-4 align-top md:table-row md:space-y-0 md:rounded-none md:border-0 md:border-b md:border-border/60 md:bg-transparent md:p-0 md:last:border-0"
+                >
+                  <td className="grid grid-cols-[5rem_1fr] items-baseline gap-x-3 md:table-cell md:whitespace-nowrap md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.audit.colWhen}</MobileCellLabel>
+                    <span className="min-w-0 text-muted-foreground">{e.createdAt}</span>
                   </td>
-                  <td className="px-4 py-3 text-foreground/80">
-                    {e.actorEmail ?? t.common.unknown}
+                  <td className="grid grid-cols-[5rem_1fr] items-baseline gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.audit.colActor}</MobileCellLabel>
+                    <span className="min-w-0 break-all text-foreground/80">
+                      {e.actorEmail ?? t.common.unknown}
+                    </span>
                   </td>
-                  <td className="px-4 py-3">
-                    <Badge>{e.action}</Badge>
+                  <td className="grid grid-cols-[5rem_1fr] items-center gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.audit.colAction}</MobileCellLabel>
+                    <div className="min-w-0">
+                      <Badge>{e.action}</Badge>
+                    </div>
                   </td>
-                  <td className="px-4 py-3 text-muted-foreground">
-                    {e.entityType} #{e.entityId}
+                  <td className="grid grid-cols-[5rem_1fr] items-baseline gap-x-3 md:table-cell md:px-4 md:py-3">
+                    <MobileCellLabel>{t.admin.audit.colEntity}</MobileCellLabel>
+                    <span className="min-w-0 text-muted-foreground">
+                      {e.entityType} #{e.entityId}
+                    </span>
                   </td>
-                  <td className="max-w-md px-4 py-3">
-                    <pre className="overflow-x-auto whitespace-pre-wrap break-all text-xs text-muted-foreground">
+                  <td
+                    className={
+                      e.detail
+                        ? "flex flex-col gap-1 md:table-cell md:max-w-md md:px-4 md:py-3"
+                        : "hidden md:table-cell md:max-w-md md:px-4 md:py-3"
+                    }
+                  >
+                    <MobileCellLabel>{t.admin.audit.colDetail}</MobileCellLabel>
+                    <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-lg bg-muted/40 p-2 text-xs text-muted-foreground md:rounded-none md:bg-transparent md:p-0">
                       {formatDetail(e.detail)}
                     </pre>
                   </td>
                 </tr>
               ))}
               {entries.length === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-muted-foreground">
+                <tr className="block rounded-xl border border-border bg-card md:table-row md:rounded-none md:border-0 md:bg-transparent">
+                  <td colSpan={5} className="block px-4 py-6 text-center text-muted-foreground md:table-cell">
                     {t.admin.audit.empty}
                   </td>
                 </tr>
