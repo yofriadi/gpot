@@ -4,6 +4,9 @@ import type { Album } from "./api";
 /** Interval while a submission is freshly in flight. */
 export const FAST_POLL_MS = 10_000;
 
+/** Interval while an active upload heartbeat is streaming progress. */
+export const ACTIVE_UPLOAD_POLL_MS = 15_000;
+
 /** Interval after the fast window, while something is still in flight. */
 export const SLOW_POLL_MS = 60_000;
 
@@ -37,9 +40,14 @@ export const FAILURE_CEILING_MS = 5 * 60_000;
  * design, so without this an expired session or a Worker outage would be polled
  * forever with nothing on screen to show for it.
  */
-export function nextPollInterval(elapsedMs: number, consecutiveFailures: number): number | null {
+export function nextPollInterval(
+  elapsedMs: number,
+  consecutiveFailures: number,
+  activeUpload = false,
+): number | null {
   if (consecutiveFailures >= MAX_SILENT_FAILURES) return null;
-  const base = elapsedMs < FAST_WINDOW_MS ? FAST_POLL_MS : SLOW_POLL_MS;
+  const steady = activeUpload ? ACTIVE_UPLOAD_POLL_MS : SLOW_POLL_MS;
+  const base = elapsedMs < FAST_WINDOW_MS ? FAST_POLL_MS : steady;
   return Math.min(base * 2 ** consecutiveFailures, FAILURE_CEILING_MS);
 }
 
@@ -83,14 +91,28 @@ export function hasInFlightAlbums(albums: Album[] | null): boolean {
   );
 }
 
+/** Whether any backing-up album currently has a fresh live upload heartbeat. */
+export function hasActiveUpload(albums: Album[] | null): boolean {
+  return (
+    albums?.some(
+      (album) =>
+        album.status === "backing_up" &&
+        album.uploadProgress?.status === "running" &&
+        !album.uploadProgress.stale,
+    ) ?? false
+  );
+}
+
 export function useAlbumRevalidation(
   albums: Album[] | null,
   revalidate: () => Promise<boolean>,
   extraInFlight = false,
 ): void {
   const inFlight = hasInFlightAlbums(albums) || extraInFlight;
+  const activeUpload = hasActiveUpload(albums);
   const [visible, setVisible] = useState(true);
   const revalidateRef = useRef(revalidate);
+  const activeUploadRef = useRef(activeUpload);
   const visibleRef = useRef(true);
   const episodeStartRef = useRef(0);
   const failuresRef = useRef(0);
@@ -98,6 +120,10 @@ export function useAlbumRevalidation(
   useEffect(() => {
     revalidateRef.current = revalidate;
   }, [revalidate]);
+
+  useEffect(() => {
+    activeUploadRef.current = activeUpload;
+  }, [activeUpload]);
 
   // The one place a revalidation is issued outside the poll chain. It never
   // rejects, so callers cannot leak an unhandled rejection.
@@ -165,7 +191,11 @@ export function useAlbumRevalidation(
 
     const tick = () => {
       if (cancelled) return;
-      const delay = nextPollInterval(Date.now() - episodeStartRef.current, failuresRef.current);
+      const delay = nextPollInterval(
+        Date.now() - episodeStartRef.current,
+        failuresRef.current,
+        activeUploadRef.current,
+      );
       // `null` means the failure ceiling was reached: stop, and leave recovery
       // to navigation or the next visibility transition.
       if (delay === null) return;

@@ -67,3 +67,8 @@ crons = ["*/5 * * * *"]
 #   SUMOPOD_PAY_METHOD        # optional payment_method_type_code (e.g. qris, QRIS_INSTANT)
 # Webhook URL to register in SumoPod Managed Payment → Settings:
 #   https://gpot.web.id/api/webhooks/sumopod
+#
+# Live upload progress webhook (local `lumen-cli` wrapper via `pnpm run upload`):
+#   wrangler secret put UPLOAD_PROGRESS_TOKEN      # shared bearer secret
+# Endpoint:
+#   POST https://gpot.web.id/api/webhooks/upload-progress

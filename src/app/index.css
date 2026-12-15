@@ -571,4 +571,9 @@
   .animate-reveal {
     animation: none;
   }
+
+  /* Progress fill updates stay informative without sweeping horizontally. */
+  [data-slot="upload-progress-fill"] {
+    transition-duration: 1ms;
+  }
 }
