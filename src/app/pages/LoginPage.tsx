@@ -126,16 +126,27 @@ export function LoginPage({ error }: LoginPageProps) {
         <LanguageSwitcher />
       </div>
       <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-7 shadow-sm">
-        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-          {t.login.title}
-        </h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          {t.login.subtitle}
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">{t.login.title}</h1>
+        <p className="mt-2 text-sm text-muted-foreground">{t.login.subtitle}</p>
         <LoginAlert error={error} />
         <GoogleSignInButton className="mt-6" />
-        <p className="mt-4 text-xs leading-relaxed text-muted-foreground">
-          {t.login.footnote}
+        <p className="mt-4 text-xs leading-relaxed text-muted-foreground">{t.login.footnote}</p>
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          {t.login.legal.lead}{" "}
+          <a
+            className="font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+            href="/terms-of-service"
+          >
+            {t.login.legal.terms}
+          </a>{" "}
+          {t.login.legal.and}{" "}
+          <a
+            className="font-medium text-foreground underline decoration-border underline-offset-2 hover:decoration-foreground"
+            href="/privacy-policy"
+          >
+            {t.login.legal.privacy}
+          </a>
+          .
         </p>
       </div>
     </div>
