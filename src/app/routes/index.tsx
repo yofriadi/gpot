@@ -11,7 +11,6 @@ import {
   IconCloudOff,
   IconDeviceMobile,
   IconDevices,
-  IconExternalLink,
   IconEye,
   IconFileZip,
   IconFolder,
@@ -32,7 +31,7 @@ import { SampleAlbumLink } from "../components/landing/SampleAlbumLink";
 import { DEFAULT_LOCALE, getMessages, useI18n } from "../i18n";
 import { buttonVariants } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { pricePhoto, priceVideo, type RateCardPrices } from "../../billing/pricing";
+import { deriveLandingPricing, PUBLISHED_RATE_CARD } from "../../billing/published-card";
 
 export const Route = createFileRoute("/")({
   // Prerendered at build time: static content, no data fetching, no bindings.
@@ -48,80 +47,13 @@ export const Route = createFileRoute("/")({
   component: LandingPage,
 });
 
-/**
- * Published rate card, snapshotted for the public page.
- *
- * This page is prerendered, so it cannot read the live card out of D1. The
- * numbers below mirror `rate_cards` v4 (migration `0009_v4_rate_card.sql`) and
- * `docs/pricing-reference.md`; when an admin edits the card, update this
- * constant in the same change or the marketing page will quote prices the
- * portal no longer charges.
- *
- * The photo rates and video rates are NOT hardcoded — they run through the real
- * engine (`pricePhoto`, `priceVideo`), so the arithmetic on this page cannot
- * drift from the quotes the portal issues.
- */
-const PUBLISHED_CARD: RateCardPrices = {
-  photoBucket1Idr: 12,
-  photoBucket2Idr: 25,
-  photoBucket3Idr: 50,
-  photoBucket4Idr: 100,
-  videoPerMinuteIdr: 20,
-  videoCeilingPerGbIdr: 1_500,
-  fixedJobFeeIdr: 0,
-  bytesFreeGb: 0,
-  bytesBracket1Gb: 30,
-  bytesBracket2Gb: 100,
-  bytesBracket3Gb: 400,
-  bytesRate1Idr: 6_000,
-  bytesRate2Idr: 3_000,
-  bytesRate3Idr: 2_000,
-  bytesRate4Idr: 750,
-};
-
 const numberFormat = new Intl.NumberFormat("id-ID", { maximumFractionDigits: 0 });
 
 function rupiah(amount: number): string {
   return `Rp ${numberFormat.format(amount)}`;
 }
 
-const PHOTO_RATES = [
-  {
-    label: "≤ 4 MP",
-    price: rupiah(pricePhoto(2000, 2000, PUBLISHED_CARD)),
-    noteKey: "bucket1" as const,
-  },
-  {
-    label: "4–14 MP",
-    price: rupiah(pricePhoto(4000, 3000, PUBLISHED_CARD)),
-    noteKey: "bucket2" as const,
-  },
-  {
-    label: "14–36 MP",
-    price: rupiah(pricePhoto(6000, 4000, PUBLISHED_CARD)),
-    noteKey: "bucket3" as const,
-  },
-  {
-    label: "> 36 MP",
-    price: rupiah(pricePhoto(8000, 6000, PUBLISHED_CARD)),
-    noteKey: "bucket4" as const,
-  },
-];
-
-const VIDEO_RATES = [
-  {
-    label: "≤ 720p",
-    price: rupiah(priceVideo(1280, 720, 60_000, PUBLISHED_CARD)),
-  },
-  {
-    label: "721–2159p",
-    price: rupiah(priceVideo(1920, 1080, 60_000, PUBLISHED_CARD)),
-  },
-  {
-    label: "≥ 2160p",
-    price: rupiah(priceVideo(3840, 2160, 60_000, PUBLISHED_CARD)),
-  },
-];
+const LANDING_PRICING = deriveLandingPricing(PUBLISHED_RATE_CARD);
 
 /**
  * Gradient stand-in for a photo thumbnail: warm theme-token duotones read as
@@ -242,27 +174,59 @@ function CtaLink({
   );
 }
 
-/** A rate: label above, price, unit below — used by the pricing grids. */
-function RateCell({
+/** Single flat per-GB rate card covering both photos and videos. */
+function FlatRateCard({
   label,
   price,
-  note,
+  unit,
+  shootExample,
+  highlights,
   className,
 }: {
   label: string;
   price: string;
-  note: string;
+  unit: string;
+  shootExample: string;
+  highlights: readonly string[];
   className?: string;
 }) {
   return (
-    <div className={cn("flex flex-col justify-between gap-1 p-2 sm:p-3 text-center", className)}>
-      <span className="font-heading text-[10px] font-bold tracking-tight text-muted-foreground uppercase">
-        {label}
-      </span>
-      <span className="font-heading text-sm font-extrabold leading-tight text-foreground">
-        {price}
-      </span>
-      <span className="text-[10px] text-muted-foreground">{note}</span>
+    <div
+      className={cn(
+        "animate-reveal space-y-4 rounded-4xl border border-border/60 bg-card p-5 sm:p-6",
+        className,
+      )}
+    >
+      <div className="flex flex-col items-center gap-3 text-center sm:flex-row sm:items-center sm:justify-between sm:text-left">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 font-heading text-xs font-bold tracking-wider text-muted-foreground uppercase">
+            <IconPhoto size={15} className="text-primary" />
+            <IconVideo size={15} className="text-primary" />
+            <span>{label}</span>
+          </div>
+          <div className="flex items-baseline justify-center gap-1.5 sm:justify-start">
+            <span className="font-heading text-3xl font-extrabold leading-tight text-foreground sm:text-4xl">
+              {price}
+            </span>
+            <span className="text-sm font-medium text-muted-foreground">{unit}</span>
+          </div>
+        </div>
+        <span className="rounded-full bg-muted px-3.5 py-1.5 text-xs font-medium text-muted-foreground">
+          {shootExample}
+        </span>
+      </div>
+
+      <ul className="grid gap-2 border-t border-border/60 pt-4 sm:grid-cols-3 sm:gap-3">
+        {highlights.map((item) => (
+          <li
+            key={item}
+            className="flex items-center gap-2 text-xs font-medium text-muted-foreground"
+          >
+            <IconCircleCheck size={16} className="shrink-0 text-primary" />
+            <span>{item}</span>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -299,6 +263,7 @@ const STEP_TONES = [
 const PILLAR_ICONS = [IconCloudOff, IconLayoutGrid, IconDevices] as const;
 const CLIENT_FEATURE_ICONS = [IconPhotoScan, IconCloudDownload, IconDeviceMobile] as const;
 const COMMITMENT_ICONS = [IconEye, IconTrash, IconCircleCheck] as const;
+const COMPARISON_KEYS = ["offSeason", "retention", "video", "quota"] as const;
 
 function LandingPage() {
   const { t } = useI18n();
@@ -313,11 +278,18 @@ function LandingPage() {
     <div className="flex min-h-screen flex-col bg-background pb-[env(safe-area-inset-bottom)]">
       <header className="sticky top-0 z-50 border-b border-border/60 bg-background/85 backdrop-blur-xl">
         <div className="mx-auto flex w-full max-w-md items-center justify-between gap-3 px-4 py-3 sm:max-w-2xl lg:max-w-5xl">
-          <div className="flex items-center gap-2">
-            <span className="font-heading text-[22px] font-extrabold tracking-tight text-foreground">
+          <span className="flex items-center gap-2">
+            <img
+              src="/logo-mark.png"
+              alt=""
+              width={512}
+              height={512}
+              className="h-7 w-7 shrink-0 rounded-[7px]"
+            />
+            <span className="font-heading text-lg font-extrabold tracking-tight text-foreground">
               gpot
             </span>
-          </div>
+          </span>
 
           <nav className="hidden items-center gap-5 font-heading text-sm font-semibold text-muted-foreground sm:flex">
             <a href="#how" className="hover:text-foreground">
@@ -480,224 +452,111 @@ function LandingPage() {
             <p className="text-sm text-muted-foreground">{l.pricing.subtitle}</p>
           </SectionHeading>
 
-          <div className="animate-reveal divide-y divide-border/60 rounded-4xl bg-muted/50 overflow-hidden">
-            <div className="p-4 sm:p-5 space-y-2.5">
-              <span className="block font-heading text-sm font-bold text-foreground">
-                {l.pricing.photosHeading}
-              </span>
-              <div className="grid grid-cols-4 divide-x divide-border/60">
-                {PHOTO_RATES.map((rate) => (
-                  <RateCell
-                    key={rate.label}
-                    label={rate.label}
-                    price={rate.price}
-                    note={l.pricing.photoNotes[rate.noteKey]}
-                  />
-                ))}
-              </div>
-            </div>
+          <FlatRateCard
+            label={l.pricing.flatRate.label}
+            price={rupiah(LANDING_PRICING.perGbIdr)}
+            unit={l.pricing.flatRate.unit}
+            shootExample={l.pricing.flatRate.shootExample(
+              rupiah(LANDING_PRICING.typicalMinIdr),
+              rupiah(LANDING_PRICING.typicalMaxIdr),
+            )}
+            highlights={
+              LANDING_PRICING.minOrderIdr > 0
+                ? l.pricing.flatRate.highlightsWithMin(rupiah(LANDING_PRICING.minOrderIdr))
+                : l.pricing.flatRate.highlightsNoMin
+            }
+          />
 
-            <div className="p-4 sm:p-5 space-y-2.5">
-              <span className="block font-heading text-sm font-bold text-foreground">
-                {l.pricing.videoHeading}
-              </span>
-              <div className="grid grid-cols-3 divide-x divide-border/60">
-                {VIDEO_RATES.map((rate) => (
-                  <RateCell
-                    key={rate.label}
-                    label={rate.label}
-                    price={rate.price}
-                    note={l.pricing.videoNote}
-                  />
-                ))}
-              </div>
-              <p className="text-xs leading-relaxed text-muted-foreground/70 pt-0.5">
-                {l.pricing.videoCapNote(rupiah(PUBLISHED_CARD.videoCeilingPerGbIdr))}
-              </p>
-            </div>
-          </div>
-
-          {/* ---------------------------- Versus other delivery platforms */}
-          <div className="animate-reveal space-y-4 rounded-4xl bg-muted/50 p-4 sm:p-5">
+          {/* ---------------------------- Versus monthly gallery platforms */}
+          <div className="animate-reveal space-y-4 rounded-4xl bg-muted/50 p-4 sm:p-6">
             <div className="space-y-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="block font-heading text-sm font-bold text-foreground">
-                  {l.pricing.vsHeading}
-                </span>
-                <span className="rounded-full bg-accent/80 px-2.5 py-0.5 font-heading text-[11px] font-semibold text-accent-foreground">
-                  {l.pricing.vsBadge}
-                </span>
-              </div>
+              <span className="block font-heading text-base font-bold text-foreground">
+                {l.pricing.vsHeading}
+              </span>
               <p className="text-xs leading-relaxed text-muted-foreground">{l.pricing.vsIntro}</p>
             </div>
 
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {l.pricing.platforms.map((platform) => (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {[
+                {
+                  isHero: true,
+                  name: l.pricing.gpotCard.name,
+                  badge: l.pricing.gpotCard.badge,
+                  subtitle: null as string | null,
+                  price: l.pricing.gpotCard.price(rupiah(LANDING_PRICING.fromAmountIdr)),
+                  priceSub: l.pricing.gpotCard.priceSub,
+                  values: l.pricing.gpotCard.values,
+                },
+                {
+                  isHero: false,
+                  name: l.pricing.monthlyCard.name,
+                  badge: null as string | null,
+                  subtitle: l.pricing.monthlyCard.subtitle,
+                  price: l.pricing.monthlyCard.price,
+                  priceSub: l.pricing.monthlyCard.priceSub,
+                  values: l.pricing.monthlyCard.values,
+                },
+              ].map((side) => (
                 <div
-                  key={platform.name}
+                  key={side.name}
                   className={cn(
-                    "relative flex flex-col justify-between rounded-3xl p-4 sm:p-4.5 transition-[background-color,border-color]",
-                    platform.isHero
-                      ? "border-2 border-primary/40 bg-card shadow-sm hover:border-primary/60"
-                      : "border border-destructive/20 bg-destructive/[0.04] hover:border-destructive/30 hover:bg-destructive/[0.07]",
+                    "flex flex-col justify-between gap-4 rounded-3xl p-5",
+                    side.isHero
+                      ? "border-2 border-primary/40 bg-card shadow-xs"
+                      : "border border-border/60 bg-background/70",
                   )}
                 >
-                  <div>
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex items-center gap-1 min-w-0">
-                        <span className="truncate font-heading text-sm font-extrabold text-foreground">
-                          {platform.name}
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="block font-heading text-base font-extrabold text-foreground">
+                          {side.name}
                         </span>
-                        {platform.url ? (
-                          <a
-                            href={platform.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="shrink-0 text-muted-foreground hover:text-foreground transition-colors"
-                            title={l.pricing.labels.visitSite(platform.name)}
-                            aria-label={l.pricing.labels.visitSite(platform.name)}
-                          >
-                            <IconExternalLink size={12} />
-                          </a>
+                        {side.subtitle ? (
+                          <span className="block text-xs text-muted-foreground">
+                            {side.subtitle}
+                          </span>
                         ) : null}
                       </div>
+                      {side.badge ? (
+                        <span className="shrink-0 rounded-full bg-primary px-2.5 py-0.5 font-heading text-[11px] font-bold text-primary-foreground">
+                          {side.badge}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                       <span
                         className={cn(
-                          "shrink-0 rounded-full px-2 py-0.5 font-heading text-[9px] font-bold tracking-tight uppercase",
-                          platform.isHero
-                            ? "bg-primary text-primary-foreground"
-                            : "bg-muted text-muted-foreground",
+                          "font-heading text-xl font-black tracking-tight",
+                          side.isHero ? "text-primary" : "text-foreground",
                         )}
                       >
-                        {platform.badge}
+                        {side.price}
                       </span>
-                    </div>
-                    <p className="mt-0.5 text-[10px] text-muted-foreground">{platform.category}</p>
-
-                    <div
-                      className={cn(
-                        "mt-3 space-y-0.5 rounded-2xl p-2.5 text-center",
-                        platform.isHero
-                          ? "border border-primary/20 bg-primary/10"
-                          : "border border-destructive/10 bg-destructive/[0.025]",
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "font-heading text-base font-black tracking-tight",
-                          platform.isHero ? "text-primary" : "text-destructive",
-                        )}
-                      >
-                        {platform.pricingPrimary}
-                      </div>
-                      <div className="text-[10px] text-muted-foreground">
-                        {platform.pricingSecondary}
-                      </div>
-                    </div>
-
-                    <div
-                      className={cn(
-                        "mt-3 space-y-2 border-t pt-2.5 text-xs",
-                        platform.isHero ? "border-border/60" : "border-destructive/15",
-                      )}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          {l.pricing.labels.model}
-                        </span>
-                        <span className="text-right text-[11px] font-semibold text-foreground">
-                          {platform.billingModel}
-                        </span>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          {l.pricing.labels.offSeasonBill}
-                        </span>
-                        <span
-                          className={cn(
-                            "text-right text-[11px] font-semibold",
-                            platform.isHero
-                              ? "text-accent-foreground font-bold"
-                              : "text-destructive",
-                          )}
-                        >
-                          {platform.offSeasonCost}
-                        </span>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          {l.pricing.labels.albumRetention}
-                        </span>
-                        <div className="text-right">
-                          <span className="block text-[11px] font-semibold text-foreground">
-                            {platform.retention}
-                          </span>
-                          {platform.retentionNote ? (
-                            <span className="block text-[9px] text-muted-foreground">
-                              {platform.retentionNote}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          {l.pricing.labels.video4k}
-                        </span>
-                        <span className="text-right text-[11px] font-semibold text-foreground">
-                          {platform.videoSupport}
-                        </span>
-                      </div>
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-[11px] text-muted-foreground">
-                          {l.pricing.labels.clientQuota}
-                        </span>
-                        <span className="text-right text-[11px] font-semibold text-foreground">
-                          {platform.clientStorageQuota}
-                        </span>
-                      </div>
-                      <div
-                        className={cn(
-                          "flex items-start justify-between gap-2 border-t pt-1.5",
-                          platform.isHero ? "border-border/40" : "border-destructive/15",
-                        )}
-                      >
-                        <div>
-                          <span className="block text-[11px] font-medium text-foreground">
-                            {l.pricing.labels.typicalShoot}
-                          </span>
-                          <span className="block text-[9px] text-muted-foreground">
-                            {l.pricing.labels.typicalShootSub}
-                          </span>
-                        </div>
-                        <div className="text-right">
-                          <span
-                            className={cn(
-                              "block font-heading text-[11px] font-bold",
-                              platform.isHero
-                                ? "text-accent-foreground font-extrabold"
-                                : "text-foreground",
-                            )}
-                          >
-                            {platform.typicalShoot}
-                          </span>
-                          {platform.typicalShootNote ? (
-                            <span className="block text-[9px] text-muted-foreground">
-                              {platform.typicalShootNote}
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
+                      <span className="text-xs text-muted-foreground">{side.priceSub}</span>
                     </div>
                   </div>
 
-                  <p
-                    className={cn(
-                      "mt-3 border-t pt-2 text-[10px] leading-relaxed text-muted-foreground",
-                      platform.isHero ? "border-border/40" : "border-destructive/15",
-                    )}
-                  >
-                    {platform.summary}
-                  </p>
+                  <dl className="divide-y divide-border/50 border-t border-border/60 text-xs">
+                    {COMPARISON_KEYS.map((key) => (
+                      <div
+                        key={key}
+                        className="flex items-center justify-between gap-3 py-2.5 first:pt-3 last:pb-0"
+                      >
+                        <dt className="text-muted-foreground">{l.pricing.rowLabels[key]}</dt>
+                        <dd
+                          className={cn(
+                            "text-right",
+                            side.isHero
+                              ? "font-semibold text-foreground"
+                              : "font-medium text-muted-foreground",
+                          )}
+                        >
+                          {side.values[key]}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
                 </div>
               ))}
             </div>
@@ -709,9 +568,13 @@ function LandingPage() {
           <h2 className="font-heading text-2xl font-extrabold tracking-tight">{l.closing.title}</h2>
           <p className="mx-auto max-w-md text-sm opacity-90">{l.closing.subtitle}</p>
           <div className="flex justify-center">
-            <SampleAlbumLink className="h-12 w-fit rounded-full bg-background px-7 font-heading text-base font-bold text-foreground hover:bg-background/90 active:rounded-md">
-              {l.closing.cta}
-            </SampleAlbumLink>
+            <CtaLink
+              href="/login"
+              variant="ghost"
+              className="h-12 w-fit rounded-full bg-background px-7 font-heading text-base font-bold text-foreground hover:bg-background/90"
+            >
+              {t.common.signIn}
+            </CtaLink>
           </div>
         </section>
 
@@ -811,7 +674,7 @@ function LandingPage() {
           <div className="relative space-y-4">
             <div className="flex items-center gap-3">
               <span className="grid size-10 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
-                <IconFileZip size={20} />
+                <IconShieldLock size={20} />
               </span>
               <span className="inline-flex items-center rounded-full border border-background/20 bg-background/10 px-3 py-1 font-heading text-xs font-bold tracking-wider uppercase">
                 {l.oneMoreThing.eyebrow}
@@ -820,9 +683,7 @@ function LandingPage() {
             <h2 className="max-w-2xl font-heading text-2xl font-extrabold tracking-tight sm:text-3xl">
               {l.oneMoreThing.title}
             </h2>
-            <p className="max-w-2xl text-sm leading-relaxed opacity-85">
-              {l.oneMoreThing.body}
-            </p>
+            <p className="max-w-2xl text-sm leading-relaxed opacity-85">{l.oneMoreThing.body}</p>
             <ul className="flex flex-wrap gap-2 pt-1">
               {l.oneMoreThing.highlights.map((item, idx) => (
                 <li
@@ -843,11 +704,17 @@ function LandingPage() {
         {/* ----------------------------------------------------------------- FAQ */}
         <section id="faq" className="scroll-mt-20 space-y-3">
           <SectionHeading eyebrow={l.faq.eyebrow} title={l.faq.title} />
-          <div className="animate-reveal space-y-2.5">
-            {l.faq.items.map((item, idx) => (
+          <div className="animate-reveal space-y-2.5 rounded-4xl bg-muted/50 p-4 sm:p-6">
+            {[
+              ...l.faq.items,
+              {
+                q: l.faq.comparisonItem.q,
+                a: l.faq.comparisonItem.a(rupiah(LANDING_PRICING.typicalMinIdr)),
+              },
+            ].map((item, idx) => (
               <details
                 key={idx}
-                className="group rounded-2xl bg-muted p-4 transition-[background-color] duration-(--duration-fast) ease-(--ease-out) hover:bg-secondary-container/50"
+                className="group rounded-2xl bg-card p-4 shadow-xs transition-[background-color] duration-(--duration-fast) ease-(--ease-out) hover:bg-secondary-container/50"
               >
                 <summary className="flex cursor-pointer list-none items-center justify-between gap-2 [&::-webkit-details-marker]:hidden">
                   <span className="font-heading text-sm font-bold text-foreground">{item.q}</span>
@@ -877,6 +744,12 @@ function LandingPage() {
           </a>
           <a className="text-foreground hover:underline" href="#privacy">
             {l.footer.privacy}
+          </a>
+          <a className="text-foreground hover:underline" href="/privacy-policy">
+            {l.footer.privacyPolicy}
+          </a>
+          <a className="text-foreground hover:underline" href="/terms-of-service">
+            {l.footer.termsOfService}
           </a>
           <a className="text-foreground hover:underline" href="#faq">
             {l.footer.faq}

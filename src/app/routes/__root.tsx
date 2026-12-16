@@ -8,13 +8,7 @@ import {
 } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { useEffect } from "react";
-import {
-  DEFAULT_LOCALE,
-  getMessages,
-  I18nProvider,
-  useI18n,
-  type Locale,
-} from "../i18n";
+import { DEFAULT_LOCALE, getMessages, I18nProvider, useI18n, type Locale } from "../i18n";
 import type { RouterMe } from "../server-auth";
 
 /**
@@ -66,6 +60,21 @@ export const Route = createRootRouteWithContext<RouterContext>()({
         // surface, not the brand color.
         { name: "theme-color", content: "light-dark(#fff8f2, #17130b)" },
         { title: t.meta.appTitle },
+        // Social/link previews carry the same square brand mark as the OAuth
+        // consent screen and the favicon — one identity across every surface a
+        // reviewer (or a user pasting the link) can see.
+        { property: "og:site_name", content: "gpot" },
+        { property: "og:type", content: "website" },
+        { property: "og:image", content: "https://gpot.web.id/og-image.png" },
+        { property: "og:image:width", content: "1200" },
+        { property: "og:image:height", content: "630" },
+        { name: "twitter:card", content: "summary_large_image" },
+        { name: "twitter:image", content: "https://gpot.web.id/og-image.png" },
+      ],
+      links: [
+        { rel: "icon", href: "/favicon.ico", sizes: "any" },
+        { rel: "icon", type: "image/png", href: "/logo-mark.png", sizes: "512x512" },
+        { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       ],
     };
   },
