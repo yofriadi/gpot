@@ -47,11 +47,7 @@ export const id: Messages = {
       sampleAlbumTitle: "Maraton 2025",
       sampleAlbumMeta: "Album bersama · 1.240 item",
       backedUpSuccess: "Berhasil dicadangkan",
-      pillars: [
-        "Tanpa memakan kuota Anda",
-        "Galeri rapi, bukan folder",
-        "Android, iOS, atau Web",
-      ],
+      pillars: ["Tanpa memakan kuota Anda", "Galeri rapi, bukan folder", "Android, iOS, atau Web"],
       cta: "Lihat contoh album",
     },
     sampleDialog: {
@@ -75,12 +71,12 @@ export const id: Messages = {
         {
           n: "2",
           title: "Dapatkan penawaran di awal",
-          body: "Sistem memeriksa setiap foto dan video, menghitung biaya secara akurat berdasarkan resolusi dan durasi menit.",
+          body: "Sistem memeriksa setiap foto dan video, menghitung biaya secara akurat berdasarkan total ukuran data.",
         },
         {
           n: "3",
-          title: "Bayar sekali, bagikan selamanya",
-          body: "Setelah lunas, Anda menerima tautan album. Galeri permanen yang tidak pernah memakan kuota penyimpanan Anda dan tetap aktif selamanya.",
+          title: "Bayar sekali, bagikan tanpa kedaluwarsa",
+          body: "Setelah lunas, Anda menerima tautan album. Galeri yang tidak pernah memakan kuota penyimpanan Anda dan tidak kedaluwarsa — jika albumnya hilang, kami unggah ulang dari cadangan terpisah dan beri tautan baru.",
         },
       ],
     },
@@ -88,110 +84,57 @@ export const id: Messages = {
       eyebrow: "Harga terukur",
       title: "Masalah penyimpanan selesai",
       subtitle:
-        "Tanpa langganan, tanpa biaya per pengguna, tanpa minimum bulanan. Anda hanya membayar untuk file yang benar-benar Anda kirimkan.",
-      photosHeading: "Foto",
-      photoNotes: {
-        bucket1: "Sosial & web",
-        bucket2: "Kamera ponsel",
-        bucket3: "Mirrorless / DSLR",
-        bucket4: "Medium format",
+        "Tanpa langganan, tanpa tingkatan, tanpa biaya tersembunyi. Satu tarif tetap per GB untuk semua foto dan video.",
+      flatRate: {
+        label: "Foto & Video",
+        unit: "per GB",
+        shootExample: (minFormatted: string, maxFormatted: string) =>
+          `Contoh proyek 10–30 GB: ${minFormatted} – ${maxFormatted} sekali bayar`,
+        highlightsWithMin: (minFormatted: string) =>
+          [
+            `Minimum ${minFormatted} per album`,
+            "Tanpa biaya per file atau megapiksel",
+            "Video 4K hingga 10 GB/file",
+          ] as readonly [string, string, string],
+        highlightsNoMin: [
+          "Tanpa minimum pembayaran",
+          "Tanpa biaya per file atau megapiksel",
+          "Video 4K hingga 10 GB/file",
+        ] as readonly [string, string, string],
       },
-      videoHeading: "Video, per menit tertagih",
-      videoNote: "per menit",
-      videoCapNote: (capFormatted: string) =>
-        `Batas atas per video sebesar ${capFormatted}/GB menjaga klip berdurasi panjang dengan bitrate rendah (terusan WhatsApp, rekaman layar) agar tidak ditagih lebih mahal dari ukuran datanya. Ukuran per file video maksimal 10 GB.`,
-      vsHeading: "Dibandingkan platform galeri bulanan",
-      vsBadge: "Bayar sekali vs. sewa rutin",
+      vsHeading: "Bayar sekali vs. sewa bulanan",
       vsIntro:
-        "Platform tradisional seperti fotoShare Cloud, Pixieset, atau Pic-Time menagih langganan bulanan terus-menerus agar galeri klien lama tetap aktif. Untuk proyek pernikahan dan olahraga berisi ribuan foto resolusi tinggi dan klip video 4K, biaya langganan dan batas tingkat penyimpanan cepat membengkak — berhenti menyewa, tautan lama kedaluwarsa atau dihapus.",
-      labels: {
-        model: "Model",
-        offSeasonBill: "Biaya saat sepi proyek",
-        albumRetention: "Masa aktif album",
-        video4k: "Video 4K",
-        clientQuota: "Kuota klien",
-        typicalShoot: "Contoh proyek umum",
-        typicalShootSub: "Pernikahan / Olahraga (1rb–3rb)",
-        visitSite: (name: string) => `Kunjungi ${name}`,
+        "Bandingkan pengiriman sekali bayar dengan platform galeri bulanan seperti Pixieset, Pic-Time, fotoShare, atau folder cloud.",
+      rowLabels: {
+        offSeason: "Saat sepi proyek",
+        retention: "Masa aktif tautan",
+        video: "Video 4K",
+        quota: "Kuota klien",
       },
-      platforms: [
-        {
-          name: "fotoShare Cloud",
-          url: "https://fotoshare.co/",
-          category: "Cloud dslrBooth & LumaBooth",
-          badge: "SaaS Photo Booth",
-          isHero: false,
-          pricingPrimary: "Rp 325.000 – Rp 650.000",
-          pricingSecondary: "per bulan",
-          billingModel: "Langganan SaaS bulanan",
-          offSeasonCost: "Min. Rp 325.000 / bulan",
-          retention: "3 bulan (paket gratis)",
-          retentionNote: "Dihapus jika berhenti berlangganan",
-          videoSupport: "Paket Business (Rp 650.000/bln)",
-          clientStorageQuota: "Microsite web terpisah",
-          typicalShoot: "Wajib langganan aktif",
-          typicalShootNote: "Ditagih bulanan meski tanpa proyek",
-          summary:
-            "Standar untuk photo booth. Menjeda langganan akan menghapus galeri acara lama atau membatasi akses tamu.",
+      gpotCard: {
+        name: "gpot",
+        badge: "Bayar per proyek",
+        price: (fromFormatted: string) => `Mulai ${fromFormatted}`,
+        priceSub: "sekali bayar per album",
+        values: {
+          offSeason: "Rp 0 / bulan",
+          retention: "Tidak kedaluwarsa, bisa dipulihkan dari cadangan",
+          video: "Streaming bawaan termasuk",
+          quota: "0 byte terpakai",
         },
-        {
-          name: "Pixieset / Pic-Time",
-          url: "https://pixieset.com/",
-          category: "Galeri pernikahan & potret",
-          badge: "SaaS Studio",
-          isHero: false,
-          pricingPrimary: "Rp 260.000 – Rp 650.000+",
-          pricingSecondary: "per bulan",
-          billingModel: "Langganan SaaS bulanan",
-          offSeasonCost: "Min. Rp 260.000 / bulan",
-          retention: "Terkunci jika langganan berakhir",
-          retentionNote: "Dibatasi kuota penyimpanan",
-          videoSupport: "Add-on berbayar (~Rp 80.000/jam/bln)",
-          clientStorageQuota: "Portal klien terkelola",
-          typicalShoot: "Wajib langganan aktif",
-          typicalShootNote: "Perlu naik paket untuk arsip video 4K",
-          summary:
-            "Standar galeri klien, namun biaya terus meningkat seiring menumpuknya arsip foto dari tahun ke tahun.",
+      },
+      monthlyCard: {
+        name: "Platform bulanan",
+        subtitle: "Pixieset, Pic-Time, fotoShare, Drive",
+        price: "Rp 160.000 – Rp 650.000+",
+        priceSub: "setiap bulan",
+        values: {
+          offSeason: "Tetap ditagih tiap bulan",
+          retention: "Terkunci atau dihapus jika berhenti",
+          video: "Add-on berbayar atau unduh manual",
+          quota: "Memakan kuota atau wajib ZIP",
         },
-        {
-          name: "Google Drive / Dropbox",
-          url: undefined,
-          category: "Folder cloud biasa",
-          badge: "Sewa penyimpanan",
-          isHero: false,
-          pricingPrimary: "Rp 160.000 – Rp 325.000",
-          pricingSecondary: "per bulan (sewa ruang)",
-          billingModel: "Sewa penyimpanan bulanan",
-          offSeasonCost: "Rp 160.000 – Rp 325.000 / bulan",
-          retention: "Selama penyimpanan disewa",
-          retentionNote: "Tautan unduhan mentah bisa kedaluwarsa",
-          videoSupport: "Harus diunduh untuk diputar",
-          clientStorageQuota: "Memakan kuota klien atau ZIP mentah",
-          typicalShoot: "Memakan kuota 30–100 GB",
-          typicalShootNote: "Klien harus mengosongkan ruang pribadi",
-          summary:
-            "Folder berisi file mentah tanpa tampilan galeri. Memakan ruang penyimpanan Google/Dropbox milik penerima.",
-        },
-        {
-          name: "gpot",
-          url: undefined,
-          category: "Pengiriman album bersama Google Photos",
-          badge: "Bayar per proyek",
-          isHero: true,
-          pricingPrimary: "Mulai ~Rp 25.000",
-          pricingSecondary: "sekali bayar per proyek",
-          billingModel: "Terukur sesuai pemakaian",
-          offSeasonCost: "Rp 0 / bulan",
-          retention: "Permanen selamanya",
-          retentionNote: "Tidak pernah dihapus, nol biaya perawatan",
-          videoSupport: "Termasuk streaming 4K bawaan",
-          clientStorageQuota: "0 byte (gratis untuk klien)",
-          typicalShoot: "~Rp 50.000 – Rp 150.000",
-          typicalShootNote: "1rb–3rb foto pernikahan/olahraga + video 4K",
-          summary:
-            "Album tersimpan di Google Photos sehingga tamu mudah menemukan foto diri mereka. Anda hanya membayar saat mengirim.",
-        },
-      ],
+      },
     },
     clientSide: {
       eyebrow: "Di sisi klien Anda",
@@ -230,7 +173,7 @@ export const id: Messages = {
         },
         {
           title: "Salinan sementara dihapus setelah pengiriman",
-          body: "Begitu tautan album dipastikan berfungsi, salinan kerja sementara yang dipakai selama proses transfer langsung dihapus. Jika Anda menambahkan opsi cadangan terpisah, hanya arsip terkompresi di penyimpanan terpisah yang tetap disimpan.",
+          body: "Begitu tautan album dipastikan berfungsi dan diarsipkan, salinan kerja sementara yang dipakai selama proses transfer langsung dihapus. Hanya album bersama Anda dan salinan cadangan terpisah untuk pemulihan yang disimpan.",
         },
         {
           title: "Proyek diperlakukan secara rahasia",
@@ -239,13 +182,14 @@ export const id: Messages = {
       ],
     },
     oneMoreThing: {
-      eyebrow: "Nilai tambah",
-      title: "Tambah cadangan terpisah terkompresi — cukup setengah harga.",
-      body: "Selain galeri foto bersama Anda, Anda bisa menambahkan arsip terkompresi terpisah untuk setiap foto dan video yang didukung di penyimpanan independen hanya dengan setengah harga — lengkap dengan jaminan keamanan seumur hidup.",
+      eyebrow: "Termasuk di setiap sesi",
+      title: "Cadangan dari cadangan Anda — sudah termasuk di setiap sesi.",
+      body: "Setiap proyek dikirim sebagai tautan album bersama, dan kami menyimpan salinan cadangan terpisah dari album yang dikirim itu — bukan folder Drive Anda — tanpa biaya tambahan. Jika tautan Anda suatu saat bermasalah, laporkan dan kami akan mengunggah ulang album Anda dari cadangan terpisah serta mengganti tautannya dengan tautan baru — selama metode yang digunakan masih bekerja.",
       highlights: [
-        "Tambah cadangan terpisah setengah harga",
-        "Arsip terkompresi di penyimpanan terpisah",
-        "Jaminan keamanan seumur hidup*",
+        "Satu harga, tanpa biaya tambahan",
+        "Cadangan terpisah sudah termasuk",
+        "Backup ulang jika tautan rusak",
+        "Cadangan terpisah + unggah ulang gratis*",
       ],
       footnote:
         "*Apabila terjadi force majeure (terutama dari penyedia infrastruktur pihak ketiga yang kami gunakan), kami akan memberikan penjelasan lengkap mengenai penyebabnya. Jika kehilangan terjadi karena kesalahan kami di luar force majeure, kami akan mengembalikan dana Anda.",
@@ -260,11 +204,11 @@ export const id: Messages = {
         },
         {
           q: "File apa saja yang dapat diterima?",
-          a: "Foto (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) dan format RAW kamera (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) hingga 200 MB atau 200 MP, serta video (.mp4, .mov) hingga 4K dan 10 GB per file video. File sistem dan non-media di dalam folder Drive Anda (seperti .DS_Store, Thumbs.db, dokumen, pintasan, atau arsip ZIP) akan diabaikan secara otomatis dan tidak ditagihkan. Album bersama menampung hingga 20.000 item. Foto dihitung berdasarkan megapiksel dan video berdasarkan menit tertagih, sehingga klip 4K dikenakan tarif 4K, bukan berdasarkan ukuran file.",
+          a: "Foto (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) dan format RAW kamera (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) hingga 200 MB atau 200 MP, serta video (.mp4, .mov) hingga 4K dan 10 GB per file video. File sistem dan non-media di dalam folder Drive Anda (seperti .DS_Store, Thumbs.db, dokumen, pintasan, atau arsip ZIP) akan diabaikan secara otomatis dan tidak ditagihkan. Album bersama menampung hingga 20.000 item. Foto maupun video menggunakan satu tarif tetap per total GB — tanpa biaya per file, tingkatan megapiksel, atau biaya durasi.",
         },
         {
           q: "Berapa lama proses pengerjaan satu proyek?",
-          a: "Tergantung ukuran folder, sehingga Anda akan menerima perkiraan tanggal selesai bersama penawaran harga, bukan janji umum di halaman ini. Anda akan dihubungi begitu tautan album siap, dan tautan tersebut tidak pernah kedaluwarsa.",
+          a: "Tergantung ukuran folder, sehingga kami tidak menjanjikan tenggat tetap di halaman ini dan akan memberi tahu Anda begitu tautan album siap. Tautan tersebut tidak pernah kedaluwarsa — jika albumnya hilang, laporkan dan kami unggah ulang dari cadangan terpisah lalu kirimkan tautan baru.",
         },
         {
           q: "Siapa yang melihat foto klien saya?",
@@ -272,24 +216,26 @@ export const id: Messages = {
         },
         {
           q: "Bagaimana cara pembayarannya?",
-          a: "QRIS atau transfer bank, setelah Anda menyetujui penawaran harga. Penawaran bersifat tetap untuk folder tersebut: menambah file di kemudian hari berarti penawaran baru untuk tambahannya, bukan revisi tagihan atas pekerjaan yang sudah dikirim.",
-        },
-        {
-          q: "Bagaimana perbandingan gpot dengan platform seperti fotoShare Cloud atau Pixieset?",
-          a: "Platform galeri tradisional menagih Rp 260.000 hingga Rp 650.000 setiap bulan (Rp 3.100.000 – Rp 7.800.000/tahun) sebagai langganan berkelanjutan; jika Anda berhenti membayar, album klien lama akan dihapus atau dikunci. Di gpot, tidak ada biaya bulanan sama sekali. Anda cukup membayar sekali per proyek (sering kali di bawah Rp 50.000), dan album Google Photos tetap aktif selamanya tanpa memakan penyimpanan klien Anda.",
+          a: "QRIS, atau metode lain yang ditampilkan saat pembayaran, setelah Anda menyetujui penawaran harga. Penawaran tetap berlaku untuk isi folder yang dicakupnya; menambah file di kemudian hari berarti penawaran baru untuk folder tersebut — bukan revisi tagihan atas pekerjaan yang sudah dikirim.",
         },
       ],
+      comparisonItem: {
+        q: "Bagaimana perbandingan gpot dengan platform seperti fotoShare Cloud atau Pixieset?",
+        a: (typicalUnderFormatted: string) =>
+          `Platform galeri tradisional menagih Rp 260.000 hingga Rp 650.000 setiap bulan (Rp 3.100.000 – Rp 7.800.000/tahun) sebagai langganan berkelanjutan; jika Anda berhenti membayar, album klien lama akan dihapus atau dikunci. Di gpot, tidak ada biaya bulanan sama sekali. Anda cukup membayar sekali per proyek (sering kali di bawah ${typicalUnderFormatted}), dan album Google Photos tidak pernah kedaluwarsa — jika albumnya hilang, kami unggah ulang dari cadangan terpisah dan beri tautan baru — tanpa memakan penyimpanan klien Anda.`,
+      },
     },
     closing: {
       title: "Kirim proyek berikutnya tanpa biaya langganan",
       subtitle:
         "Masuk untuk mengirimkan folder, atau lihat contoh album jadi terlebih dahulu sebelum memutuskan.",
-      cta: "Lihat contoh album",
     },
     footer: {
       badge: "Harga sekali bayar, tanpa langganan",
       rateCard: "Daftar tarif",
       privacy: "Privasi & kerahasiaan",
+      privacyPolicy: "Kebijakan Privasi",
+      termsOfService: "Syarat & Ketentuan",
       faq: "FAQ",
       copyright: (year: number) => `© ${year} gpot. Hak cipta dilindungi.`,
       trademark:
@@ -304,6 +250,12 @@ export const id: Messages = {
       "Baru pertama kali? Akun akan dibuat secara otomatis saat Anda pertama kali masuk dengan Google.",
     cancelledError: "Proses masuk dengan Google dibatalkan. Silakan coba lagi kapan pun Anda siap.",
     failedError: "Tidak dapat masuk dengan Google. Silakan coba lagi.",
+    legal: {
+      lead: "Dengan melanjutkan, Anda menyetujui",
+      terms: "Syarat & Ketentuan",
+      and: "dan",
+      privacy: "Kebijakan Privasi",
+    },
   },
   portal: {
     pageTitle: "Album Bersama Anda",
@@ -325,6 +277,8 @@ export const id: Messages = {
       issue_pending: "Menyelesaikan penawaran…",
       attention_needed: "Pemeriksaan folder tertunda",
     },
+    listBackingUpPercent: (percent: number) => `Mencadangkan · ${percent}%`,
+    separateBackupCompletedIconLabel: "Cadangan terpisah selesai",
     empty: {
       message: "Belum ada album. Cadangkan folder pertama Anda untuk memulai.",
       seeExample: "Lihat contoh",
@@ -356,19 +310,38 @@ export const id: Messages = {
         "Pemindaian folder selesai — belum ada foto atau video yang dapat ditagihkan.",
       notQuotedAttentionNeeded:
         "Kami tidak dapat menyelesaikan pemeriksaan folder ini. Pastikan folder Google Drive dibagikan dengan akses lihat, atau hubungi dukungan.",
-      bytesPerBracket: (brackets: string) => `Byte per tingkatan: ${brackets}`,
-      perItemNotRecorded: "Biaya per item tidak tercatat untuk penawaran ini.",
-      legacyPhotosLine: (p0: number, p1: number, p2: number) =>
-        `Foto: ${p0} ≤12MP · ${p1} 12–50MP · ${p2} >50MP`,
-      legacyVideosLine: (
-        v0: number,
-        m0: number,
-        v1: number,
-        m1: number,
-        v2: number,
-        m2: number,
-      ) =>
-        `Video: ${v0} ≤720p (${m0} mnt) · ${v1} 721–2159px (${m1} mnt) · ${v2} ≥2160px (${m2} mnt)`,
+      storageChargeLine: (sizeLabel: string, ratePerGb: string) =>
+        `Total (${sizeLabel} × ${ratePerGb}/GB)`,
+      perItemNotRecorded: "Rincian lengkap tidak tercatat untuk penawaran ini.",
+      belowMinOrderNote: (minFormatted: string) => `Berlaku pembayaran minimum ${minFormatted}.`,
+      breakdown: {
+        mediaHeading: "Ringkasan media",
+        formatsHeading: "Format file",
+        resolutionsHeading: "Resolusi",
+        chargesHeading: "Perhitungan biaya",
+        storageRateLabel: "Tarif penyimpanan tetap",
+        storageRateValue: (ratePerGb: string) => `${ratePerGb}/GB`,
+        avgSizePerFile: (avgSize: string) => `rata-rata ${avgSize}/file`,
+        photoStorageLine: (sizeLabel: string, ratePerGb: string) =>
+          `Foto (${sizeLabel} × ${ratePerGb}/GB)`,
+        videoStorageLine: (sizeLabel: string, ratePerGb: string) =>
+          `Video (${sizeLabel} × ${ratePerGb}/GB)`,
+        roundingAdjustment: "Pembulatan total gabungan",
+        minOrderPayableLabel: "Dibayar saat checkout (min. order)",
+        excludedFilesNote: (count: number) =>
+          `${count.toLocaleString("id-ID")} file non-media/sistem diabaikan (Rp 0)`,
+        photoTiers: {
+          small: "≤ 4 MP (Web / Sosial)",
+          standard: "4–14 MP (Standar)",
+          high: "14–36 MP (Resolusi tinggi)",
+          ultra: "> 36 MP (Ultra tinggi)",
+        },
+        videoTiers: {
+          sd: "≤ 720p (HD)",
+          hd: "1080p–2K (Full HD)",
+          uhd: "4K+ (Ultra HD)",
+        },
+      },
       actionOpen: "Buka di Google Photos",
       actionPay: "Bayar",
       actionPaying: "Membuka pembayaran…",
@@ -383,73 +356,38 @@ export const id: Messages = {
       actionNothingToBill: "Tidak ada media tertagih",
       actionAttentionNeeded: "Perlu akses folder",
       actionBackingUp: "Sedang dicadangkan…",
+      actionBackingUpPercent: (percent: number) => `Mencadangkan · ${percent}%`,
+      actionFinishingBackup: "Menyelesaikan cadangan…",
+      uploadEtaLessThanMinute: "< 1 mnt tersisa",
+      uploadEtaMinutes: (minutes: number) => `~${minutes} mnt tersisa`,
+      uploadEtaHours: (hours: number) => `~${hours} jam tersisa`,
+      uploadEtaHoursMinutes: (hours: number, minutes: number) => `~${hours}j ${minutes}m tersisa`,
+      uploadFilesProgress: (completed: number, total: number) =>
+        `${completed.toLocaleString("id-ID")} / ${total.toLocaleString("id-ID")} file`,
+      uploadFinishingNote: (completed: number, total: number) =>
+        `${completed.toLocaleString("id-ID")} / ${total.toLocaleString("id-ID")} file terunggah · menyiapkan tautan album`,
+      uploadFinishingGenericNote: "Unggahan selesai · menyiapkan tautan album",
       paymentStartError: "Gagal memulai pembayaran — silakan coba lagi",
       paymentCancelledNote: "Pembayaran dibatalkan. Anda dapat mencoba lagi kapan saja.",
-      separateBackup: {
-        ghostAddHalf: "Tambah cadangan terpisah",
-        ghostAddCustom: "Tambah cadangan terpisah",
-        safetyNote:
-          "Tautan album dan hosting tetap aktif dengan jaminan minimal 6 bulan. Tambahkan cadangan terpisah untuk keamanan ekstra.",
-        ghostConfirming: "Mengonfirmasi pembayaran cadangan terpisah…",
-        ghostPaid: "Cadangan terpisah ditambahkan · Menunggu diproses",
-        actionActive: "Minta cadangan terpisah",
-        actionDownloadRequested: "Unduhan diminta",
-        actionDownloadReady: "Cadangan siap diunduh",
-        downloadExpiredNotice:
-          "Tautan unduhan cadangan terpisah Anda telah kedaluwarsa. Buka cadangan terpisah untuk melihat ketersediaan.",
-        cancelledNote:
-          "Pembayaran cadangan terpisah dibatalkan. Anda dapat mencoba lagi kapan saja.",
-        modalTitle: "Tambah cadangan terpisah",
-        modalTitleAdded: "Cadangan terpisah",
-        modalTitleCompleted: "Minta cadangan terpisah",
-        badgePaid: "Lunas · Sedang diarsipkan",
-        subtitle:
-          "Simpan salinan cadangan tambahan untuk setiap foto dan video di penyimpanan independen, terpisah dari album bersama Anda.",
-        loadingBreakdown: "Menghitung rincian cadangan terpisah…",
-        loadError: "Gagal memuat detail cadangan terpisah",
-        priceBreakdownLabel: "Rincian cadangan terpisah",
-        fixedFeeRow: "Biaya tetap",
-        bytesRow: "Biaya penyimpanan",
-        totalLabel: "Total cadangan terpisah",
-        guaranteeTitle: "Jaminan keamanan cadangan seumur hidup*",
-        guaranteeBody:
-          "Cadangan terpisah Anda dijaga keamanannya seumur hidup di penyimpanan independen.",
-        guaranteeDisclaimer:
-          "*Apabila terjadi force majeure — terutama yang berasal dari penyedia infrastruktur pihak ketiga yang saya gunakan — saya akan memberikan penjelasan yang jelas mengenai mengapa force majeure terjadi. Jika kehilangan terjadi di luar force majeure dan merupakan kesalahan saya, saya akan mengembalikan dana Anda sepenuhnya.",
-        payButton: (amount: string) => `Bayar ${amount}`,
-        payingButton: "Membuka pembayaran…",
-        payStartError: "Gagal memulai pembayaran cadangan terpisah — silakan coba lagi",
-        paidOn: (formatted: string) => `Lunas ${formatted}`,
-        downloadSectionHeading: "Unduh dari cadangan terpisah",
-        downloadArchivingWait:
-          "Arsip Anda sedang disiapkan di penyimpanan terpisah. Permintaan unduhan akan terbuka setelah pengarsipan selesai.",
-        downloadReadyTitle: "Arsip siap diunduh",
-        downloadReadyButton: "Unduh arsip",
-        downloadExpiresAt: (formatted: string) => `Tautan berlaku hingga ${formatted}`,
-        downloadOperatorNoteLabel: "Catatan operator:",
-        downloadPendingTitle: "Unduhan diminta",
-        downloadPendingBody:
-          "Permintaan Anda telah diterima dan kami sedang menyiapkan tautan unduhan arsip sementara Anda. Periksa kembali nanti.",
-        downloadRequestedOn: (formatted: string) => `Diminta ${formatted}`,
-        downloadLimitSummary: (max: number, days: number) =>
-          `Terbatas ${max} permintaan per ${days} hari`,
-        downloadExtraCreditNotice: (count: number) =>
-          `${count} kredit unduhan tambahan tersedia dari dukungan.`,
-        downloadRequestButton: "Minta unduhan",
-        downloadRequestingButton: "Meminta…",
-        downloadRequestError: "Gagal meminta unduhan cadangan terpisah — silakan coba lagi",
-        downloadRateLimitedTitle: "Batas unduhan tercapai",
-        downloadRateLimitedBody: (max: number, days: number, nextDate: string | null) =>
-          nextDate
-            ? `Anda telah menggunakan jatah ${max} unduhan per ${days} hari. Permintaan berikutnya tersedia setelah ${nextDate}.`
-            : `Anda telah menggunakan jatah ${max} unduhan per ${days} hari.`,
-        downloadHistoryHeading: "Riwayat permintaan unduhan",
-        downloadStatuses: {
-          requested: "Menunggu",
-          ready: "Siap",
-          expired: "Kedaluwarsa",
-          cancelled: "Dibatalkan",
-        },
+      dualBackupNote:
+        "Satu harga sudah mencakup album Google Photos dan salinan cadangan terpisah. Jika tautan album Anda suatu saat bermasalah, laporkan dan kami akan mengunggahnya ulang serta mengganti tautannya.",
+      separateBackupCompleted: "Cadangan terpisah selesai",
+      separateBackupCompletedAt: (dateLabel: string) =>
+        `Diarsipkan ${dateLabel} · siap untuk pemulihan tautan`,
+      separateBackupCompletedFallbackNote:
+        "Diarsipkan di penyimpanan terpisah · siap untuk pemulihan tautan",
+      brokenLink: {
+        triggerButton: "Laporkan tautan rusak",
+        reportedNotice:
+          "Tautan rusak dilaporkan — kami sedang memulihkan album Anda dari cadangan terpisah dan akan memperbarui tautannya di sini.",
+        dialogTitle: "Laporkan tautan rusak",
+        dialogDescription:
+          "Jika tautan album Google Photos Anda rusak atau tidak dapat dibuka, beri tahu kami. Kami akan mengunggah ulang album Anda dari cadangan terpisah dan memperbarui tautannya di sini.",
+        noteLabel: "Catatan (opsional)",
+        notePlaceholder: "Tambahkan catatan opsional",
+        submitButton: "Laporkan tautan rusak",
+        submittingButton: "Mengirim laporan…",
+        submitError: "Gagal melaporkan tautan rusak — silakan coba lagi",
       },
     },
   },
@@ -499,24 +437,19 @@ export const id: Messages = {
       colDeliverables: "Hasil cadangan",
       unsettledBadge: "belum lunas",
       gateBadge: "terkunci",
-      separateBackupPaidBadge: "cadangan terpisah lunas",
-      separateBackupCompletedBadge: "cadangan terpisah selesai",
-      separateBackupDownloadRequestedBadge: "unduhan diminta",
-      separateBackupDownloadReadyBadge: "unduhan siap",
-      pendingDownloadsHeading: (count: number) =>
-        `${count} permintaan unduhan cadangan terpisah menunggu`,
-      pendingDownloadsManage: "Proses",
-      pendingDownloadsBonusTag: "kredit tambahan",
+      archivedBadge: "diarsipkan",
+      brokenLinkReportedBadge: "tautan rusak dilaporkan",
+      brokenReportsHeading: (count: number) => `${count} laporan tautan Google Photos rusak`,
+      replaceLinkAction: "Ganti tautan",
+      dismissBrokenReportAction: "Abaikan",
+      markArchivedAction: "Tandai arsip",
+      unmarkArchivedAction: "Batal arsip",
       holdingDetail: (count: number, holdBound: string | null) =>
         `Melengkapi metadata file (${count})` +
         (holdBound ? ` · pindah ke tinjauan ${holdBound}` : ""),
       awaitingReviewDetail: (count: number) =>
         `Perlu tinjauan untuk ${count} entri sebelum penawaran terbit`,
       addGpShareLink: "+ Tambah tautan GP",
-      separateBackupArchiveAction: "Arsipkan cadangan terpisah",
-      separateBackupFulfillAction: "Kirim tautan unduhan",
-      separateBackupManageLinkAction: "Kelola tautan unduhan",
-      separateBackupManageAction: "Cadangan terpisah",
       billing: "Penagihan",
       empty: "Tidak ada tautan yang cocok dengan filter saat ini.",
       loadMore: "Muat tautan lainnya",
@@ -535,6 +468,10 @@ export const id: Messages = {
       ownedByImmutable: (name: string | null, email: string | null) =>
         `Dimiliki oleh ${name} (${email}) — kepemilikan tidak dapat diubah.`,
       addShareTitle: (title: string) => `Tambah tautan berbagi GP — ${title}`,
+      replaceShareTitle: (title: string) => `Ganti tautan Google Photos — ${title}`,
+      currentShareLabel: "Tautan Google Photos saat ini",
+      newGooglePhotosUrlLabel: "URL Google Photos baru (https://)",
+      brokenReportCustomerNote: (note: string) => `Laporan pelanggan: ${note}`,
       backsUpSource: "Mencadangkan sumber",
       googlePhotosUrlLabel: "URL Google Photos (https://)",
     },
@@ -560,36 +497,13 @@ export const id: Messages = {
       pinnedRateCard: "Terkunci",
       rateCardVersion: (version: number) => `daftar tarif v${version}`,
       forwardLookingBasis: " — dasar harga ke depan",
-      photosLine4: (prices: string) =>
-        `Foto (≤4MP / 4–14MP / 14–36MP / >36MP): ${prices} per item`,
-      photosLine3: (prices: string) =>
-        `Foto (≤12MP / 12–50MP / >50MP): ${prices} per item`,
-      bytesLine: (freeGb: number, b1: number, b2: number, b3: number, rates: string) =>
-        `Byte: ${freeGb} GB pertama gratis · batas ${b1}/${b2}/${b3} GB · tarif: ${rates} per GB`,
-      fixedFeeLine: (fee: string) => `Biaya tetap: ${fee}`,
-      videoLine: (rate: string, multipliers: string) => `Video: ${rate}/menit · ${multipliers}`,
-      videoCeilingDisabled: "Batas byte video: nonaktif",
-      videoCeilingValue: (ceiling: string) => `Batas byte video: ${ceiling}/GB per video`,
-      frozenPhotos4: (p0: number, p1: number, p2: number, p3: number) =>
-        `Foto: ${p0} ≤4MP · ${p1} 4–14MP · ${p2} 14–36MP · ${p3} >36MP`,
-      frozenPhotos3: (p0: number, p1: number, p2: number) =>
-        `Foto: ${p0} ≤12MP · ${p1} 12–50MP · ${p2} >50MP`,
-      frozenVideos: (
-        v0: number,
-        m0: number,
-        v1: number,
-        m1: number,
-        v2: number,
-        m2: number,
-      ) =>
-        `Video: ${v0} ≤720p (${m0} mnt) · ${v1} 721–2159px (${m1} mnt) · ${v2} ≥2160px (${m2} mnt)`,
-      videoCeilingBound: (count: number) => `${count} video terkena batas byte`,
-      bytesPerBracket: (brackets: string) => `Byte per tingkatan: ${brackets}`,
-      legacyBreakdownNote:
-        "Kuantitas item lama; detail pembulatan per video dan batas tidak tercatat.",
-      roundedVideoCharges: (charges: string) => `Biaya durasi video dibulatkan: ${charges}`,
-      afterCeilingVideoCharges: (charges: string) =>
-        `Biaya video setelah batas per file: ${charges}`,
+      perGbRateLine: (rate: string) => `Tarif: ${rate}/GB`,
+      minOrderDisabled: "Minimum pesanan: nonaktif",
+      minOrderValue: (amount: string) => `Minimum pesanan: ${amount}`,
+      frozenPhotos: (count: number, size: string) => `Foto: ${count} (${size})`,
+      frozenVideos: (count: number, size: string) => `Video: ${count} (${size})`,
+      frozenStorageTotal: (size: string, ratePerGb: string, charge: string) =>
+        `Total: ${size} × ${ratePerGb}/GB → ${charge}`,
       inspectionComplete: "Pemeriksaan selesai",
       continue: "Lanjutkan",
       inspect: "Periksa",
@@ -625,8 +539,7 @@ export const id: Messages = {
       googlePerMonthPaid: "bulanan, Google",
       googleMoSuffix: "/bln",
       vsOneTimePrice: (price: string) => ` vs harga layanan sekali bayar ${price}`,
-      breakevenMonths: (months: number) =>
-        `≈ ${months} bulan penyimpanan Google One, lalu gratis`,
+      breakevenMonths: (months: number) => `≈ ${months} bulan penyimpanan Google One, lalu gratis`,
       googleCostLabel:
         "Estimasi biaya penyimpanan Google One (bulanan) vs harga layanan sekali bayar — bukan bagian dari jumlah yang ditagihkan",
       excludedFromQuoteWarning: (count: number) =>
@@ -658,7 +571,8 @@ export const id: Messages = {
         "Media tertagih telah diukur — menunggu penawaran otomatis. Cron akan mencoba ulang sumber selesai; selesaikan pemeriksaan jika masih berjalan.",
       emptyNothingToBill: "Tidak ada yang ditagihkan — tidak ada media tertagih di sumber ini.",
       emptyNotInspected: "Pemeriksaan belum selesai — harga belum tersedia.",
-      emptySuperseded: "Tidak ada penawaran aktif — lihat riwayat di bawah untuk penawaran sebelumnya.",
+      emptySuperseded:
+        "Tidak ada penawaran aktif — lihat riwayat di bawah untuk penawaran sebelumnya.",
       emptyNone: "Belum ada penawaran aktif.",
       quotationUnavailable:
         "Status penawaran otomatis tidak tersedia dari worker ini. Penawaran dan pembayaran yang tercatat tetap tersedia.",
@@ -703,91 +617,26 @@ export const id: Messages = {
         nonNegativeIntError: (name: string) => `${name} harus berupa bilangan bulat non-negatif`,
         heading: "Daftar tarif",
         description:
-          "Harga satuan dalam IDR bulat. Mengubah akan membuat versi baru; versi lama tetap baca-saja dan penawaran mengunci versi yang digunakan.",
+          "Harga satuan tetap dalam IDR bulat. Mengubah akan membuat versi baru; versi lama tetap baca-saja dan penawaran mengunci versi yang digunakan.",
         versionToInspect: "Versi untuk diperiksa",
-        legacyCardNote:
-          "Catatan: Memeriksa daftar tarif 3-tingkat lama. Menyimpan akan membuat daftar tarif 4-tingkat baru (biaya tetap dan tingkatan penyimpanan dihapus).",
-        fieldBucket1Name: "Foto ≤4 MP",
-        fieldBucket2Name: "Foto 4–14 MP",
-        fieldBucket3Name: "Foto 14–36 MP",
-        fieldBucket4Name: "Foto >36 MP",
-        fieldVideoMinName: "Video per menit",
-        fieldCeilingName: "Batas byte video",
-        labelBucket1: "Foto ≤4 MP (Sosial / Web) (IDR)",
-        labelBucket2: "Foto 4–14 MP (Kamera Ponsel) (IDR)",
-        labelBucket3: "Foto 14–36 MP (Kamera Pro) (IDR)",
-        labelBucket4: "Foto >36 MP (Khusus / Medium Format) (IDR)",
-        labelVideoMin: "Video per menit (IDR)",
-        labelCeiling: "Batas video (IDR/GB, 0 = tanpa batas)",
-        multipliersNote: (multipliers: string) =>
-          `Pengali resolusi video ditetapkan oleh spesifikasi: ${multipliers}.`,
+        fieldPerGbName: "Harga per GB",
+        fieldMinOrderName: "Minimum pesanan",
+        labelPerGb: "Harga (IDR/GB)",
+        labelMinOrder: "Minimum pesanan (IDR, 0 = tanpa minimum)",
         saveNewVersion: "Simpan sebagai versi baru",
         versionHistory: "Riwayat versi (baca-saja)",
-        videoMinShort: "video/mnt",
-        ceilingShort: "batas/GB",
-        feeShort: "biaya",
-      },
-      separateBackup: {
-        dialogTitle: (title: string) => `Cadangan terpisah — ${title}`,
-        noActiveOrder:
-          "Belum ada pesanan cadangan terpisah yang lunas untuk sumber ini. Catat pembayaran di Penagihan terlebih dahulu.",
-        archivePendingHint:
-          "Tandai sudah diarsipkan setelah arsip terkompresi tersimpan di penyimpanan terpisah agar pelanggan dapat meminta unduhan.",
-        fulfillTtlInvalid: "Masa berlaku harus berupa bilangan bulat antara 1 hingga 30 hari",
-        sectionHeading: "Tambahan cadangan terpisah",
-        statusNotAdded: "Belum ditambahkan",
-        statusPaid: "Lunas (menunggu arsip)",
-        statusCompleted: "Diarsipkan",
-        pricingHalfDefault: "Bawaan setengah harga (50%)",
-        pricingRateCard: (version: number) => `Daftar tarif cadangan terpisah v${version}`,
-        recordManualPayment: "Catat pembayaran cadangan terpisah",
-        markCompleted: "Tandai sudah diarsipkan",
-        markingCompleted: "Menyimpan…",
-        manualDialogTitle: "Catat pembayaran cadangan terpisah",
-        manualAmountLabel: "Jumlah (IDR) — harus sama dengan harga cadangan terpisah",
-        manualPriceLabel: "Harga cadangan terpisah:",
-        manualNotePlaceholder: "Referensi transfer QRIS",
-        onlineSessions: "Pembayaran daring cadangan terpisah (SumoPod)",
-        unappliedWarning:
-          "Pembayaran daring cadangan terpisah selesai setelah pesanan berubah atau sudah lunas — tinjau dan rekonsiliasi.",
-        paidAt: (formatted: string) => `Lunas ${formatted}`,
-        completedAt: (formatted: string) => `Diarsipkan ${formatted}`,
-        downloadsHeading: "Permintaan unduhan & batas",
-        quotaSummary: (used: number, max: number, days: number, credits: number) =>
-          `${used}/${max} terpakai (${days}h bergulir) · ${credits} kredit tambahan`,
-        quotaNextReset: (formatted: string) => `Slot bergulir berikutnya: ${formatted}`,
-        grantCreditButton: "Beri +1 unduhan",
-        grantingCredit: "Memberikan…",
-        downloadStatuses: {
-          requested: "Menunggu",
-          ready: "Siap",
-          expired: "Kedaluwarsa",
-          cancelled: "Dibatalkan",
+        perGbShort: "per GB",
+        minOrderShort: "min pesanan",
+        landingSync: {
+          inSync: (version: number) => `Halaman utama (/) sinkron dengan v${version}.`,
+          outOfSyncTitle: "Halaman utama (/) tidak sinkron dengan daftar tarif ini",
+          outOfSyncBody: (version: number) =>
+            `Halaman utama (/) yang di-prerender menampilkan tarif statis yang berbeda dari D1 v${version}. Perbarui PUBLISHED_RATE_CARD di src/billing/published-card.ts lalu deploy ulang (pnpm run deploy).`,
+          diffLine: (label: string, landingVal: string, adminVal: string) =>
+            `${label}: halaman utama ${landingVal} → D1 ${adminVal}`,
+          copySnippet: "Salin PUBLISHED_RATE_CARD",
+          copiedSnippet: "Tersalin",
         },
-        fulfillUrlLabel: "URL unduhan sementara (https://)",
-        fulfillTtlLabel: "Berlaku selama (hari, 1–30)",
-        fulfillNoteLabel: "Catatan operator (opsional)",
-        fulfillNotePlaceholder: "mis. Kata sandi arsip atau info file",
-        fulfillButton: "Kirim tautan unduhan",
-        fulfillingButton: "Menyimpan…",
-        updateLinkButton: "Perbarui tautan",
-        cancelRequestButton: "Batalkan permintaan",
-        revokeLinkButton: "Cabut tautan",
-        customerNotePrefix: "Catatan pelanggan:",
-        operatorNotePrefix: "Catatan operator:",
-        expiresAtLabel: (formatted: string) => `Kedaluwarsa ${formatted}`,
-        downloadCountLabel: (count: number, lastFormatted: string | null) =>
-          `${count} kali diunduh` + (lastFormatted ? ` · terakhir ${lastFormatted}` : ""),
-        usedBonusCreditBadge: "kredit bonus",
-        noDownloadRequests: "Belum ada permintaan unduhan.",
-      },
-      separateBackupRateCard: {
-        heading: "Daftar tarif cadangan terpisah",
-        description:
-          "Harga satuan khusus opsional untuk tambahan cadangan terpisah. Jika belum diatur, cadangan terpisah otomatis dihitung setengah harga (50%) dari penawaran album yang telah dibayar.",
-        defaultHalfNotice:
-          "Belum ada daftar tarif cadangan terpisah khusus — saat ini otomatis menggunakan setengah harga (50%) dari penawaran album yang dibayar. Nilai di bawah diisi otomatis 50% dari daftar tarif utama jika ingin Anda sesuaikan.",
-        saveNewVersion: "Simpan daftar tarif cadangan terpisah",
       },
     },
   },

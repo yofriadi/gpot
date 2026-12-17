@@ -72,12 +72,12 @@ export const en = {
         {
           n: "2",
           title: "Get an upfront quote",
-          body: "The system inspects every photo and video, metering accurately by resolution and minutes.",
+          body: "The system inspects every photo and video, metering accurately by total file size.",
         },
         {
           n: "3",
-          title: "Pay once, share forever",
-          body: "Once settled, you get your album link. A permanent gallery that never counts against your storage and keep forever.",
+          title: "Pay once, share without expiry",
+          body: "Once settled, you get your album link. A gallery that never counts against your storage and never expires — if the album ever disappears, we re-upload it from our separate backup and give you a new link.",
         },
       ],
     },
@@ -85,110 +85,57 @@ export const en = {
       eyebrow: "Metered economics",
       title: "Storage problem is solved",
       subtitle:
-        "No subscription, no seat, no monthly minimum. You pay for the files you actually deliver.",
-      photosHeading: "Photos",
-      photoNotes: {
-        bucket1: "Social & web",
-        bucket2: "Phone camera",
-        bucket3: "Mirrorless / DSLR",
-        bucket4: "Medium format",
+        "No subscriptions, no tiers, no hidden fees. One flat rate per GB for all photos and videos.",
+      flatRate: {
+        label: "Photos & Videos",
+        unit: "per GB",
+        shootExample: (minFormatted: string, maxFormatted: string) =>
+          `Typical 10–30 GB shoot: ${minFormatted} – ${maxFormatted} once`,
+        highlightsWithMin: (minFormatted: string) =>
+          [
+            `Minimum ${minFormatted} per album`,
+            "No per-file or megapixel fees",
+            "4K video up to 10 GB/file",
+          ] as readonly [string, string, string],
+        highlightsNoMin: [
+          "No minimum payment",
+          "No per-file or megapixel fees",
+          "4K video up to 10 GB/file",
+        ] as readonly [string, string, string],
       },
-      videoHeading: "Video, per billable minute",
-      videoNote: "per minute",
-      videoCapNote: (capFormatted: string) =>
-        `A per-video cap of ${capFormatted}/GB keeps long low-bitrate clips (WhatsApp forwards, screen recordings) from billing more than the bytes they occupy. Individual video files can be up to 10 GB each.`,
-      vsHeading: "Versus monthly gallery platforms",
-      vsBadge: "Pay once vs. recurring rent",
+      vsHeading: "Pay once vs. monthly rent",
       vsIntro:
-        "Traditional platforms like fotoShare Cloud, Pixieset, or Pic-Time charge a continuous monthly subscription to keep past client galleries online. For wedding and sports shoots containing thousands of high-res photos and 4K video clips, ongoing subscriptions and storage tier penalties add up fast — stop paying rent, and past links expire or get deleted.",
-      labels: {
-        model: "Model",
-        offSeasonBill: "Off-season bill",
-        albumRetention: "Album retention",
-        video4k: "4K Video",
-        clientQuota: "Client quota",
-        typicalShoot: "Typical shoot",
-        typicalShootSub: "Wedding / Sports (1k–3k)",
-        visitSite: (name: string) => `Visit ${name}`,
+        "Compare one-time delivery with monthly gallery tools like Pixieset, Pic-Time, fotoShare, or cloud folders.",
+      rowLabels: {
+        offSeason: "Off-season",
+        retention: "Link lifespan",
+        video: "4K video",
+        quota: "Client storage",
       },
-      platforms: [
-        {
-          name: "fotoShare Cloud",
-          url: "https://fotoshare.co/",
-          category: "dslrBooth & LumaBooth cloud",
-          badge: "Photo booth SaaS",
-          isHero: false,
-          pricingPrimary: "Rp 325.000 – Rp 650.000",
-          pricingSecondary: "per month",
-          billingModel: "Monthly SaaS subscription",
-          offSeasonCost: "Min. Rp 325.000 / month",
-          retention: "3 months (free tier)",
-          retentionNote: "Deleted unless subscribed",
-          videoSupport: "Business tier (Rp 650.000/mo)",
-          clientStorageQuota: "Separate web microsite",
-          typicalShoot: "Requires active sub",
-          typicalShootNote: "Billed monthly regardless of shoots",
-          summary:
-            "Standard for photo booths. Pausing your subscription removes past event galleries or limits guest access.",
+      gpotCard: {
+        name: "gpot",
+        badge: "Pay per shoot",
+        price: (fromFormatted: string) => `From ${fromFormatted}`,
+        priceSub: "one-time per album",
+        values: {
+          offSeason: "Rp 0 / month",
+          retention: "Never expires, restorable from backup",
+          video: "Native streaming included",
+          quota: "0 bytes used",
         },
-        {
-          name: "Pixieset / Pic-Time",
-          url: "https://pixieset.com/",
-          category: "Wedding & portrait galleries",
-          badge: "Studio SaaS",
-          isHero: false,
-          pricingPrimary: "Rp 260.000 – Rp 650.000+",
-          pricingSecondary: "per month",
-          billingModel: "Monthly SaaS subscription",
-          offSeasonCost: "Min. Rp 260.000 / month",
-          retention: "Locked if subscription ends",
-          retentionNote: "Capped by storage tiers",
-          videoSupport: "Paid add-on (~Rp 80.000/hr/mo)",
-          clientStorageQuota: "Hosted client portal",
-          typicalShoot: "Requires active sub",
-          typicalShootNote: "Tier upgrades for 4K video archive",
-          summary:
-            "Client gallery standards, but costs increase as your past photo archive accumulates over the years.",
+      },
+      monthlyCard: {
+        name: "Monthly platforms",
+        subtitle: "Pixieset, Pic-Time, fotoShare, Drive",
+        price: "Rp 160.000 – Rp 650.000+",
+        priceSub: "every month",
+        values: {
+          offSeason: "Still billed monthly",
+          retention: "Locked or deleted if you stop",
+          video: "Paid add-on or download-only",
+          quota: "Eats quota or requires ZIPs",
         },
-        {
-          name: "Google Drive / Dropbox",
-          url: undefined,
-          category: "Generic cloud folders",
-          badge: "Storage rent",
-          isHero: false,
-          pricingPrimary: "Rp 160.000 – Rp 325.000",
-          pricingSecondary: "per month (storage rent)",
-          billingModel: "Monthly storage rent",
-          offSeasonCost: "Rp 160.000 – Rp 325.000 / month",
-          retention: "While storage is rented",
-          retentionNote: "Raw download links expire",
-          videoSupport: "Download required to play",
-          clientStorageQuota: "Eats client quota or raw ZIP",
-          typicalShoot: "Consumes 30–100 GB quota",
-          typicalShootNote: "Client must clear personal space",
-          summary:
-            "Folder of raw files without gallery browsing. Consumes recipient Google/Dropbox storage.",
-        },
-        {
-          name: "gpot",
-          url: undefined,
-          category: "Google Photos shared delivery",
-          badge: "Pay per shoot",
-          isHero: true,
-          pricingPrimary: "From ~Rp 25.000",
-          pricingSecondary: "one-time per shoot",
-          billingModel: "Metered pay-as-you-go",
-          offSeasonCost: "Rp 0 / month",
-          retention: "Permanent forever",
-          retentionNote: "Never deleted, zero upkeep",
-          videoSupport: "4K native streaming included",
-          clientStorageQuota: "0 bytes (free for client)",
-          typicalShoot: "~Rp 50.000 – Rp 150.000",
-          typicalShootNote: "1k–3k wedding/sports + 4K video",
-          summary:
-            "Albums live in Google Photos so guests can easily find themselves. You only pay when you deliver.",
-        },
-      ],
+      },
     },
     clientSide: {
       eyebrow: "Your client's side",
@@ -227,7 +174,7 @@ export const en = {
         },
         {
           title: "Staging deleted after delivery",
-          body: "Once the album link is confirmed working, the temporary working copy used during the transfer is removed. If you add the separate backup option, only the compressed archive in separate storage is kept.",
+          body: "Once the album link is confirmed working and archived, the temporary working copy used during the transfer is removed. Only your shared album and its separate backup copy for recovery are kept.",
         },
         {
           title: "Shoots treated as confidential",
@@ -236,16 +183,17 @@ export const en = {
       ],
     },
     oneMoreThing: {
-      eyebrow: "Added value",
-      title: "Add a separate compressed backup — at half the price.",
-      body: "On top of your shared photos gallery, you can add a separate compressed archive of every supported photo and video in independent storage for half the price — backed by a lifetime safety guarantee.",
+      eyebrow: "Included in every shoot",
+      title: "Backup of your backup — included in every shoot.",
+      body: "Every shoot is delivered as a shared album link, and we keep a separate backup copy of that delivered album — not of your Drive folder — at no extra cost. If your link ever stops working, report it and we will re-upload your album from the separate backup and replace the link with a new one — as long as the method still works.",
       highlights: [
-        "Add separate backup at half the price",
-        "Compressed archive in separate storage",
-        "Lifetime safety guarantee*",
-      ] as readonly [string, string, string],
+        "One price, no add-on fees",
+        "Separate backup included",
+        "Re-backup if link breaks",
+        "Separate backup + free re-upload*",
+      ] as readonly [string, string, string, string],
       footnote:
-        "*In the event of force majeure (primarily from the infrastructure provider we rely on), we will provide a full explanation of what happened. If a loss occurs due to our fault outside force majeure, we will refund your payment.",
+        "*In the event of force majeure (primarily from the infrastructure provider we rely on), we will provide a full explanation of what happened. If a loss occurs due to our fault, we will refund your payment.",
     },
     faq: {
       eyebrow: "Before you ask",
@@ -257,11 +205,11 @@ export const en = {
         },
         {
           q: "Which files can you take?",
-          a: "Photos (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) and camera RAWs (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) up to 200 MB or 200 MP, plus videos (.mp4, .mov) up to 4K and 10 GB per video file. System and non-media files in your Drive folder (such as .DS_Store, Thumbs.db, documents, shortcuts, or ZIP archives) are automatically ignored and never billed. Shared albums hold up to 20,000 items. Photos are priced by megapixels and videos by billable minute, so a 4K clip is charged at the 4K rate rather than by file size.",
+          a: "Photos (.jpg, .jpeg, .png, .heic, .heif, .webp, .gif, .avif, .tiff) and camera RAWs (.dng, .arw, .cr2, .cr3, .nef, .raf, .orf, .pef) up to 200 MB or 200 MP, plus videos (.mp4, .mov) up to 4K and 10 GB per video file. System and non-media files in your Drive folder (such as .DS_Store, Thumbs.db, documents, shortcuts, or ZIP archives) are automatically ignored and never billed. Shared albums hold up to 20,000 items. Both photos and videos share one flat rate per total GB — no per-file fees, megapixel tiers, or duration charges.",
         },
         {
           q: "How long does a shoot take?",
-          a: "It depends on the size of the folder, so you get a delivery date with the quote rather than a promise made on this page. You are messaged the moment the album link is ready, and the link never expires.",
+          a: "It depends on the size of the folder, so rather than promising a fixed timeline on this page we let you know as soon as the album link is ready. The link never expires — if the album ever disappears, report it and we re-upload it from our separate backup and give you a new link.",
         },
         {
           q: "Who looks at my clients' photos?",
@@ -269,24 +217,26 @@ export const en = {
         },
         {
           q: "How do I pay?",
-          a: "QRIS or bank transfer, after you accept the quote. The quote is fixed for that folder: adding files later means a new quote for the addition, never a revised bill for work already delivered.",
-        },
-        {
-          q: "How does gpot compare to platforms like fotoShare Cloud or Pixieset?",
-          a: "Traditional gallery platforms charge Rp 260.000 to Rp 650.000 every month (Rp 3.100.000 – Rp 7.800.000/year) as an ongoing subscription; if you stop paying, past client albums are deleted or locked. With gpot, there are zero monthly fees. You pay a one-time fee per shoot (often under Rp 50.000), and the Google Photos album stays live forever without taking any storage from your client.",
+          a: "QRIS, or another method shown at checkout, after you accept the quote. A quote stays fixed for the folder contents it covered; adding files later means a fresh quote for the folder — never a revised bill for work already delivered.",
         },
       ],
+      comparisonItem: {
+        q: "How does gpot compare to platforms like fotoShare Cloud or Pixieset?",
+        a: (typicalUnderFormatted: string) =>
+          `Traditional gallery platforms charge Rp 260.000 to Rp 650.000 every month (Rp 3.100.000 – Rp 7.800.000/year) as an ongoing subscription; if you stop paying, past client albums are deleted or locked. With gpot, there are zero monthly fees. You pay a one-time fee per shoot (often under ${typicalUnderFormatted}), and the Google Photos album never expires — and if it ever disappears, we re-upload it from our separate backup and give you a new link — without taking any storage from your client.`,
+      },
     },
     closing: {
       title: "Deliver the next shoot without a subscription",
       subtitle:
         "Sign in to send a folder, or look at a finished album first and decide from there.",
-      cta: "Explore a sample album",
     },
     footer: {
       badge: "One-time pricing, no subscription",
       rateCard: "Rate card",
       privacy: "Privacy & confidentiality",
+      privacyPolicy: "Privacy Policy",
+      termsOfService: "Terms of Service",
       faq: "FAQ",
       copyright: (year: number) => `© ${year} gpot. All rights reserved.`,
       trademark:
@@ -301,6 +251,12 @@ export const en = {
       "New here? An account is created automatically the first time you sign in with Google.",
     cancelledError: "Google sign-in was cancelled. Try again whenever you're ready.",
     failedError: "Unable to sign in with Google. Please try again.",
+    legal: {
+      lead: "By continuing, you agree to our",
+      terms: "Terms of Service",
+      and: "and",
+      privacy: "Privacy Policy",
+    },
   },
   portal: {
     pageTitle: "Your Shared Album",
@@ -322,6 +278,8 @@ export const en = {
       issue_pending: "Finalizing quote…",
       attention_needed: "Folder check paused",
     },
+    listBackingUpPercent: (percent: number) => `Backing up · ${percent}%`,
+    separateBackupCompletedIconLabel: "Separate backup completed",
     empty: {
       message: "No albums yet. Back up your first folder to get started.",
       seeExample: "See an example",
@@ -329,8 +287,7 @@ export const en = {
       dialogLine1: "This opens an example album in Google Photos.",
       dialogLine2:
         "If you join it with your Google account, your account name and profile photo will be visible to all people in the joined album.",
-      dialogLine3:
-        "If you dont want, open it without logged in Google account or in Incognito.",
+      dialogLine3: "If you dont want, open it without logged in Google account or in Incognito.",
       confirmExample: "Open example",
     },
     submit: {
@@ -349,23 +306,41 @@ export const en = {
     },
     detail: {
       priceBreakdown: "Price breakdown",
-      notQuotedNothingToBill:
-        "Folder scan complete — no billable photos or videos were found yet.",
+      notQuotedNothingToBill: "Folder scan complete — no billable photos or videos were found yet.",
       notQuotedAttentionNeeded:
         "We could not finish checking this folder. Please make sure the Google Drive folder is shared with view access, or contact support.",
-      bytesPerBracket: (brackets: string) => `Bytes per bracket: ${brackets}`,
-      perItemNotRecorded: "Per-item charges were not recorded for this quote.",
-      legacyPhotosLine: (p0: number, p1: number, p2: number) =>
-        `Photos: ${p0} ≤12MP · ${p1} 12–50MP · ${p2} >50MP`,
-      legacyVideosLine: (
-        v0: number,
-        m0: number,
-        v1: number,
-        m1: number,
-        v2: number,
-        m2: number,
-      ) =>
-        `Videos: ${v0} ≤720p (${m0} min) · ${v1} 721–2159px (${m1} min) · ${v2} ≥2160px (${m2} min)`,
+      storageChargeLine: (sizeLabel: string, ratePerGb: string) =>
+        `Total (${sizeLabel} × ${ratePerGb}/GB)`,
+      perItemNotRecorded: "Detailed breakdown was not recorded for this quote.",
+      belowMinOrderNote: (minFormatted: string) => `Minimum payment of ${minFormatted} applies.`,
+      breakdown: {
+        mediaHeading: "Media summary",
+        formatsHeading: "File formats",
+        resolutionsHeading: "Resolution",
+        chargesHeading: "Charge calculation",
+        storageRateLabel: "Flat storage rate",
+        storageRateValue: (ratePerGb: string) => `${ratePerGb}/GB`,
+        avgSizePerFile: (avgSize: string) => `avg ${avgSize}/file`,
+        photoStorageLine: (sizeLabel: string, ratePerGb: string) =>
+          `Photos (${sizeLabel} × ${ratePerGb}/GB)`,
+        videoStorageLine: (sizeLabel: string, ratePerGb: string) =>
+          `Videos (${sizeLabel} × ${ratePerGb}/GB)`,
+        roundingAdjustment: "Combined-total rounding",
+        minOrderPayableLabel: "Payable at checkout (min. order)",
+        excludedFilesNote: (count: number) =>
+          `${count.toLocaleString("en-US")} ${count === 1 ? "non-media/system file" : "non-media/system files"} ignored (Rp 0)`,
+        photoTiers: {
+          small: "≤ 4 MP (Web / Social)",
+          standard: "4–14 MP (Standard)",
+          high: "14–36 MP (High-res)",
+          ultra: "> 36 MP (Ultra-high)",
+        },
+        videoTiers: {
+          sd: "≤ 720p (HD)",
+          hd: "1080p–2K (Full HD)",
+          uhd: "4K+ (Ultra HD)",
+        },
+      },
       actionOpen: "Open in Google Photos",
       actionPay: "Pay",
       actionPaying: "Opening payment…",
@@ -380,73 +355,37 @@ export const en = {
       actionNothingToBill: "No billable media",
       actionAttentionNeeded: "Folder access needed",
       actionBackingUp: "Backing up…",
+      actionBackingUpPercent: (percent: number) => `Backing up · ${percent}%`,
+      actionFinishingBackup: "Finishing backup…",
+      uploadEtaLessThanMinute: "< 1 min left",
+      uploadEtaMinutes: (minutes: number) => `~${minutes} min left`,
+      uploadEtaHours: (hours: number) => `~${hours}h left`,
+      uploadEtaHoursMinutes: (hours: number, minutes: number) => `~${hours}h ${minutes}m left`,
+      uploadFilesProgress: (completed: number, total: number) =>
+        `${completed.toLocaleString("en-US")} / ${total.toLocaleString("en-US")} files`,
+      uploadFinishingNote: (completed: number, total: number) =>
+        `${completed.toLocaleString("en-US")} / ${total.toLocaleString("en-US")} files uploaded · preparing album link`,
+      uploadFinishingGenericNote: "Upload complete · preparing album link",
       paymentStartError: "Could not start payment — please try again",
       paymentCancelledNote: "Payment was cancelled. You can try again whenever you're ready.",
-      separateBackup: {
-        ghostAddHalf: "Add separate backup",
-        ghostAddCustom: "Add separate backup",
-        safetyNote:
-          "Your album link and hosting stay active for a guaranteed minimum of 6 months. Add a separate backup for extra safety.",
-        ghostConfirming: "Confirming separate backup payment…",
-        ghostPaid: "Separate backup added · Waiting to be processed",
-        actionActive: "Request separate backup",
-        actionDownloadRequested: "Download requested",
-        actionDownloadReady: "Backup ready to download",
-        downloadExpiredNotice:
-          "Your separate backup download link has expired. Open your separate backup to check availability.",
-        cancelledNote:
-          "Separate backup payment was cancelled. You can try again whenever you're ready.",
-        modalTitle: "Add separate backup",
-        modalTitleAdded: "Separate backup",
-        modalTitleCompleted: "Request separate backup",
-        badgePaid: "Paid · Archiving",
-        subtitle:
-          "Keep an extra backup copy of every photo and video in independent storage, separate from your shared album.",
-        loadingBreakdown: "Calculating separate backup breakdown…",
-        loadError: "Could not load separate backup details",
-        priceBreakdownLabel: "Separate backup breakdown",
-        fixedFeeRow: "Fixed job fee",
-        bytesRow: "Storage bytes",
-        totalLabel: "Separate backup total",
-        guaranteeTitle: "Lifetime backup safety guarantee*",
-        guaranteeBody:
-          "Your separate backup is safely preserved for a lifetime in independent storage.",
-        guaranteeDisclaimer:
-          "*In the event of force majeure — mostly originating from the third-party infrastructure provider I rely on — I will provide a clear explanation of why the force majeure happened. If a loss occurs outside force majeure and it is my fault, I will refund your payment in full.",
-        payButton: (amount: string) => `Pay ${amount}`,
-        payingButton: "Opening payment…",
-        payStartError: "Could not start separate backup payment — please try again",
-        paidOn: (formatted: string) => `Paid ${formatted}`,
-        downloadSectionHeading: "Download from separate backup",
-        downloadArchivingWait:
-          "Your archive is being prepared in separate storage. Download requests will unlock once archiving completes.",
-        downloadReadyTitle: "Archive ready to download",
-        downloadReadyButton: "Download archive",
-        downloadExpiresAt: (formatted: string) => `Link expires ${formatted}`,
-        downloadOperatorNoteLabel: "Note from operator:",
-        downloadPendingTitle: "Download requested",
-        downloadPendingBody:
-          "We received your request and are preparing your temporary archive download link. Check back here shortly.",
-        downloadRequestedOn: (formatted: string) => `Requested ${formatted}`,
-        downloadLimitSummary: (max: number, days: number) =>
-          `Limited to ${max} ${max === 1 ? "request" : "requests"} per ${days} days`,
-        downloadExtraCreditNotice: (count: number) =>
-          `${count} extra download ${count === 1 ? "credit" : "credits"} available from support.`,
-        downloadRequestButton: "Request download",
-        downloadRequestingButton: "Requesting…",
-        downloadRequestError: "Could not request separate backup download — please try again",
-        downloadRateLimitedTitle: "Download limit reached",
-        downloadRateLimitedBody: (max: number, days: number, nextDate: string | null) =>
-          nextDate
-            ? `You've used your allowance of ${max} ${max === 1 ? "download" : "downloads"} per ${days} days. Next request available after ${nextDate}.`
-            : `You've used your allowance of ${max} ${max === 1 ? "download" : "downloads"} per ${days} days.`,
-        downloadHistoryHeading: "Recent download requests",
-        downloadStatuses: {
-          requested: "Pending",
-          ready: "Ready",
-          expired: "Expired",
-          cancelled: "Cancelled",
-        },
+      dualBackupNote:
+        "One price covers both your Google Photos album and a separate backup copy. If your album link ever stops working, report it and we'll re-upload it and replace the link.",
+      separateBackupCompleted: "Separate backup completed",
+      separateBackupCompletedAt: (dateLabel: string) =>
+        `Archived ${dateLabel} · ready for link recovery`,
+      separateBackupCompletedFallbackNote: "Archived in separate storage · ready for link recovery",
+      brokenLink: {
+        triggerButton: "Report broken link",
+        reportedNotice:
+          "Broken link reported — we're restoring your album from our separate backup and will update the link here.",
+        dialogTitle: "Report broken link",
+        dialogDescription:
+          "If your Google Photos album link is broken or unavailable, let us know. We'll re-upload your album from our separate backup and update the link here.",
+        noteLabel: "Note (optional)",
+        notePlaceholder: "Add optional note",
+        submitButton: "Report broken link",
+        submittingButton: "Sending report…",
+        submitError: "Could not report broken link — please try again",
       },
     },
   },
@@ -496,24 +435,20 @@ export const en = {
       colDeliverables: "Deliverables",
       unsettledBadge: "unsettled",
       gateBadge: "gate",
-      separateBackupPaidBadge: "separate backup paid",
-      separateBackupCompletedBadge: "separate backup done",
-      separateBackupDownloadRequestedBadge: "download requested",
-      separateBackupDownloadReadyBadge: "download ready",
-      pendingDownloadsHeading: (count: number) =>
-        `${count} pending separate backup ${count === 1 ? "download request" : "download requests"}`,
-      pendingDownloadsManage: "Fulfill",
-      pendingDownloadsBonusTag: "extra credit",
+      archivedBadge: "archived",
+      brokenLinkReportedBadge: "broken link reported",
+      brokenReportsHeading: (count: number) =>
+        `${count} broken Google Photos ${count === 1 ? "link report" : "link reports"}`,
+      replaceLinkAction: "Replace link",
+      dismissBrokenReportAction: "Dismiss",
+      markArchivedAction: "Mark archived",
+      unmarkArchivedAction: "Unmark archived",
       holdingDetail: (count: number, holdBound: string | null) =>
         `Resolving file metadata (${count})` +
         (holdBound ? ` · escalates to review ${holdBound}` : ""),
       awaitingReviewDetail: (count: number) =>
         `Review required for ${count} ${count === 1 ? "entry" : "entries"} before quoting`,
       addGpShareLink: "+ Add GP share link",
-      separateBackupArchiveAction: "Archive separate backup",
-      separateBackupFulfillAction: "Fulfill download",
-      separateBackupManageLinkAction: "Manage download link",
-      separateBackupManageAction: "Separate backup",
       billing: "Billing",
       empty: "No links match the current filters.",
       loadMore: "Load more links",
@@ -532,6 +467,10 @@ export const en = {
       ownedByImmutable: (name: string | null, email: string | null) =>
         `Owned by ${name} (${email}) — ownership cannot be changed.`,
       addShareTitle: (title: string) => `Add GP share link — ${title}`,
+      replaceShareTitle: (title: string) => `Replace Google Photos link — ${title}`,
+      currentShareLabel: "Current Google Photos link",
+      newGooglePhotosUrlLabel: "New Google Photos URL (https://)",
+      brokenReportCustomerNote: (note: string) => `Customer report: ${note}`,
       backsUpSource: "Backs up source",
       googlePhotosUrlLabel: "Google Photos URL (https://)",
     },
@@ -557,36 +496,13 @@ export const en = {
       pinnedRateCard: "Pinned",
       rateCardVersion: (version: number) => `rate card v${version}`,
       forwardLookingBasis: " — forward-looking price basis",
-      photosLine4: (prices: string) =>
-        `Photos (≤4MP / 4–14MP / 14–36MP / >36MP): ${prices} each`,
-      photosLine3: (prices: string) =>
-        `Photos (≤12MP / 12–50MP / >50MP): ${prices} each`,
-      bytesLine: (freeGb: number, b1: number, b2: number, b3: number, rates: string) =>
-        `Bytes: first ${freeGb} GB free · bounds ${b1}/${b2}/${b3} GB · rates: ${rates} per GB`,
-      fixedFeeLine: (fee: string) => `Fixed fee: ${fee}`,
-      videoLine: (rate: string, multipliers: string) => `Video: ${rate}/minute · ${multipliers}`,
-      videoCeilingDisabled: "Video byte ceiling: disabled",
-      videoCeilingValue: (ceiling: string) => `Video byte ceiling: ${ceiling}/GB per video`,
-      frozenPhotos4: (p0: number, p1: number, p2: number, p3: number) =>
-        `Photos: ${p0} ≤4MP · ${p1} 4–14MP · ${p2} 14–36MP · ${p3} >36MP`,
-      frozenPhotos3: (p0: number, p1: number, p2: number) =>
-        `Photos: ${p0} ≤12MP · ${p1} 12–50MP · ${p2} >50MP`,
-      frozenVideos: (
-        v0: number,
-        m0: number,
-        v1: number,
-        m1: number,
-        v2: number,
-        m2: number,
-      ) =>
-        `Videos: ${v0} ≤720p (${m0} min) · ${v1} 721–2159px (${m1} min) · ${v2} ≥2160px (${m2} min)`,
-      videoCeilingBound: (count: number) => `${count} video(s) byte-ceiling bound`,
-      bytesPerBracket: (brackets: string) => `Bytes per bracket: ${brackets}`,
-      legacyBreakdownNote:
-        "Legacy item quantities; per-video rounding and ceiling detail was not recorded.",
-      roundedVideoCharges: (charges: string) => `Rounded video duration charges: ${charges}`,
-      afterCeilingVideoCharges: (charges: string) =>
-        `Video charges after per-file ceilings: ${charges}`,
+      perGbRateLine: (rate: string) => `Rate: ${rate}/GB`,
+      minOrderDisabled: "Minimum order: disabled",
+      minOrderValue: (amount: string) => `Minimum order: ${amount}`,
+      frozenPhotos: (count: number, size: string) => `Photos: ${count} (${size})`,
+      frozenVideos: (count: number, size: string) => `Videos: ${count} (${size})`,
+      frozenStorageTotal: (size: string, ratePerGb: string, charge: string) =>
+        `Total: ${size} × ${ratePerGb}/GB → ${charge}`,
       inspectionComplete: "Inspection complete",
       continue: "Continue",
       inspect: "Inspect",
@@ -622,8 +538,7 @@ export const en = {
       googlePerMonthPaid: "monthly, Google",
       googleMoSuffix: "/mo",
       vsOneTimePrice: (price: string) => ` vs one-time service price ${price}`,
-      breakevenMonths: (months: number) =>
-        `≈ ${months} months of Google One storage, then free`,
+      breakevenMonths: (months: number) => `≈ ${months} months of Google One storage, then free`,
       googleCostLabel:
         "Estimated Google One storage cost (monthly) vs one-time service price — not part of the charged amount",
       excludedFromQuoteWarning: (count: number) =>
@@ -700,92 +615,26 @@ export const en = {
         nonNegativeIntError: (name: string) => `${name} must be a non-negative integer`,
         heading: "Rate card",
         description:
-          "Unit prices in whole IDR. Editing creates a new version; previous versions stay read-only and quotes pin the version used.",
+          "Flat unit prices in whole IDR. Editing creates a new version; previous versions stay read-only and quotes pin the version used.",
         versionToInspect: "Version to inspect",
-        legacyCardNote:
-          "Note: Inspecting a legacy 3-tier card. Saving creates a clean-room 4-tier card (fixed fees and storage brackets are eliminated).",
-        fieldBucket1Name: "Photos ≤4 MP",
-        fieldBucket2Name: "Photos 4–14 MP",
-        fieldBucket3Name: "Photos 14–36 MP",
-        fieldBucket4Name: "Photos >36 MP",
-        fieldVideoMinName: "Video per minute",
-        fieldCeilingName: "Video byte ceiling",
-        labelBucket1: "Photos ≤4 MP (Social / Web) (IDR)",
-        labelBucket2: "Photos 4–14 MP (Phone Camera) (IDR)",
-        labelBucket3: "Photos 14–36 MP (Pro Camera) (IDR)",
-        labelBucket4: "Photos >36 MP (Extreme Specialized) (IDR)",
-        labelVideoMin: "Video per minute (IDR)",
-        labelCeiling: "Video ceiling (IDR/GB, 0 = uncapped)",
-        multipliersNote: (multipliers: string) =>
-          `Video resolution multipliers are fixed by spec: ${multipliers}.`,
+        fieldPerGbName: "Price per GB",
+        fieldMinOrderName: "Minimum order",
+        labelPerGb: "Price (IDR/GB)",
+        labelMinOrder: "Minimum order (IDR, 0 = none)",
         saveNewVersion: "Save as new version",
         versionHistory: "Version history (read-only)",
-        videoMinShort: "video/min",
-        ceilingShort: "ceiling/GB",
-        feeShort: "fee",
-      },
-      separateBackup: {
-        dialogTitle: (title: string) => `Separate backup — ${title}`,
-        noActiveOrder:
-          "No paid separate backup order exists for this source yet. Record payment in Billing first.",
-        archivePendingHint:
-          "Mark as archived once the compressed archive is stored in separate storage to unlock customer download requests.",
-        fulfillTtlInvalid: "Expires in days must be a whole number between 1 and 30",
-        sectionHeading: "Separate backup add-on",
-        statusNotAdded: "Not added yet",
-        statusPaid: "Paid (pending archive)",
-        statusCompleted: "Archived",
-        pricingHalfDefault: "Default half price (50%)",
-        pricingRateCard: (version: number) => `Separate backup rate card v${version}`,
-        recordManualPayment: "Record separate backup payment",
-        markCompleted: "Mark archived",
-        markingCompleted: "Saving…",
-        manualDialogTitle: "Record separate backup payment",
-        manualAmountLabel: "Amount (IDR) — must equal the separate backup price",
-        manualPriceLabel: "Separate backup price:",
-        manualNotePlaceholder: "QRIS transfer reference",
-        onlineSessions: "Separate backup online payments (SumoPod)",
-        unappliedWarning:
-          "A separate backup online payment completed after the order changed or was already paid — review and reconcile.",
-        paidAt: (formatted: string) => `Paid ${formatted}`,
-        completedAt: (formatted: string) => `Archived ${formatted}`,
-        downloadsHeading: "Download requests & limit",
-        quotaSummary: (used: number, max: number, days: number, credits: number) =>
-          `${used}/${max} used (${days}d rolling) · ${credits} extra ${credits === 1 ? "credit" : "credits"}`,
-        quotaNextReset: (formatted: string) => `Next rolling slot: ${formatted}`,
-        grantCreditButton: "Grant +1 download",
-        grantingCredit: "Granting…",
-        downloadStatuses: {
-          requested: "Pending",
-          ready: "Ready",
-          expired: "Expired",
-          cancelled: "Cancelled",
+        perGbShort: "per GB",
+        minOrderShort: "min order",
+        landingSync: {
+          inSync: (version: number) => `Landing page (/) is in sync with v${version}.`,
+          outOfSyncTitle: "Landing page (/) is out of sync with this rate card",
+          outOfSyncBody: (version: number) =>
+            `The prerendered landing page (/) shows hardcoded rates that differ from active D1 v${version}. Update PUBLISHED_RATE_CARD in src/billing/published-card.ts and redeploy (pnpm run deploy).`,
+          diffLine: (label: string, landingVal: string, adminVal: string) =>
+            `${label}: landing ${landingVal} → D1 ${adminVal}`,
+          copySnippet: "Copy PUBLISHED_RATE_CARD",
+          copiedSnippet: "Copied",
         },
-        fulfillUrlLabel: "Temporary download URL (https://)",
-        fulfillTtlLabel: "Expires in (days, 1–30)",
-        fulfillNoteLabel: "Operator note (optional)",
-        fulfillNotePlaceholder: "e.g. Archive password or file info",
-        fulfillButton: "Send download link",
-        fulfillingButton: "Saving…",
-        updateLinkButton: "Update link",
-        cancelRequestButton: "Cancel request",
-        revokeLinkButton: "Revoke link",
-        customerNotePrefix: "Customer note:",
-        operatorNotePrefix: "Operator note:",
-        expiresAtLabel: (formatted: string) => `Expires ${formatted}`,
-        downloadCountLabel: (count: number, lastFormatted: string | null) =>
-          `${count} ${count === 1 ? "download" : "downloads"}` +
-          (lastFormatted ? ` · last ${lastFormatted}` : ""),
-        usedBonusCreditBadge: "bonus credit",
-        noDownloadRequests: "No download requests yet.",
-      },
-      separateBackupRateCard: {
-        heading: "Separate backup rate card",
-        description:
-          "Optional dedicated unit prices for the separate backup add-on. When unset, separate backup automatically prices at half (50%) of the album's paid quote.",
-        defaultHalfNotice:
-          "No custom separate backup rate card saved yet — separate backup currently defaults to half (50%) of the album's paid quote. Values below are pre-filled at 50% of the main rate card if you want to customize.",
-        saveNewVersion: "Save separate backup rate card",
       },
     },
   },
