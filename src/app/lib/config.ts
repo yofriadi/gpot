@@ -15,7 +15,7 @@ declare global {
 }
 
 /** Default example Google Photos album link configured by the owner. */
-export const DEFAULT_EXAMPLE_ALBUM_URL = "https://photos.app.goo.gl/Hu9gMxiSTjeXtZdt6";
+export const DEFAULT_EXAMPLE_ALBUM_URL = "https://photos.app.goo.gl/6tAMy6efHRPZu8RK6";
 
 /**
  * The example album the no-albums empty state links to, trimmed. Defaults to

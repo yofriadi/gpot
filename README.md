@@ -35,7 +35,7 @@ pnpm exec wrangler kv namespace create SESSIONS
 
 pnpm run db:generate          # generate SQL migrations from the Drizzle schema
 pnpm run db:migrate           # apply to local D1
-pnpm run seed                 # create the admin account (prompts for email/name)
+pnpm run db:seed              # create the admin account (prompts for email/name)
 
 # Local sign-in: copy the two Google sign-in credentials and APP_ORIGIN into
 # .dev.vars (see "Sign-in with Google" below). Sign-in fails closed without them.
@@ -67,15 +67,15 @@ pnpm exec wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
 
 # 2. Schema + admin:
 pnpm run db:migrate:remote
-pnpm run seed:remote
+pnpm run db:seed:remote
 
 # 3. Sign-in secrets (REQUIRED — sign-in fails closed without them):
 pnpm exec wrangler secret put APP_ORIGIN            # https://gpot.web.id
 pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_ID
 pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_SECRET
 
-# 4. Custom domain: uncomment the top-level `routes` block in wrangler.toml
-#    with your hostname (zone must be on Cloudflare DNS), then:
+# 4. Custom domain: verify the top-level `routes` block in wrangler.toml
+#    matches your hostname (zone must be on Cloudflare DNS), then:
 pnpm run deploy
 
 # Tests (vitest + workers pool: real workerd runtime, local D1/KV):
@@ -86,12 +86,40 @@ pnpm test
 
 - `VITE_EXAMPLE_ALBUM_URL` — example Google Photos album the album list's
   no-albums empty state links to behind a privacy warning (defaults to
-  the owner's example album `https://photos.app.goo.gl/Hu9gMxiSTjeXtZdt6`).
+  the owner's example album `https://photos.app.goo.gl/6tAMy6efHRPZu8RK6`).
   This is a **build-time** Vite value baked into the client bundle during
   `vite build`: export it in the environment that runs the deploy build
   (before `pnpm run deploy`) to override the default. It is NOT settable via
   `wrangler secret put` (that configures Worker runtime secrets, which the
   client bundle never sees), and rotating it requires a rebuild+redeploy.
+- `UPLOAD_PROGRESS_TOKEN` — optional Worker secret enabling live upload
+  percentage & ETA updates on the customer album detail page via
+  `POST /api/webhooks/upload-progress` and the stock `lumen-cli` wrapper:
+
+  ```bash
+  # Configure once on Cloudflare (and optionally in .dev.vars for local dev):
+  pnpm exec wrangler secret put UPLOAD_PROGRESS_TOKEN
+
+  # Run an upload for source album #42 using stock lumen-cli:
+  GPOT_URL=https://gpot.web.id GPOT_UPLOAD_TOKEN="<token>" \
+    pnpm run upload -- --source-id 42 /path/to/album --album "Client Album" --recursive
+  ```
+
+  The wrapper spawns `lumen-cli upload ...`, reads live completed counts and
+  bytes from Lumen's WAL SQLite history DB (`hash_cache.db`), computes a
+  dedup-safe ETA from uploaded bytes, and pushes throttled progress snapshots
+  to gpot (cleared automatically once the Google Photos share link is added).
+
+  The same token also authenticates `POST /api/webhooks/separate-backup` so
+  separate backup storage (e.g. `teldrive-gpot`) can mark an album's separate
+  backup as completed without an admin browser session:
+
+  ```bash
+  curl -X POST https://gpot.web.id/api/webhooks/separate-backup \
+    -H "Authorization: Bearer <token>" \
+    -H "Content-Type: application/json" \
+    -d '{"sourceLinkId": 42, "archived": true}'
+  ```
 
 ## Layout
 
