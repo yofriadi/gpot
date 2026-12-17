@@ -1,4 +1,5 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { IconShieldCheck } from "@tabler/icons-react";
 import { Link } from "@tanstack/react-router";
 import type { Album } from "../api";
 import { api, ApiError } from "../api";
@@ -120,8 +121,23 @@ function AlbumCard({
             {t.portal.listStage[album.quoteProgress.stage]}
           </p>
         ) : null}
-        <p className="ml-auto text-xs font-medium whitespace-nowrap">
-          {t.portal.statuses[album.status]}
+        <p className="ml-auto inline-flex items-center gap-1 text-xs font-medium whitespace-nowrap tabular-nums">
+          {album.status !== "cancelled" && album.archivedAt && (
+            <span
+              className="inline-flex items-center"
+              title={t.portal.separateBackupCompletedIconLabel}
+            >
+              <IconShieldCheck
+                className="size-3.5 shrink-0 opacity-80"
+                aria-label={t.portal.separateBackupCompletedIconLabel}
+              />
+            </span>
+          )}
+          <span>
+            {album.status === "backing_up" && album.uploadProgress?.status === "running"
+              ? t.portal.listBackingUpPercent(album.uploadProgress.percent)
+              : t.portal.statuses[album.status]}
+          </span>
         </p>
       </div>
     </Link>
@@ -329,7 +345,26 @@ export function SubmitSheet({
       }}
       aria-label={t.portal.submit.heading}
     >
-      <form onSubmit={submit} noValidate className="space-y-4 px-6 pb-2">
+      {/* `data-base-ui-swipe-ignore` + stopped `touchend` are both required for
+          long-press paste/selection inside the sheet's text fields:
+          - swiping: without the attribute, Base UI's capture-phase touchmove
+            listener calls preventDefault on the sheet's drag path, which makes
+            the browser dismiss the native selection/paste menu right after it
+            opens. The attribute makes Drawer.Viewport skip tracking touches
+            that start in the form (the drag handle remains the swipe target).
+          - virtual keyboard: Drawer.VirtualKeyboardProvider intercepts
+            touchend, blurs and re-focuses the input, and prevents the native
+            tap default. On an already-focused field that closes the system
+            paste popup (and on Android's resizes-content viewport it takes
+            that path on every tap). Letting the native touchend through keeps
+            the popup alive; focus and click still run natively. */}
+      <form
+        onSubmit={submit}
+        noValidate
+        data-base-ui-swipe-ignore
+        onTouchEnd={(e) => e.stopPropagation()}
+        className="space-y-4 px-6 pb-2"
+      >
         <h2 className="font-heading text-xl font-semibold text-foreground">
           {t.portal.submit.heading}
         </h2>

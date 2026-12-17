@@ -214,9 +214,10 @@ export function BottomSheet({
                   pasted URL with a mouse selects text instead of dragging the
                   sheet. Touch is unaffected: the same handler returns early for
                   `pointerType === 'touch'` and touch dragging is handled
-                  separately. Nothing in the submission form needs
-                  `data-base-ui-swipe-ignore`; that attribute is only for a
-                  subtree that must never drag at all. */}
+                  separately. Consumers whose fields need long-press selection
+                  / system paste menus (the submit form) opt their subtree out
+                  of touch swipe with `data-base-ui-swipe-ignore` — see
+                  `SubmitSheet`; the drag handle stays the swipe target. */}
               <Drawer.Content data-slot="bottom-sheet-content">
                 {showCloseButton && (
                   // Base UI requires a Close inside a modal popup so touch
