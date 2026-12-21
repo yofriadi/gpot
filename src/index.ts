@@ -8,17 +8,27 @@ import meRoutes from "./routes/me";
 import auditRoutes from "./routes/audit";
 import billingRoutes from "./routes/billing";
 import inspectionRoutes, { cronAdvanceOne } from "./routes/inspection";
+import healthRoutes from "./routes/health";
 import webhookRoutes from "./routes/webhooks";
 import { errorHandler, notFoundHandler } from "./middleware/error";
 import { sessionMiddleware } from "./middleware/session";
-import { track } from "./analytics";
 import { originValidation } from "./middleware/origin";
+import { track } from "./analytics";
 import type { Env, SessionUser } from "./types";
 
 const app = new Hono<{ Bindings: Env; Variables: { user?: SessionUser } }>();
 
 app.use(logger());
 app.use(secureHeaders());
+
+// Uptime probe (docs/uptime-monitoring.md): GET /api/health verifies the D1
+// and KV bindings and reports 200/503 for external monitors. Mounted before
+// sessionMiddleware (a probe must never touch session state — a stale cookie
+// plus a transient KV failure would 500 the check) and before the telemetry
+// middleware (keeps 1-minute probe traffic out of the Analytics Engine
+// metrics). GET-only and unauthenticated: it exposes pass/fail per
+// dependency, no data, and needs no CSRF origin header.
+app.route("/api/health", healthRoutes);
 
 app.use("*", sessionMiddleware());
 
