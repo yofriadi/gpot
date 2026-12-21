@@ -237,6 +237,7 @@ export const en = {
       privacy: "Privacy & confidentiality",
       privacyPolicy: "Privacy Policy",
       termsOfService: "Terms of Service",
+      status: "Service status",
       faq: "FAQ",
       copyright: (year: number) => `© ${year} gpot. All rights reserved.`,
       trademark:

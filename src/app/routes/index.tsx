@@ -754,6 +754,14 @@ function LandingPage() {
           <a className="text-foreground hover:underline" href="#faq">
             {l.footer.faq}
           </a>
+          <a
+            className="text-foreground hover:underline"
+            href="https://stats.uptimerobot.com/KYFgHqZOGp"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {l.footer.status}
+          </a>
           <a className="text-foreground hover:underline" href="/login">
             {t.common.signIn}
           </a>

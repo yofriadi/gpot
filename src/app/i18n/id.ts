@@ -236,6 +236,7 @@ export const id: Messages = {
       privacy: "Privasi & kerahasiaan",
       privacyPolicy: "Kebijakan Privasi",
       termsOfService: "Syarat & Ketentuan",
+      status: "Status layanan",
       faq: "FAQ",
       copyright: (year: number) => `© ${year} gpot. Hak cipta dilindungi.`,
       trademark:
