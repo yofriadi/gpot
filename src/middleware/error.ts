@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import * as Sentry from "@sentry/cloudflare";
 
 /**
  * Single error funnel. Never leaks stack traces or internal messages —
@@ -8,6 +9,13 @@ import type { ContentfulStatusCode } from "hono/utils/http-status";
  */
 export function errorHandler(err: Error, c: Context) {
   console.error(`[error] ${c.req.method} ${c.req.path}: ${err.message}`);
+  // Only server faults go to Sentry — HttpErrors are expected client-facing
+  // 4xx outcomes (validation, auth, conflict), not incidents.
+  if (!(err instanceof HttpError)) {
+    Sentry.captureException(err, {
+      tags: { method: c.req.method, path: c.req.path },
+    });
+  }
   if (err instanceof HttpError) {
     return c.json({ error: err.publicMessage }, err.status as ContentfulStatusCode);
   }

@@ -26,7 +26,7 @@ export interface Env {
   // --- Google OAuth 2.0 / OIDC sign-in (dedicated sign-in GCP project) -----
   /** Sign-in Web Client id (openid email profile only; NOT the Drive client). */
   GOOGLE_AUTH_CLIENT_ID?: string;
-  /** Sign-in Web Client secret (Worker secret; never in wrangler.toml or D1). */
+  /** Sign-in Web Client secret (Worker secret; never in cloudflare.config.ts or D1). */
   GOOGLE_AUTH_CLIENT_SECRET?: string;
   // --- SumoPod Managed Payment (Worker secrets / vars; never stored in D1) -
   /** SumoPod API key (`X-Api-Key`). Required to create payment links. */
@@ -46,7 +46,14 @@ export interface Env {
   /** LOCAL DEV ONLY: "1" enables the unauthenticated POST
    *  /api/inspection/cron-tick route (vite dev never fires the scheduled
    *  handler). Exists solely in .dev.vars — NEVER set in production. */
-  DEV_CRON_TICK?: "1";
+  DEV_CRON_TICK?: string;
   /** LOCAL DEV ONLY: "1" mocks Google Drive responses for offline smoke testing. */
-  DEV_MOCK_DRIVE?: "1";
+  DEV_MOCK_DRIVE?: string;
+  // --- Sentry error monitoring (Worker secret; never in code) --------------
+  /** Project DSN from sentry.io → Settings → Client Keys. Unset disables Sentry. */
+  SENTRY_DSN?: string;
+  /** Sentry environment label (defaults to "production" in Sentry when unset). */
+  SENTRY_ENVIRONMENT?: string;
+  /** Cloudflare version metadata binding; Sentry reads `.id` as the release. */
+  CF_VERSION_METADATA?: { id: string };
 }

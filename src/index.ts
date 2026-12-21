@@ -18,6 +18,7 @@ const app = new Hono<{ Bindings: Env; Variables: { user?: SessionUser } }>();
 
 app.use(logger());
 app.use(secureHeaders());
+
 app.use("*", sessionMiddleware());
 
 // Google sign-in only: there is no signup/registration form anywhere. Accounts
@@ -55,6 +56,14 @@ app.post("/api/inspection/cron-tick", async (c) => {
   if (c.env.DEV_CRON_TICK !== "1") return c.notFound();
   const advanced = await cronAdvanceOne(c.env);
   return c.json({ ok: true, advanced });
+});
+// Sentry verification (LOCAL DEV ONLY): guarded by the same .dev.vars-only
+// toggle as cron-tick above. Returns 500 → errorHandler → Sentry
+// captureException, exercising the handled-error path. Delete after first
+// successful verification in the Sentry Issues tab.
+app.get("/api/debug-sentry", (c) => {
+  if (c.env.DEV_CRON_TICK !== "1") return c.notFound();
+  throw new Error("Sentry Test Error (debug-sentry)");
 });
 app.route("/api/inspection", inspectionRoutes);
 

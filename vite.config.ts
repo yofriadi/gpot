@@ -1,6 +1,8 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
+import { sentryCloudflareVitePlugin } from "@sentry/cloudflare/vite";
+import { sentryVitePlugin } from "@sentry/vite-plugin";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -62,6 +64,20 @@ export default defineConfig({
     devCronTicker(),
     tailwindcss(),
     cloudflare({ viteEnvironment: { name: "ssr" } }),
+    // Sentry: wraps the Worker entry (src/worker.ts) with withSentry at build
+    // time, sourcing options from the co-located src/instrument.server.ts.
+    sentryCloudflareVitePlugin(),
+    // Sentry source-map upload: only when SENTRY_AUTH_TOKEN is set (e.g. in
+    // the deploy shell), so plain local builds don't attempt uploads.
+    ...(process.env.SENTRY_AUTH_TOKEN
+      ? [
+          sentryVitePlugin({
+            org: "got-nm",
+            project: "gpot",
+            authToken: process.env.SENTRY_AUTH_TOKEN,
+          }),
+        ]
+      : []),
     tanstackStart({
       // The Start app lives under src/app (src/routes is the Hono API).
       srcDirectory: "src/app",
@@ -79,4 +95,9 @@ export default defineConfig({
     }),
     viteReact(),
   ],
+  build: {
+    // Hidden source maps: emitted for Sentry upload, no sourceMappingURL in
+    // the public bundles.
+    sourcemap: "hidden",
+  },
 });

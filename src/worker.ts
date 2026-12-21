@@ -1,5 +1,6 @@
 import { createStartHandler, defaultStreamHandler } from "@tanstack/react-start/server";
 import { createServerEntry } from "@tanstack/react-start/server-entry";
+import * as Sentry from "@sentry/cloudflare";
 import app from "./index";
 import { cronAdvanceOne } from "./routes/inspection";
 import { applySecurityHeaders } from "./security-headers";
@@ -12,6 +13,12 @@ const startHandler = createServerEntry({
   fetch: createStartHandler({ handler: defaultStreamHandler }),
 });
 
+// NOTE: Sentry instrumentation happens at build time — sentryCloudflareVitePlugin
+// (vite.config.ts) wraps this default export with withSentry, sourcing options
+// from src/instrument.server.ts. Uncaught errors in SSR, the Hono API, and the
+// scheduled cron are reported automatically; errors caught inside the app are
+// reported explicitly in errorHandler (src/middleware/error.ts) and the cron
+// .catch below.
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url);
@@ -36,6 +43,13 @@ export default {
    * selection reads and pricing retries in its subrequest budget.
    */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(cronAdvanceOne(env).catch((err) => console.error("[cron] inspection:", err)));
+    ctx.waitUntil(
+      cronAdvanceOne(env).catch((err) => {
+        console.error("[cron] inspection:", err);
+        // .catch swallows the error, so build-time withSentry never sees it —
+        // report here.
+        Sentry.captureException(err, { tags: { area: "cron-inspection" } });
+      }),
+    );
   },
 };

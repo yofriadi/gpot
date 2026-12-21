@@ -39,6 +39,13 @@ export default defineConfig({
       SUMOPOD_WEBHOOK_TOKEN: bindings.secret(),
       SUMOPOD_PAY_METHOD: bindings.secret(),
       UPLOAD_PROGRESS_TOKEN: bindings.secret(),
+      // Sentry error monitoring (dsn from sentry.io project; unset = disabled,
+      // which is the local-dev default so dev noise doesn't reach Sentry).
+      SENTRY_DSN: bindings.secret(),
+      SENTRY_ENVIRONMENT: bindings.secret(),
+      // Cloudflare version metadata — the Sentry SDK reads `.id` from this
+      // binding to tag every event with the deployed release automatically.
+      CF_VERSION_METADATA: bindings.versionMetadata(),
       // Local-dev-only toggles; unset in production.
       DEV_CRON_TICK: bindings.secret(),
       DEV_MOCK_DRIVE: bindings.secret(),

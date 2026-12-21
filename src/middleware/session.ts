@@ -5,6 +5,7 @@ import { db } from "../db";
 import { users } from "../db/schema";
 import { SESSION_COOKIE, sessionUserId } from "../sessions";
 import { Env, SessionUser } from "../types";
+import * as Sentry from "@sentry/cloudflare";
 
 /**
  * Routes that must never touch session state: the Google sign-in start and
@@ -39,6 +40,9 @@ export function sessionMiddleware() {
         const user = await db(c.env).select().from(users).where(eq(users.id, userId)).get();
         if (user) {
           c.set("user", { id: user.id, email: user.email, name: user.name, role: user.role });
+          // Attribute any error in this request to the user (id only; add
+          // email/name here if you accept the PII in Sentry).
+          Sentry.setUser({ id: String(user.id), role: user.role });
         }
       }
     }
