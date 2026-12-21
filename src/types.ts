@@ -49,6 +49,16 @@ export interface Env {
   DEV_CRON_TICK?: string;
   /** LOCAL DEV ONLY: "1" mocks Google Drive responses for offline smoke testing. */
   DEV_MOCK_DRIVE?: string;
+  // --- Audit alert webhook (Worker secret; never in code) -----------------
+  /** Ops webhook — Slack (`hooks.slack.com/...`), Discord
+   *  (`discord.com/api/webhooks/...`), or Telegram
+   *  (`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<ID>`) — that
+   *  receives new critical audit_log rows on each 5-min cron tick (see
+   *  src/alerts.ts). Unset disables alerting. */
+  ALERT_WEBHOOK_URL?: string;
+  /** Optional comma-separated override of the alerted audit actions
+   *  (defaults to the money/ops-critical set in src/alerts.ts). */
+  ALERT_AUDIT_ACTIONS?: string;
   // --- Sentry error monitoring (Worker secret; never in code) --------------
   /** Project DSN from sentry.io → Settings → Client Keys. Unset disables Sentry. */
   SENTRY_DSN?: string;

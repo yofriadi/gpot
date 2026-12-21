@@ -3,6 +3,7 @@ import { createServerEntry } from "@tanstack/react-start/server-entry";
 import * as Sentry from "@sentry/cloudflare";
 import app from "./index";
 import { cronAdvanceOne } from "./routes/inspection";
+import { alertOnNewAuditEvents } from "./alerts";
 import { applySecurityHeaders } from "./security-headers";
 import type { Env } from "./types";
 
@@ -49,6 +50,15 @@ export default {
         // .catch swallows the error, so build-time withSentry never sees it —
         // report here.
         Sentry.captureException(err, { tags: { area: "cron-inspection" } });
+      }),
+    );
+    // Audit alert scan (src/alerts.ts): posts new money/ops-critical audit_log
+    // rows (payment.webhook_unapplied, payment.session_failed, …) to the ops
+    // webhook. No-op without ALERT_WEBHOOK_URL.
+    ctx.waitUntil(
+      alertOnNewAuditEvents(env).catch((err) => {
+        console.error("[cron] audit alerts:", err);
+        Sentry.captureException(err, { tags: { area: "cron-audit-alerts" } });
       }),
     );
   },
