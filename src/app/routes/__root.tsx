@@ -12,6 +12,16 @@ import { DEFAULT_LOCALE, getMessages, I18nProvider, useI18n, type Locale } from 
 import type { RouterMe } from "../server-auth";
 
 /**
+ * Cloudflare Web Analytics — free, cookie-free page analytics (no consent
+ * banner needed). The token is public by design (it ships in the HTML of
+ * every page); create one at Dashboard → Web Analytics → set gpot.web.id up
+ * with "Use the JavaScript snippet", then paste it below. Guarded to
+ * production builds so `wrangler dev` and preview builds don't pollute the
+ * traffic numbers.
+ */
+const WEB_ANALYTICS_TOKEN = "a28400ffee63401db64fdb62c757ef95";
+
+/**
  * Router context. `me` and `lang` are resolved per-request on the server by
  * the global request middleware (src/app/start.ts) and injected via the
  * router's additionalContext; on the client `me` is undefined (guards fall back
@@ -76,6 +86,19 @@ export const Route = createRootRouteWithContext<RouterContext>()({
         { rel: "icon", type: "image/png", href: "/logo-mark.png", sizes: "512x512" },
         { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
       ],
+      // Cloudflare Web Analytics beacon. The beacon hooks the History API, so
+      // client-side navigations count as page views too — no per-route wiring.
+      scripts:
+        !import.meta.env.DEV && WEB_ANALYTICS_TOKEN
+          ? [
+              {
+                src: "https://static.cloudflareinsights.com/beacon.min.js",
+                type: "module",
+                defer: true,
+                "data-cf-beacon": JSON.stringify({ token: WEB_ANALYTICS_TOKEN }),
+              },
+            ]
+          : [],
     };
   },
   component: RootComponent,
