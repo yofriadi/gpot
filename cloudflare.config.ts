@@ -24,7 +24,14 @@ export default defineConfig({
       SESSIONS: bindings.kv({
         id: "054533420b6247189febfd19628bcd30",
       }),
-      // Worker secrets (production via `cf secret put`, local via `.dev.vars`).
+      // Product usage analytics (Workers Analytics Engine) — server-side
+      // telemetry written by src/analytics.ts: per-request API metrics (Hono
+      // middleware in src/index.ts) and one data point per committed
+      // audit_log row (5-min cron scan, trackNewAuditEvents). No cookies and
+      // no client-side script. Query via the Analytics Engine SQL API.
+      ANALYTICS: bindings.analyticsEngineDataset(),
+      // Worker secrets (production via `cf workers secrets update <name>
+      // --type secret_text --text <value>`; local via `.dev.vars`).
       // The plugin only injects `.dev.vars` values into bindings declared here
       // as secrets, so every env key read from `Env` must be listed.
       APP_ORIGIN: bindings.secret(),

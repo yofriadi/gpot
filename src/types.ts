@@ -13,6 +13,12 @@ export interface SessionUser {
 export interface Env {
   DB: D1Database;
   SESSIONS: KVNamespace;
+  /** Product usage analytics (Workers Analytics Engine; cloudflare.config.ts
+   *  analytics_engine_datasets). Server-side telemetry written by
+   *  src/analytics.ts — no cookies, no client-side script. Optional in the
+   *  type because unit tests build partial envs; production always provides
+   *  it, and every consumer no-ops without it. */
+  ANALYTICS?: AnalyticsEngineDataset;
   /** Deployed origin (e.g. https://photos.example.com); used for origin
    *  validation and pinned as the OAuth `redirect_uri` base. Required for
    *  Google sign-in (both endpoints fail closed when it is missing/invalid). */

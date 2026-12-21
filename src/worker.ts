@@ -4,6 +4,7 @@ import * as Sentry from "@sentry/cloudflare";
 import app from "./index";
 import { cronAdvanceOne } from "./routes/inspection";
 import { alertOnNewAuditEvents } from "./alerts";
+import { trackNewAuditEvents } from "./analytics";
 import { applySecurityHeaders } from "./security-headers";
 import type { Env } from "./types";
 
@@ -59,6 +60,15 @@ export default {
       alertOnNewAuditEvents(env).catch((err) => {
         console.error("[cron] audit alerts:", err);
         Sentry.captureException(err, { tags: { area: "cron-audit-alerts" } });
+      }),
+    );
+    // Audit-event telemetry (src/analytics.ts): one Analytics Engine data
+    // point per committed audit_log row since the last tick. No-op without
+    // the ANALYTICS binding.
+    ctx.waitUntil(
+      trackNewAuditEvents(env).catch((err) => {
+        console.error("[cron] audit analytics:", err);
+        Sentry.captureException(err, { tags: { area: "cron-audit-analytics" } });
       }),
     );
   },

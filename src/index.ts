@@ -11,6 +11,7 @@ import inspectionRoutes, { cronAdvanceOne } from "./routes/inspection";
 import webhookRoutes from "./routes/webhooks";
 import { errorHandler, notFoundHandler } from "./middleware/error";
 import { sessionMiddleware } from "./middleware/session";
+import { track } from "./analytics";
 import { originValidation } from "./middleware/origin";
 import type { Env, SessionUser } from "./types";
 
@@ -20,6 +21,27 @@ app.use(logger());
 app.use(secureHeaders());
 
 app.use("*", sessionMiddleware());
+
+// API request telemetry (src/analytics.ts): one Analytics Engine data point
+// per request — method, normalized route, status, duration, actor. Registered
+// after sessionMiddleware so the resolved user is available, and before every
+// router so webhook traffic is counted too. Path segments that are ids
+// (numeric or UUID) collapse to :id/:uuid to keep the route dimension's
+// cardinality low. Writes are synchronous fire-and-forget; failures are
+// swallowed inside track().
+app.use("*", async (c, next) => {
+  const start = Date.now();
+  await next();
+  const route = c.req.path
+    .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, ":uuid")
+    .replace(/\/\d+(?=\/|$)/g, "/:id");
+  track(c.env, {
+    event: "api.request",
+    userId: c.get("user")?.id ?? null,
+    dims: [c.req.method, route, String(c.res.status)],
+    value: Date.now() - start,
+  });
+});
 
 // Google sign-in only: there is no signup/registration form anywhere. Accounts
 // are created by the seed script, by the admin (`POST /api/users`), or on first
