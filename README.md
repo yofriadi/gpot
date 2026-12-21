@@ -29,9 +29,9 @@ links traced to them. Runs entirely on Cloudflare free tier: Workers, D1, KV.
 ```bash
 pnpm install
 
-# Create the D1 database and KV namespace (once), then paste the ids into wrangler.toml
-pnpm exec wrangler d1 create gpot
-pnpm exec wrangler kv namespace create SESSIONS
+# Create the D1 database and KV namespace (once), then paste the ids into cloudflare.config.ts
+cf d1 create gpot
+cf kv namespaces create SESSIONS
 
 pnpm run db:generate          # generate SQL migrations from the Drizzle schema
 pnpm run db:migrate           # apply to local D1
@@ -62,19 +62,19 @@ together, so cookies and origin validation behave as in production.
 
 ```bash
 # 1. Resources (once):
-pnpm exec wrangler d1 create gpot          # paste database_id into wrangler.toml
-pnpm exec wrangler kv namespace create SESSIONS  # paste id into wrangler.toml
+cf d1 create gpot          # paste database_id into cloudflare.config.ts
+cf kv namespaces create SESSIONS  # paste id into cloudflare.config.ts
 
 # 2. Schema + admin:
 pnpm run db:migrate:remote
 pnpm run db:seed:remote
 
 # 3. Sign-in secrets (REQUIRED — sign-in fails closed without them):
-pnpm exec wrangler secret put APP_ORIGIN            # https://gpot.web.id
-pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_ID
-pnpm exec wrangler secret put GOOGLE_AUTH_CLIENT_SECRET
+cf workers secrets update APP_ORIGIN --text "https://gpot.web.id"
+cf workers secrets update GOOGLE_AUTH_CLIENT_ID --text <value>
+cf workers secrets update GOOGLE_AUTH_CLIENT_SECRET --text <value>
 
-# 4. Custom domain: verify the top-level `routes` block in wrangler.toml
+# 4. Custom domain: verify the `domains` block in cloudflare.config.ts
 #    matches your hostname (zone must be on Cloudflare DNS), then:
 pnpm run deploy
 
@@ -90,7 +90,7 @@ pnpm test
   This is a **build-time** Vite value baked into the client bundle during
   `vite build`: export it in the environment that runs the deploy build
   (before `pnpm run deploy`) to override the default. It is NOT settable via
-  `wrangler secret put` (that configures Worker runtime secrets, which the
+  `cf workers secrets update` (that configures Worker runtime secrets, which the
   client bundle never sees), and rotating it requires a rebuild+redeploy.
 - `UPLOAD_PROGRESS_TOKEN` — optional Worker secret enabling live upload
   percentage & ETA updates on the customer album detail page via
@@ -98,7 +98,7 @@ pnpm test
 
   ```bash
   # Configure once on Cloudflare (and optionally in .dev.vars for local dev):
-  pnpm exec wrangler secret put UPLOAD_PROGRESS_TOKEN
+  cf workers secrets update UPLOAD_PROGRESS_TOKEN --text <value>
 
   # Run an upload for source album #42 using stock lumen-cli:
   GPOT_URL=https://gpot.web.id GPOT_UPLOAD_TOKEN="<token>" \
@@ -194,7 +194,7 @@ editing audit history.
 
 The cutover, backup, and rollback procedure lives in
 [docs/billing-runbook.md](./docs/billing-runbook.md) §7. It is not automated and
-`wrangler deploy --dry-run` does **not** prove remote secrets, Google consent
+`--dry-run` deploys do **not** prove remote secrets, Google consent
 status, or redirect registration.
 
 ## Notes

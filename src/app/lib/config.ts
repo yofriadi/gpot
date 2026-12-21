@@ -2,7 +2,7 @@
  * Build-time app config (design D5 of add-empty-state-example-flow).
  *
  * `VITE_*` env vars are statically inlined into the client bundle by
- * `vite build` — they are NOT `wrangler` runtime secrets. Setting or
+ * `vite build` — they are NOT cf Worker runtime secrets. Setting or
  * rotating one requires exporting it in the deploy build environment and a
  * rebuild+redeploy. See the README's "Optional config" section.
  */

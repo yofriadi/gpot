@@ -44,9 +44,9 @@ The refresh token is long-lived and is what the Worker uses to mint short-lived 
 ### 1.3 Store secrets as Worker secrets
 
 ```sh
-wrangler secret put GOOGLE_CLIENT_ID
-wrangler secret put GOOGLE_CLIENT_SECRET
-wrangler secret put GOOGLE_REFRESH_TOKEN
+cf workers secrets update GOOGLE_CLIENT_ID --text <value>
+cf workers secrets update GOOGLE_CLIENT_SECRET --text <value>
+cf workers secrets update GOOGLE_REFRESH_TOKEN --text <value>
 ```
 
 These three are read by `src/billing/oauth.ts`. The Worker mints short-lived access tokens in memory (cached per isolate, refreshed ~1 min before expiry). **Never** commit them or store them in D1.
@@ -60,7 +60,7 @@ If the refresh token is rejected (Drive inspection stops and the global pause fl
 1. Re-capture a refresh token (§1.2) — revoke the old one in the admin's Google account permissions page first if compromised.
 2. Update the secret(s):
    ```sh
-   wrangler secret put GOOGLE_REFRESH_TOKEN
+   cf workers secrets update GOOGLE_REFRESH_TOKEN --text <value>
    # and GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET if the client changed
    ```
 3. Redeploy: `pnpm run deploy`.
@@ -77,7 +77,7 @@ When Drive **rejects the admin OAuth token**, the inspection engine sets the KV 
 1. Fix the underlying cause (rotate the token — §2).
 2. In the admin UI, click **Clear pause** on the banner. This deletes the KV flag and audits `inspection.pause_cleared`.
 
-The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). It is also clearable via `wrangler kv key delete --binding SESSIONS inspection:paused`.
+The pause flag lives in the `SESSIONS` KV namespace (key `inspection:paused`). It is also clearable via `cf kv keys delete inspection%3Apaused --namespace-id 054533420b6247189febfd19628bcd30`.
 
 A rejected metadata-only poll releases its lease back to **idle** under this global pause. Clearing it lets cron resume polling/pricing without another tree pass or restarting the 24-hour hold. A failed real tree pass still needs **Retry**. Retry preserves the original cursor when the latest failure audit identifies metadata-only work. If folder resolution failed before a requested tree pass could claim its lease, Retry resolves the folder and performs that pass; an empty checkpoint is not treated as metadata-only evidence.
 
@@ -190,11 +190,11 @@ Database schema and seed history are consolidated into `migrations/0000_init.sql
 1. **Remote schema parity.** Confirm the remote database migration state and foreign-key integrity:
 
    ```sh
-   pnpm exec wrangler d1 migrations list gpot --remote
-   pnpm exec wrangler d1 execute gpot --remote --command \
+   cf d1 migrations list 93ba45de-ded8-469c-9fd4-98ada48932a4
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql \
      "SELECT name FROM sqlite_master WHERE type IN ('table','index') ORDER BY name;"
-   pnpm exec wrangler d1 execute gpot --remote --command "PRAGMA table_info(users);"
-   pnpm exec wrangler d1 execute gpot --remote --command "PRAGMA foreign_key_check;"
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql "PRAGMA table_info(users);"
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql "PRAGMA foreign_key_check;"
    ```
 
    If migrating an existing environment whose `d1_migrations` history predates the consolidated `0000_init.sql` / `0001_upload_progress.sql` baseline, recreate or reconcile the remote D1 database intentionally before running `pnpm run db:migrate:remote`.
@@ -202,14 +202,14 @@ Database schema and seed history are consolidated into `migrations/0000_init.sql
 2. **User-email & admin audit.** Confirm the admin account is seeded (`docs/admin-setup.md`) and existing rows belong to the expected owners:
 
    ```sh
-   pnpm exec wrangler d1 execute gpot --remote --command \
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql \
      "SELECT id, email, name, role, google_sub FROM users ORDER BY id;"
    ```
 
    Resolve any address that is not a Google account the customer actually controls _before_ opening traffic, because the first sign-in with that address claims the row (§7.4).
 
 3. **Dedicated sign-in-only GCP project.** In a project separate from the Drive inspection client (§1.1): OAuth consent screen **In production**, and a Web Client with `https://gpot.web.id/api/auth/google/callback` registered (plus a dev client with `http://localhost:5173/api/auth/google/callback` in the same sign-in project). Consent scopes: `openid email profile` only.
-4. **Secrets.** Ensure all required Worker secrets are set (`wrangler secret put APP_ORIGIN` = `https://gpot.web.id`, `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SUMOPOD_PAY_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` / `SUMOPOD_WEBHOOK_TOKEN`, and optionally `UPLOAD_PROGRESS_TOKEN`). Sign-in fails closed (302 → `/login?error=auth_failed`) if `APP_ORIGIN` or Google auth secrets are missing or empty; `APP_ORIGIN` never falls back to the request `Host`.
+4. **Secrets.** Ensure all required Worker secrets are set (`cf workers secrets update APP_ORIGIN --text …` = `https://gpot.web.id`, `GOOGLE_AUTH_CLIENT_ID`, `GOOGLE_AUTH_CLIENT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`, `SUMOPOD_PAY_API_KEY`, `SUMOPOD_WEBHOOK_SECRET` / `SUMOPOD_WEBHOOK_TOKEN`, and optionally `UPLOAD_PROGRESS_TOKEN`, `ALERT_WEBHOOK_URL`). Sign-in fails closed (302 → `/login?error=auth_failed`) if `APP_ORIGIN` or Google auth secrets are missing or empty; `APP_ORIGIN` never falls back to the request `Host`.
 
 ### 7.2 Quiesce every writer before backup
 
@@ -220,14 +220,15 @@ The destructive step and the backup must both see a frozen database.
 2. Record the current `inspection:paused` value, then set it:
 
    ```sh
-   pnpm exec wrangler kv key get  --binding SESSIONS inspection:paused
-   pnpm exec wrangler kv key put  --binding SESSIONS inspection:paused true
+   cf kv keys get inspection%3Apaused --namespace-id 054533420b6247189febfd19628bcd30 --text
+   printf 'true' > /tmp/inspection-paused.flag
+   cf kv keys put inspection%3Apaused --namespace-id 054533420b6247189febfd19628bcd30 --file /tmp/inspection-paused.flag
    ```
 
 3. Wait until no inspection lease is live:
 
    ```sh
-   pnpm exec wrangler d1 execute gpot --remote --command \
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql \
      "SELECT COUNT(*) FROM links WHERE inspection_state = 'running';"
    ```
 
@@ -238,23 +239,33 @@ The destructive step and the backup must both see a frozen database.
 
 1. Capture the baseline row counts for `users`, `links`, `ledger_entries`,
    `quotes`, `payments`, and `audit_log`.
-2. Record the D1 Time Travel bookmark and a logical export:
+2. Record the D1 Time Travel bookmark (the 30-day point-in-time rollback
+   anchor) and a logical snapshot of the small tables:
 
    ```sh
-   pnpm exec wrangler d1 time-travel info gpot --remote
-   pnpm exec wrangler d1 export gpot --remote --output=pre-cutover-backup.sql
+   cf d1 time-travel get-bookmark 93ba45de-ded8-469c-9fd4-98ada48932a4 | tee pre-cutover-bookmark.json
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql \
+     "SELECT * FROM users; SELECT * FROM ledger_entries; SELECT * FROM quotes; SELECT * FROM payments;" \
+     > pre-cutover-rows.json
    ```
 
 3. Re-read the row counts and confirm they are unchanged from step 1.
 4. **Rehearse the restore locally** before touching production — losing this
-   file is losing the only cheap rollback:
+   data is losing the only cheap rollback:
 
    ```sh
    rm -rf /tmp/gpot-restore-check
-   pnpm exec wrangler d1 migrations apply gpot --local --persist-to /tmp/gpot-restore-check
-   pnpm exec wrangler d1 execute gpot --local --persist-to /tmp/gpot-restore-check \
-     --file=pre-cutover-backup.sql
+   pnpm run db:migrate --persist-to /tmp/gpot-restore-check
+   node scripts/d1-local.mjs --persist-to /tmp/gpot-restore-check \
+     --restore pre-cutover-rows.json --tables users,ledger_entries,quotes,payments
+   # Re-check the row counts against step 1.
+   node scripts/d1-local.mjs --persist-to /tmp/gpot-restore-check \
+     --sql "SELECT COUNT(*) AS users FROM users; SELECT COUNT(*) AS links FROM links;"
    ```
+
+   For a full point-in-time rollback, `cf d1 time-travel restore
+   93ba45de-ded8-469c-9fd4-98ada48932a4 --bookmark <bookmark>` reverts the
+   remote database (30-day window; `--dry-run` previews the operation).
 
 ### 7.4 Apply and deploy
 
@@ -265,7 +276,7 @@ pnpm run deploy
 ```
 
 Then re-verify the post-migration schema and the §7.3 row counts.
-`wrangler deploy --dry-run` is a syntax/bundling check only: it does not prove
+`cf deploy --dry-run` is a build/syntax check only: it does not prove
 the remote secrets, the Google consent status, or the redirect registration.
 
 **Residual first-link risk.** A row created by `POST /api/users` (or seeded)
@@ -313,13 +324,13 @@ Customers can pay an active `issued` quote directly from their album detail page
 
 ### 8.1 Sandbox vs. Production configuration
 
-| Variable | Local / Sandbox (`.dev.vars`) | Production (`wrangler secret put`) |
-| --- | --- | --- |
-| `SUMOPOD_PAY_API_BASE_URL` | `https://api-pay-sandbox.sumopod.com` | Omit (defaults to `https://api-pay.sumopod.com`) |
-| `SUMOPOD_PAY_API_KEY` | Sandbox API key from SumoPod Managed Payment | Live API key |
-| `SUMOPOD_WEBHOOK_SECRET` | Sandbox `whsec_...` from Settings tab | Live `whsec_...` |
-| `SUMOPOD_WEBHOOK_TOKEN` | Optional `whtok_...` from Settings tab | Optional live `whtok_...` |
-| `SUMOPOD_PAY_METHOD` | Optional (`qris` or `QRIS_INSTANT`; omit for default) | Optional |
+| Variable                   | Local / Sandbox (`.dev.vars`)                         | Production (`cf workers secrets update … --text …`) |
+| -------------------------- | ----------------------------------------------------- | --------------------------------------------------- |
+| `SUMOPOD_PAY_API_BASE_URL` | `https://api-pay-sandbox.sumopod.com`                 | Omit (defaults to `https://api-pay.sumopod.com`)    |
+| `SUMOPOD_PAY_API_KEY`      | Sandbox API key from SumoPod Managed Payment          | Live API key                                        |
+| `SUMOPOD_WEBHOOK_SECRET`   | Sandbox `whsec_...` from Settings tab                 | Live `whsec_...`                                    |
+| `SUMOPOD_WEBHOOK_TOKEN`    | Optional `whtok_...` from Settings tab                | Optional live `whtok_...`                           |
+| `SUMOPOD_PAY_METHOD`       | Optional (`qris` or `QRIS_INSTANT`; omit for default) | Optional                                            |
 
 At least one of `SUMOPOD_WEBHOOK_SECRET` or `SUMOPOD_WEBHOOK_TOKEN` must be set — `POST /api/webhooks/sumopod` fails closed (`503`) if neither is configured. When both are set, both are verified on every request.
 

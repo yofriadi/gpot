@@ -4,7 +4,7 @@
  * writes it into .dev.vars (GOOGLE_REFRESH_TOKEN), never printing the token.
  *
  * Uses prompt=consent + access_type=offline, so Google issues a NEW refresh
- * token WITHOUT revoking existing ones — the production token (wrangler
+ * token WITHOUT revoking existing ones — the production token (a cf Worker
  * secret) keeps working. Both tokens coexist until revoked (Google allows
  * up to ~50 live tokens per account per client).
  *

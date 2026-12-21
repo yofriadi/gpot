@@ -9,9 +9,9 @@ const REJECT = { error: "Cross-site request rejected" } as const;
  * origin. Layer 1 against CSRF; SameSite=Lax cookies are layer 2.
  *
  * The expected origin comes from APP_ORIGIN (set it in production with
- * `wrangler secret put APP_ORIGIN`). In local development APP_ORIGIN is unset
+ * `cf workers secrets update APP_ORIGIN`). In local development APP_ORIGIN is unset
  * — or deliberately empty (`APP_ORIGIN=""` in the hermetic test env) — and the
- * request's own origin is used, which keeps `wrangler dev` and the Vite proxy
+ * request's own origin is used, which keeps `cf dev` and the Vite proxy
  * working. Google sign-in does NOT share this fallback: it validates
  * APP_ORIGIN strictly and fails closed when it is missing.
  *

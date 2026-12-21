@@ -30,7 +30,7 @@ pnpm run db:seed:remote -- --email yofriadiyahya@gmail.com --name "Yofriadi Yahy
 Verify the seeded row:
 
 ```bash
-pnpm exec wrangler d1 execute gpot --remote --command "SELECT id, email, name, role, google_sub FROM users WHERE role = 'admin';"
+cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql "SELECT id, email, name, role, google_sub FROM users WHERE role = 'admin';"
 ```
 
 ## Local setup (`--local`)
@@ -47,8 +47,8 @@ If you already signed in with Google before running the seed script, your email 
 1. Check for any referencing rows (e.g., `links` or `audit_log`) for that user's `id`.
 2. Delete the `audit_log` rows referencing `actor_user_id` (if it's a fresh account with only the self-signup `user.create` entry) and delete the `customer` row from `users`:
    ```bash
-   pnpm exec wrangler d1 execute gpot --local --command "DELETE FROM audit_log WHERE actor_user_id = <USER_ID>; DELETE FROM users WHERE id = <USER_ID>;"
+   cf d1 query 93ba45de-ded8-469c-9fd4-98ada48932a4 --sql "DELETE FROM audit_log WHERE actor_user_id = <USER_ID>; DELETE FROM users WHERE id = <USER_ID>;"
    ```
-   *(Replace `--local` with `--remote` for production.)*
+   *(For the local dev database, use `pnpm run db:sql --sql "…"` instead — the cf CLI's `d1 query` is remote-only.)*
 3. Re-run `pnpm run db:seed` (or `pnpm run db:seed:remote`) with the admin email and name.
 4. Log out and sign back in with Google so the KV session (`gpot_session`) is re-issued with `role: "admin"`.
