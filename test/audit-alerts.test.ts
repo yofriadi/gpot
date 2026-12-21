@@ -105,10 +105,29 @@ it("alerts new critical rows with action, entity, actor and detail, then advance
 
 it("ignores non-critical actions", async () => {
   const actor = await createCustomer();
-  await insertAudit(actor, "payment.record");
   await insertAudit(actor, "quote.issue", "7", "quote");
+  await insertAudit(actor, "user.edit", "3", "user");
   await expect(alertOnNewAuditEvents(alertEnv())).resolves.toBe(0);
   expect(posts).toEqual([]);
+});
+
+it("alerts new orders: checkout create and settled payment with their icons", async () => {
+  const actor = await createCustomer();
+  await alertOnNewAuditEvents(alertEnv()); // baseline
+  await insertAudit(actor, "payment.checkout_create", "11", "payment", {
+    orderId: "ord-2",
+    amountIdr: 250000,
+  });
+  await insertAudit(actor, "payment.record", "12", "payment", {
+    orderId: "ord-3",
+    amountIdr: 250000,
+  });
+  await expect(alertOnNewAuditEvents(alertEnv())).resolves.toBe(2);
+  expect(posts).toHaveLength(2);
+  expect(posts[0].body.text).toContain("🛒 gpot audit: payment.checkout_create");
+  expect(posts[0].body.text).toContain("ord-2");
+  expect(posts[1].body.text).toContain("💰 gpot audit: payment.record");
+  expect(posts[1].body.text).toContain("ord-3");
 });
 
 it("respects the ALERT_AUDIT_ACTIONS override", async () => {

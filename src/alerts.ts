@@ -24,10 +24,20 @@ const MAX_ROWS_PER_TICK = 20;
 /** Long detail JSON is truncated in the message body. */
 const DETAIL_SNIPPET_MAX = 400;
 
+/** Per-action icon; anything unmapped keeps the generic warning sign. */
+const ACTION_EMOJI: Readonly<Record<string, string>> = {
+  "payment.checkout_create": "🛒",
+  "payment.record": "💰",
+};
+
 /** Default money/ops-critical set. Override with the ALERT_AUDIT_ACTIONS
  *  var (comma-separated) — e.g. to drop the chatty inspection.fail or add
  *  ledger.change / quote.void. */
 export const DEFAULT_ALERT_ACTIONS: readonly string[] = [
+  // New order: a customer started a checkout (QRIS opened).
+  "payment.checkout_create",
+  // Money arrived and settled a quote — the "sale" notification.
+  "payment.record",
   // Money arrived but could not settle a quote — needs reconciliation.
   "payment.webhook_unapplied",
   "payment.session_failed",
@@ -60,7 +70,7 @@ function formatAlert(row: AlertRow): string {
   let detail = row.detail ?? "";
   if (detail.length > DETAIL_SNIPPET_MAX) detail = `${detail.slice(0, DETAIL_SNIPPET_MAX)}…`;
   return [
-    `⚠️ gpot audit: ${row.action}`,
+    `${ACTION_EMOJI[row.action] ?? "⚠️"} gpot audit: ${row.action}`,
     `${row.entity_type} #${row.entity_id} · actor user #${row.actor_user_id} · ${row.created_at} UTC`,
     detail,
   ]
